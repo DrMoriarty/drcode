@@ -2750,19 +2750,24 @@ async def test_no_setup_dialog_when_user_catalog_has_providers(
     project_root: Path,
 ) -> None:
     from drcode.tui.app import DrCodeApp
+    from drcode.tui.setup_wizard import FirstSetupWizard
 
     _write_user_catalog()
     app = DrCodeApp(project_root)
     async with app.run_test() as pilot:
         await pilot.pause()
-        assert not isinstance(app.screen, ModelSetupDialog)
+        assert not isinstance(app.screen, FirstSetupWizard)
 
 
-async def test_no_setup_dialog_when_project_has_custom_models(
+async def test_wizard_shown_when_project_has_custom_models(
     project_root: Path,
 ) -> None:
+    """A git-cloned project with its own selection still gets the
+    first-start wizard (the user catalog is empty on this machine); the
+    wizard then writes the USER level only."""
     from drcode.providers import CustomModelEntry, set_project_custom_model
     from drcode.tui.app import DrCodeApp
+    from drcode.tui.setup_wizard import FirstSetupWizard
 
     set_project_custom_model(
         project_root,
@@ -2772,7 +2777,7 @@ async def test_no_setup_dialog_when_project_has_custom_models(
     app = DrCodeApp(project_root)
     async with app.run_test() as pilot:
         await pilot.pause()
-        assert not isinstance(app.screen, ModelSetupDialog)
+        assert isinstance(app.screen, FirstSetupWizard)
 
 
 async def test_setup_dialog_condition_skips_dialog_with_env(

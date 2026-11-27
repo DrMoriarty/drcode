@@ -263,6 +263,11 @@ async def test_research_task_builds_agent_with_research_role_config(
     state.steps = [text_response("analysis done")]
     async with app.run_test() as pilot:
         await pilot.pause()
+        # The user catalog is empty — the first-start wizard is up even
+        # though the project's own selection resolves; skip it (ESC): the
+        # pipeline may start on the project's models.
+        await pilot.press("escape")
+        await pilot.pause()
         await wait_until(
             lambda: task.status is TaskStatus.COMPLETED,
             pilot,
@@ -757,13 +762,13 @@ async def test_model_not_configured_keeps_prompt_pending(project_root: Path) -> 
     first-start setup dialog instead of starting the pipeline; skipping it
     (ESC) leaves the app usable, and the next advance stops at the guard —
     the prompt is kept for a later send."""
-    from drcode.tui.setup_dialog import ModelSetupDialog
+    from drcode.tui.setup_wizard import FirstSetupWizard
 
     app = DrCodeApp(project_root)
     task = app.manager.create("docs", "some prompt")
     async with app.run_test() as pilot:
         await pilot.pause()
-        assert isinstance(app.screen, ModelSetupDialog)
+        assert isinstance(app.screen, FirstSetupWizard)
         await pilot.press("escape")
         await pilot.pause()
         # The pipeline only advances once the dialog is saved/skipped and

@@ -18,9 +18,17 @@ from rich.markup import escape
 from textual.containers import Vertical
 from textual.widgets import Static
 
+from ..config import save_user_non_provider_settings
 from ..models import TaskKind, TaskStatus
 from ..prompts import load_init_repo_prompt
-from ..providers import AgentRole, set_project_custom_model
+from ..providers import (
+    AgentRole,
+    ModelRef,
+    Provider,
+    UserModelsStore,
+    set_project_custom_model,
+)
+from ..settings import ProjectSettingsStore
 from ..task_manager import validate_dependencies
 from .actions_models import custom_entry_from_setup
 from .agents_dialog import AgentsMdDialog
@@ -37,10 +45,99 @@ from .attachments import (
 )
 from .inputs import DepsInput, NewTaskInput
 from .setup_dialog import ModelSetup
+from .setup_wizard import FirstSetupResult
 from .state import DrCodeState
 
 
 class TaskFormLayer(DrCodeState):
+    def _first_setup_done(self, result: FirstSetupResult | None) -> None:
+        """Result of the first-start setup wizard.
+
+        None — the user skipped it (ESC): keep running without a model
+        unless the project's own selection already resolves (a git-cloned
+        project with self-contained custom models keeps working — the
+        wizard never touched it). A result is persisted at the USER level
+        ONLY: the provider + models + per-role defaults go into the user
+        catalog (~/.config/drcode/models.json), the global limits into
+        the USER drcode.json, and — when the project had none — a fresh
+        .drcode/settings.json. The project's drcode.json is never
+        written: its old provider references now fall back to the new
+        user defaults until switched in the project settings.
+        """
+        if result is None:
+            if self.resolved_config(AgentRole.CODING).is_ready:
+                self._arm_pipeline_start()
+            return
+        try:
+            store = UserModelsStore()
+            catalog = store.load()
+            catalog.providers.append(
+                Provider(
+                    name=result.provider_name,
+                    base_url=result.base_url,
+                    api_key=result.api_key,
+                    health_check_url=result.health_check_url,
+                    max_parallel_requests=result.max_parallel_requests,
+                    models=list(result.models),
+                )
+            )
+            for role, ref in result.defaults.items():
+                catalog.set_default(
+                    role,
+                    ModelRef(provider=result.provider_name, model=ref.model),
+                )
+            store.save(catalog)
+        except (OSError, ValueError) as e:
+            self.notify(
+                f"Could not write the user model catalog: {e}",
+                title="Model setup",
+                severity="error",
+                timeout=8,
+            )
+            return
+        if result.limits:
+            try:
+                save_user_non_provider_settings(result.limits)
+            except OSError as e:
+                self.notify(
+                    f"Could not write the user drcode.json: {e}",
+                    title="Model setup",
+                    severity="error",
+                    timeout=8,
+                )
+        if result.project_settings is not None:
+            try:
+                ProjectSettingsStore(self.project_root).save(result.project_settings)
+            except OSError as e:
+                self.notify(
+                    f"Could not write .drcode/settings.json: {e}",
+                    title="Model setup",
+                    severity="error",
+                    timeout=8,
+                )
+        self.notify(
+            "Model setup saved at the user level (~/.config/drcode) — "
+            "the project's drcode.json was not modified",
+            title="Model setup",
+            timeout=5,
+        )
+        # The user-level defaults changed: per-role resolutions are stale.
+        self.invalidate_resolved_configs()
+        self.refresh_connection()
+        self.refresh_status()
+        self._arm_pipeline_start()
+
+    def _arm_pipeline_start(self) -> None:
+        """The pipeline may start now. If the archive is still loading
+        (deferred startup load), _finish_startup runs the first
+        _advance() and the AGENTS.md offer once the tasks are in —
+        promoting into an empty task dict here would strand the queue
+        until an unrelated event fires _advance() again."""
+        self._start_pipeline_after_load = True
+        if self._startup_finished:
+            self._advance()
+            self._maybe_offer_agents_md()
+
     def _model_setup_done(self, setup: ModelSetup | None) -> None:
         """Result of the first-start setup dialog.
 
@@ -99,17 +196,7 @@ class TaskFormLayer(DrCodeState):
             )
         self.refresh_connection()
         self.refresh_status()
-        # The pipeline may start now. If the archive is still loading
-        # (deferred startup load), _finish_startup runs the first
-        # _advance() and the AGENTS.md offer once the tasks are in —
-        # promoting into an empty task dict here would strand the queue
-        # until an unrelated event fires _advance() again.
-        self._start_pipeline_after_load = True
-        if self._startup_finished:
-            self._advance()
-            # The settings were just created — the "no AGENTS.md" offer now
-            # applies as well.
-            self._maybe_offer_agents_md()
+        self._arm_pipeline_start()
 
     def _maybe_offer_agents_md(self) -> None:
         """Startup offer: model configured, project root has no AGENTS.md.

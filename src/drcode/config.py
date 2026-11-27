@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -466,3 +467,45 @@ def ensure_user_config_dir() -> None:
     except OSError:
         # Read-only home or exotic sandbox — user-level config is optional.
         pass
+
+
+def save_user_non_provider_settings(values: dict[str, Any]) -> Path:
+    """Merge non-provider settings into the user-level drcode.json.
+
+    The user-level file so far had no programmatic writer (only the
+    read path — `_NonProviderJsonSource` — and the example seed above).
+    The first-start setup wizard needs one for its global-limits step
+    (request_limit / run_token_limit / compaction_threshold): it merges
+    the given values into the EXISTING file, keeping every other key
+    (and every foreign key a user may have added by hand). Provider /
+    model keys are refused — models live in the catalog
+    (`UserModelsStore`) or the project selections, never here.
+
+    Returns the written path; raises OSError when the home directory is
+    unwritable (the caller decides whether that is fatal).
+    """
+    allowed = {name for name in Config.model_fields if name not in _PROVIDER_FIELDS}
+    data: dict[str, Any] = {}
+    if USER_CONFIG_FILE.is_file():
+        try:
+            loaded = json.loads(USER_CONFIG_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # A corrupted user file is skipped, never fatal (same policy
+            # as the json sources): the merge starts from scratch.
+            loaded = None
+        if isinstance(loaded, dict):
+            data = loaded
+    for key, value in values.items():
+        if key in allowed:
+            data[key] = value
+    _USER_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=_USER_CONFIG_DIR, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+        os.replace(tmp, USER_CONFIG_FILE)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return USER_CONFIG_FILE

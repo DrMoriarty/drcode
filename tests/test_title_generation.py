@@ -365,6 +365,10 @@ async def test_title_runs_on_compaction_model(
     scripted.steps = [text_response(GENERATED_TITLE), text_response("готово")]
     app = DrCodeApp(project_root)
     async with app.run_test() as pilot:
+        # The user catalog is empty — skip the first-start wizard (the
+        # project's own custom models resolve and serve the run).
+        await pilot.press("escape")
+        await pilot.pause()
         live = app.manager.get(task.id)
         await wait_until(
             lambda: live.title_generated,
@@ -406,6 +410,10 @@ async def test_title_falls_back_to_task_model_without_compaction(
     scripted.steps = [text_response(GENERATED_TITLE), text_response("готово")]
     app = DrCodeApp(project_root)
     async with app.run_test() as pilot:
+        # The user catalog is empty — skip the first-start wizard (the
+        # project's own custom models resolve and serve the run).
+        await pilot.press("escape")
+        await pilot.pause()
         live = app.manager.get(task.id)
         await wait_until(
             lambda: live.title_generated,

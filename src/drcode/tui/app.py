@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import shutil
 import subprocess
 import sys
@@ -50,10 +49,8 @@ from ..notifications import Notifier
 from ..package_watch import capture_baseline, drift_since_baseline
 from ..providers import (
     AgentRole,
-    UserModelsStore,
     migrate_project_config,
     migrate_user_config,
-    project_has_model_selection,
 )
 from ..settings import (
     GitPolicy,
@@ -99,7 +96,7 @@ from .host import TextualHost
 from .inputs import ChatInput, DepsInput, NewTaskInput
 from .key_compat import apply_alt_enter_fix
 from .pipeline import PipelineLayer
-from .setup_dialog import ModelSetupDialog
+from .setup_wizard import FirstSetupWizard, first_setup_needed
 from .sidebar import Sidebar, TaskItem
 from .sidebar_view import SIDEBAR_COMPLETED_VISIBLE
 from .state import LiveTailEntry
@@ -1782,24 +1779,25 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         # the next Ctrl+M crash with a cryptic ImportError (see
         # _poll_package_drift).
         self.set_interval(30, self._poll_package_drift)
-        # Model setup: without any configured model the setup dialog takes
-        # precedence (the pipeline stays idle until the dialog is saved or
+        # Model setup: without any configured model the first-start wizard
+        # takes precedence (the pipeline stays idle until it is applied or
         # skipped with ESC — tasks can still be created and browsed, they
-        # just never start). The dialog itself is task-independent — pushed
+        # just never start). The wizard itself is task-independent — pushed
         # on mount; the pipeline's first _advance() waits for the archive
         # load (see _start_pipeline_after_load / _finish_startup).
         #
-        # Dialog condition: the env vars suppress it as before; after the
-        # startup migrations it only appears when the user catalog has no
-        # providers AND the project has no active model entry (catalog
-        # reference or valid custom model for at least one role).
-        if not (
-            os.environ.get("DRCODE_MODEL")
-            or os.environ.get("DRCODE_BASE_URL")
-            or UserModelsStore().load().providers
-            or project_has_model_selection(self.project_root)
-        ):
-            self.push_screen(ModelSetupDialog(), self._model_setup_done)
+        # Wizard condition: the env vars suppress it as before and a
+        # non-empty user catalog means a returning user. A project-level
+        # selection does NOT suppress it (unlike the old ModelSetupDialog
+        # condition): a project downloaded from git may reference models
+        # this machine's catalog does not have — the wizard then fills the
+        # USER level only and the project slots start falling back to those
+        # working defaults (first_setup_needed / setup_wizard.py).
+        if first_setup_needed():
+            self.push_screen(
+                FirstSetupWizard(project_root=self.project_root),
+                self._first_setup_done,
+            )
         elif self.resolved_config(AgentRole.CODING).is_ready:
             self._start_pipeline_after_load = True
         # Everything below needs the loaded task archive: the initial view

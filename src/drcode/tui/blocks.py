@@ -487,7 +487,12 @@ class ToolCallBlock(Static):
         # append_stamp's minimum one-cell gap pushes the row past its
         # width — the event time wrapped to the next line (worst on the
         # longest headers, e.g. delegate_research's GOAL preview).
-        budget = width - cell_len(prefix) - cell_len(elapsed) - len(stamp) - 1
+        # One EXTRA cell beyond append_stamp's own gap: a header filled to
+        # a "- 1" budget makes append_stamp's pad clamp to its minimum and
+        # lands the stamp at column `width` — one cell RIGHT of where every
+        # short-header block's stamp sits (`width - 1`). Reserving the cell
+        # keeps the stamp aligned across long and short headers alike.
+        budget = width - cell_len(prefix) - cell_len(elapsed) - len(stamp) - 2
         text = Text(prefix + _fit_cells(self._header + self._primary_suffix, budget))
         if elapsed:
             text.append(elapsed, "dim")

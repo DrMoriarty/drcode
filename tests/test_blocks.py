@@ -195,6 +195,36 @@ async def test_tool_call_block_header_uses_full_width_budget() -> None:
         assert "x" * 140 in plain
 
 
+async def test_tool_call_block_long_header_keeps_stamp_aligned() -> None:
+    """A header long enough to FILL the width budget must not push the
+    event stamp one cell right of where short-header blocks put it
+    (append_stamp's gap clamps to one cell, so a full-budget header used
+    to land the stamp at column `width` while every other block's stamp
+    ends at `width - 1`)."""
+
+    class _Host(App[None]):
+        CSS = "ToolCallBlock { width: 100; }"
+
+        def compose(self) -> ComposeResult:
+            yield ToolCallBlock('run_bash({"command": "' + "y" * 200 + '"})')
+            yield ToolCallBlock("edit_file({})")
+
+    async with _Host().run_test(size=(120, 10)) as pilot:
+        long_block, short_block = pilot.app.query(ToolCallBlock)
+        stamp = _stamp_label(long_block.at)
+        # Same wall-clock second for both blocks → identical stamps.
+        short_block.at = long_block.at
+        short_block._redraw()
+        ends = []
+        for block in (long_block, short_block):
+            rendered = block.render()
+            assert isinstance(rendered, Content)
+            plain = rendered.plain
+            assert "\n" not in plain
+            ends.append(plain.rindex(stamp) + len(stamp))
+        assert ends[0] == ends[1]
+
+
 def test_linkify_matches_task_mention() -> None:
     text = linkify(Text("see #69c8bd30 please"))
     assert _clicks(text) == [("#69c8bd30", "app.open_task('69c8bd30')")]

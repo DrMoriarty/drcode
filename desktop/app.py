@@ -169,6 +169,35 @@ def _fix_cocoa_cmd_w() -> None:
     host.keyDown_ = keyDown_
 
 
+def _payload_version(payload: Path) -> str | None:
+    """App version for the welcome badge, read WITHOUT importing drcode.
+
+    The shell must contain zero drcode logic, so the version comes from
+    the same file drcode itself uses (``src/drcode/version.py`` reads the
+    repo-root ``version``; PyInstaller copies it into the bundle,
+    ``drcode.spec``). Frozen payload: the file sits in the payload root —
+    next to the bundle executable (PyInstaller < 6 onedir) or under its
+    ``_internal`` data dir (PyInstaller 6 onedir; the legacy onefile
+    layout unpacks into a temp dir nobody outside can see — the badge
+    simply degrades to absent there). Dev run: the repo root, one level
+    above ``desktop/app.py``. Anything unreadable -> None; the UI just
+    omits the badge, never a fatal condition.
+    """
+    candidates = [
+        payload.parent / "_internal" / "version",
+        payload.parent / "version",
+        Path(__file__).resolve().parent.parent / "version",
+    ]
+    for candidate in candidates:
+        try:
+            text = candidate.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if text:
+            return text
+    return None
+
+
 class DesktopApi:
     """Methods exposed to the web page as ``window.pywebview.api.*``.
 
@@ -202,6 +231,7 @@ class DesktopApi:
             "recents": projects_mod.load_recents(),
             "payload": str(self._payload),
             "project": self._ctx.live_project(),
+            "version": _payload_version(self._payload),
         }
 
     # -- terminal font settings --------------------------------------------

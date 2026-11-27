@@ -107,6 +107,52 @@ def test_desktop_api_remove_recent_bridge(
     assert api.remove_recent("whatever") == [{"project": "stub"}]
 
 
+def test_desktop_api_get_info_version(
+    config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """get_info exposes the app version from the payload's `version` file.
+
+    The shell reads the file WITHOUT importing drcode: next to the bundle
+    executable (PyInstaller < 6 onedir), under its `_internal` data dir
+    (PyInstaller 6 onedir), else relative to desktop/app.py (dev run).
+    """
+    try:
+        import app as app_mod  # type: ignore[import-not-found]
+        import webview  # noqa: F401
+    except Exception:  # noqa: BLE001 - webview missing / no GUI libs
+        pytest.skip("pywebview desktop group not installed")
+
+    class _StubCtx:
+        def live_project(self) -> None:
+            return None
+
+    # PyInstaller < 6 onedir: `version` sits next to the executable.
+    payload = tmp_path / "bundle" / "drcode"
+    payload.parent.mkdir(parents=True)
+    payload.write_text("", encoding="utf-8")
+    (payload.parent / "version").write_text("1.2.3\n", encoding="utf-8")
+    api = app_mod.DesktopApi({}, _StubCtx(), payload)
+    assert api.get_info()["version"] == "1.2.3"
+
+    # PyInstaller 6 onedir: `version` lives under `_internal`.
+    payload2 = tmp_path / "bundle6" / "drcode"
+    payload2.parent.mkdir(parents=True)
+    payload2.write_text("", encoding="utf-8")
+    internal = payload2.parent / "_internal"
+    internal.mkdir()
+    (internal / "version").write_text("2.0.0", encoding="utf-8")
+    api2 = app_mod.DesktopApi({}, _StubCtx(), payload2)
+    assert api2.get_info()["version"] == "2.0.0"
+
+    # Nothing readable anywhere -> None (the UI omits the badge, never fatal).
+    payload3 = tmp_path / "bundle-none" / "drcode"
+    payload3.parent.mkdir(parents=True)
+    payload3.write_text("", encoding="utf-8")
+    monkeypatch.setattr(app_mod, "__file__", str(payload3.parent / "app.py"))
+    api3 = app_mod.DesktopApi({}, _StubCtx(), payload3)
+    assert api3.get_info()["version"] is None
+
+
 def test_recents_capped(config_dir: Path) -> None:
     for i in range(20):
         projects.add_recent(f"/tmp/p{i}")

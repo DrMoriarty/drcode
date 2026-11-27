@@ -171,6 +171,15 @@ body {
 
 .brand-name { font-size: 20px; font-weight: 600; }
 
+/* Version badge (rendered by term.js from get_info()["version"]; absent
+   when the version file is unreadable). Baseline alignment comes from
+   .brand's align-items: baseline. */
+.brand-version {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
 .brand-sub { color: var(--muted); line-height: 1.5; margin: 0 0 20px; }
 .brand-sub code { color: var(--fg); }
 

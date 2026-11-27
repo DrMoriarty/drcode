@@ -1530,12 +1530,27 @@
     launchProject(tab, project);
   }
 
+  /* Welcome-screen version badge: a small "vX.Y.Z" next to the brand
+   * name, fed from get_info()["version"] (read by the shell from the
+   * payload's `version` file — no drcode import). Empty/missing value
+   * means no badge at all; never fatal, never rendered twice. */
+  function renderVersionBadge(version) {
+    if (!version || !elWelcome) return;
+    var brand = elWelcome.querySelector(".brand");
+    if (!brand || brand.querySelector(".brand-version")) return;
+    var badge = document.createElement("span");
+    badge.className = "brand-version";
+    badge.textContent = version.charAt(0) === "v" ? version : "v" + version;
+    brand.appendChild(badge);
+  }
+
   function loadRecents() {
     var getInfo = api("get_info");
     if (getInfo) {
       Promise.resolve(getInfo())
         .then(function (info) {
           if (info && info.recents) renderRecents(info.recents);
+          renderVersionBadge(info && info.version);
         })
         .catch(function () { /* recents are cosmetic */ });
       return;
@@ -1549,6 +1564,7 @@
         clearInterval(timer);
         Promise.resolve(retry()).then(function (info) {
           if (info && info.recents) renderRecents(info.recents);
+          renderVersionBadge(info && info.version);
         });
       } else if (attempts > 40) {
         clearInterval(timer);

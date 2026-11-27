@@ -43,6 +43,7 @@ from ..models import ImageAttachment, PendingInput, Task, TaskKind, TaskStatus
 from ..providers import AgentRole, resolve_available, subagent_usage_key
 from ..read_cache import ReadCache
 from ..settings import WebFetchMode
+from ..task_mentions import build_points_of_interest, extract_mention_ids
 from ..tools import scratch_dir
 from ..web_fetch import WebFetchGate, web_fetch_policy_for
 from .pipeline_stream import NodeStreamView
@@ -351,6 +352,7 @@ class PipelineAgentRunLayer(CoreState):
                 web_fetch_gate,
                 code_index,
                 read_cache,
+                poi_block,
             ) = await self._prepare_agent_run(task, task_id, role, generation)
             # Pre-run forced compaction (project setting
             # compaction_resume_min_tokens): when the task waited long
@@ -380,14 +382,14 @@ class PipelineAgentRunLayer(CoreState):
             while task.status is TaskStatus.ACTIVE:
                 run = None
                 turn = await self._consume_turn_input(
-                    task, task_id, workflow_instructions
+                    task, task_id, workflow_instructions, poi_block
                 )
                 if turn is None:
                     # Nothing queued and no unfinished attempt: the run is
                     # over (the epilogue below decides what the task
                     # becomes).
                     break
-                content, consumed, workflow_instructions = turn
+                content, consumed, workflow_instructions, poi_block = turn
                 try:
                     # Context compaction gate: before the history for the
                     # next turn is loaded, the fill is checked against the
@@ -684,13 +686,16 @@ class PipelineAgentRunLayer(CoreState):
         WebFetchGate | None,
         bool,
         ReadCache,
+        str | None,
     ]:
         """Register the run and assemble everything the turn loop needs:
         the (worktree) root the tools run in, the built agent, the
         on_task_start hook's instructions for the first prompt, the run's
         subagent gate (None when delegation is off), the run's web-fetch
-        gate (None unless this is a RESEARCH task with web fetch enabled)
-        and the run's read_file dedup cache."""
+        gate (None unless this is a RESEARCH task with web fetch enabled),
+        the run's read_file dedup cache and the "Points of interest"
+        block for the first prompt (None when the pending input mentions
+        no other tasks)."""
         # Deferred heavy imports (pydantic_ai / agent_build / subagents):
         # keep them off the TUI cold-start path. `build_agent` resolves
         # through the module global — a seam tests monkeypatch (see the
@@ -900,6 +905,27 @@ class PipelineAgentRunLayer(CoreState):
                 self.manager.storage.save(task)
 
             fetch_gate.on_change = _record_web_fetch_budget
+        # Task-mention pointers ("Points of interest", drcode.task_mentions):
+        # the pending prompt mentions other tasks by id (#<8-hex>) — hand
+        # the agent DIRECT pointers (live status, mergedness, branch, top
+        # edited files, the metadata/skeleton path) instead of hoping it
+        # guesses to run search_task_history with the right keywords.
+        # Computed FRESH on every activation from the pending input,
+        # nothing persisted; None when nothing is mentioned. The file
+        # reads and the batched git mergedness check are blocking — run
+        # them off the loop.
+        poi_block: str | None = None
+        pending_texts = [
+            entry.text for entry in task.pending_input if isinstance(entry.text, str)
+        ]
+        mentioned_ids = extract_mention_ids(pending_texts, exclude=task_id)
+        if mentioned_ids:
+            poi_block = await asyncio.to_thread(
+                build_points_of_interest,
+                mentioned_ids,
+                self.manager.storage.tasks_dir,
+                self.task_env,
+            )
         return (
             root,
             agent,
@@ -908,6 +934,7 @@ class PipelineAgentRunLayer(CoreState):
             web_fetch_gate,
             code_index,
             read_cache,
+            poi_block,
         )
 
     async def _consume_turn_input(
@@ -915,8 +942,14 @@ class PipelineAgentRunLayer(CoreState):
         task: Task,
         task_id: str,
         workflow_instructions: str | None,
+        poi_block: str | None = None,
     ) -> (
-        tuple[str | list[str | BinaryContent] | None, list[PendingInput], str | None]
+        tuple[
+            str | list[str | BinaryContent] | None,
+            list[PendingInput],
+            str | None,
+            str | None,
+        ]
         | None
     ):
         """Consume the next turn's input (chronological message flow: the
@@ -930,8 +963,10 @@ class PipelineAgentRunLayer(CoreState):
         the interrupted work back up).
 
         Returns (prompt content, consumed entries, possibly-injected
-        workflow instructions) or None when there is nothing to run (no
-        queued input, no unfinished attempt) — the caller ends the run.
+        workflow instructions, possibly-injected "Points of interest"
+        block — both prefixes die after the FIRST batch, mirroring each
+        other) or None when there is nothing to run (no queued input, no
+        unfinished attempt) — the caller ends the run.
         The content is a plain str for a text-only batch; when any
         consumed entry carries image attachments it is a multimodal
         content list (text element first, then one BinaryContent per
@@ -963,6 +998,14 @@ class PipelineAgentRunLayer(CoreState):
                     f"{workflow_instructions}\n\n{text}"
                 )
                 workflow_instructions = None
+            if poi_block:
+                # The "Points of interest" prefix (drcode.task_mentions):
+                # live pointers for the tasks the prompt mentions by id.
+                # FIRST batch only — the mentions themselves are consumed
+                # with this very batch, so later turns of the run have
+                # nothing to point at.
+                text = f"{poi_block}\n\n{text}"
+                poi_block = None
             content: str | list[str | BinaryContent] = text
             attachments = [a for entry in consumed for a in entry.attachments]
             if attachments:
@@ -989,7 +1032,7 @@ class PipelineAgentRunLayer(CoreState):
                         # (an unfinished attempt's prompt renders from
                         # there) — draw the user block once.
                         self._write_history_line("user", entry.text)
-            return content, consumed, workflow_instructions
+            return content, consumed, workflow_instructions, poi_block
         if task.unfinished:
             if not ends_with_open_request(
                 task.messages
@@ -1039,7 +1082,7 @@ class PipelineAgentRunLayer(CoreState):
             # boundary after the response lands (the
             # `not ends_with_open_request` branch above), while the
             # cancel / network-error / failure handlers all (re)set it.
-            return None, [], workflow_instructions
+            return None, [], workflow_instructions, poi_block
         return None
 
     # Caps of ONE consumed prompt's image attachments: the multimodal

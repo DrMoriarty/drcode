@@ -87,6 +87,7 @@ from ..settings import (
     StallNudge,
     SubagentUsageSummary,
     TaskIsolation,
+    TaskSizerMode,
     Verification,
     WebFetchMode,
     WorktreeRemoval,
@@ -133,6 +134,7 @@ def copy_task_settings(dst: ProjectSettings, src: ProjectSettings) -> None:
     dst.web_fetch_block_hosts = list(src.web_fetch_block_hosts)
     dst.agent_creates_drafts = src.agent_creates_drafts
     dst.generate_task_titles = src.generate_task_titles
+    dst.task_sizer = src.task_sizer
     dst.eviction_hint = src.eviction_hint
     dst.redact_secrets_on_completion = src.redact_secrets_on_completion
     dst.auto_context_unloading = src.auto_context_unloading
@@ -1006,6 +1008,15 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                     toggle_id="ts-generate-titles",
                 )
                 yield ToggleRow(
+                    "Task sizer — an LLM estimates the task's scope "
+                    "(deliverables, verification criterion, model-run "
+                    "estimate) before its first development activation; "
+                    "a split/clarify verdict pauses the task on an open "
+                    "question you answer",
+                    value=d.task_sizer is TaskSizerMode.ON,
+                    toggle_id="ts-task-sizer",
+                )
+                yield ToggleRow(
                     "Redact secrets on completion — when a task turns "
                     "COMPLETED, credential-like strings (provider tokens, "
                     "Bearer, JWT, GUIDs) are IRREVERSIBLY masked in its "
@@ -1035,6 +1046,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         self._set_select("#ts-esc-abort", d.esc_abort)
         self._set_toggle("#ts-agent-drafts", d.agent_creates_drafts)
         self._set_toggle("#ts-generate-titles", d.generate_task_titles)
+        self._set_toggle("#ts-task-sizer", d.task_sizer is TaskSizerMode.ON)
         self._set_toggle("#ts-eviction-hint", d.eviction_hint)
         self._set_toggle("#ts-redact-secrets", d.redact_secrets_on_completion)
         self._set_toggle("#ts-auto-unload", d.auto_context_unloading)
@@ -1063,6 +1075,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
             "#ts-esc-abort": d.esc_abort is not o.esc_abort,
             "#ts-agent-drafts": d.agent_creates_drafts != o.agent_creates_drafts,
             "#ts-generate-titles": (d.generate_task_titles != o.generate_task_titles),
+            "#ts-task-sizer": d.task_sizer is not o.task_sizer,
             "#ts-eviction-hint": d.eviction_hint != o.eviction_hint,
             "#ts-redact-secrets": (
                 d.redact_secrets_on_completion != o.redact_secrets_on_completion
@@ -1194,6 +1207,14 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
     def _generate_titles_changed(self, event: RadioButton.Changed) -> None:
         if event.value != self._draft.generate_task_titles:
             self._draft.generate_task_titles = event.value
+            self._refresh()
+
+    @on(RadioButton.Changed, "#ts-task-sizer")
+    def _task_sizer_changed(self, event: RadioButton.Changed) -> None:
+        if event.value != (self._draft.task_sizer is TaskSizerMode.ON):
+            self._draft.task_sizer = (
+                TaskSizerMode.ON if event.value else TaskSizerMode.OFF
+            )
             self._refresh()
 
     @on(RadioButton.Changed, "#ts-eviction-hint")

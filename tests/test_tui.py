@@ -3954,6 +3954,7 @@ async def test_settings_menu_task_settings_entries(app: DrCodeApp) -> None:
             "#ts-esc-abort",
             "#ts-agent-drafts",
             "#ts-generate-titles",
+            "#ts-task-sizer",
             "#ts-eviction-hint",
             "#ts-todo-tail",
         ):

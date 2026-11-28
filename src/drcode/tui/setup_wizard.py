@@ -85,6 +85,7 @@ from ..settings import (
     GitPolicySetting,
     ProjectSettings,
     ProjectSettingsStore,
+    TaskSizerMode,
     parallel_tasks_label,
 )
 
@@ -919,6 +920,15 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
         with_row.mount(
             Switch(value=ProjectSettings().generate_task_titles, id="rt-titles")
         )
+        sizer_row = Horizontal(classes="wiz-cap-row")
+        runtime_list.mount(sizer_row)
+        sizer_row.mount(Static("Task sizer (LLM scope estimate)", classes="wiz-hint"))
+        sizer_row.mount(
+            Switch(
+                value=ProjectSettings().task_sizer is TaskSizerMode.ON,
+                id="rt-sizer",
+            )
+        )
         runtime_list.mount(Static("Symbolic code index", classes="wiz-label"))
         runtime_list.mount(
             Select(
@@ -951,6 +961,9 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
         self.query_one("#rt-git", Select).value = defaults.git_policy.tester.value
         self.query_one("#rt-stall", Select).value = defaults.stall_nudge.value
         self.query_one("#rt-titles", Switch).value = defaults.generate_task_titles
+        self.query_one("#rt-sizer", Switch).value = (
+            defaults.task_sizer is TaskSizerMode.ON
+        )
         self.query_one("#rt-code-index", Select).value = defaults.code_index_mode.value
         self.query_one("#rt-webfetch", Select).value = defaults.web_fetch_mode.value
 
@@ -966,6 +979,11 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
             git_policy=GitPolicySetting(tester=GitPolicy(git_raw)),
             stall_nudge=self._select_enum("#rt-stall", STALL_NUDGE_OPTIONS),
             generate_task_titles=self.query_one("#rt-titles", Switch).value,
+            task_sizer=(
+                TaskSizerMode.ON
+                if self.query_one("#rt-sizer", Switch).value
+                else TaskSizerMode.OFF
+            ),
             code_index_mode=self._select_enum(
                 "#rt-code-index", CODE_INDEX_MODE_OPTIONS
             ),

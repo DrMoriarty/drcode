@@ -155,6 +155,7 @@ a = Analysis(
         "drcode.subagents",
         "drcode.task_manager",
         "drcode.task_search",
+        "drcode.task_sizer",
         "drcode.title_gen",
         "drcode.tool_runtime",
         "drcode.tool_runtime_guard",

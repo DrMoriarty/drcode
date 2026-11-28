@@ -39,6 +39,7 @@ from ..core.usage import (
     _is_retryable_network_error,
     _network_retry_delay,
 )
+from ..description_linter import lint_draft_description
 from ..models import ImageAttachment, PendingInput, Task, TaskKind, TaskStatus
 from ..providers import AgentRole, resolve_available, subagent_usage_key
 from ..read_cache import ReadCache
@@ -1669,6 +1670,11 @@ class PipelineAgentRunLayer(CoreState):
         # the gate ticks again). An in-flight one is left alone — the
         # worker stitches on completion, the transcript is stable now.
         self._finish_background_compaction(task)
+        # The description-lint fix loop (the #def088db guard): when the
+        # run that CREATED lint-pending feature drafts has finished and a
+        # draft is still invalid, say so in its event log — the draft
+        # stays parked and the user (or a later run) sees what to fix.
+        self._report_invalid_description_drafts(task_id)
         if (
             task.status is TaskStatus.ACTIVE
             and not task.pending_input
@@ -1770,6 +1776,38 @@ class PipelineAgentRunLayer(CoreState):
             # the pipeline going with the next task (failed ones are
             # excluded, so a dead gateway can't loop the queue).
             self._advance()
+
+    def _report_invalid_description_drafts(self, creator_task_id: str) -> None:
+        """Run-end report for the description-lint fix loop (see
+        description_linter.py and agent_tools._create_report_task).
+
+        A feature request created with lint violations parks as a DRAFT
+        and the agent is told to fix it via send_task_input (each delivery
+        is re-linted; a passing one finishes the draft into the queue).
+        When the creating run has ENDED and a lint-pending draft is still
+        invalid, nobody would look at it again: this writes a system
+        TaskEvent into the draft listing the remaining violations. The
+        task stays a DRAFT either way — the user finishes it in the
+        editor, or a later run gets the hint from the event log."""
+        drafts = [
+            t
+            for t in self.manager.tasks.values()
+            if t.created_by_task_id == creator_task_id
+            and t.status is TaskStatus.DRAFT
+            and t.kind is TaskKind.FEATURE
+            and t.description_lint_pending
+        ]
+        for draft in drafts:
+            violations = lint_draft_description(draft)
+            if not violations:
+                continue
+            listed = "\n".join(f"- {v}" for v in violations)
+            self._show_event_once(
+                draft,
+                f"The creating run has finished, but this draft still "
+                f"fails the description lint ({len(violations)} "
+                f"violation(s)) — it stays a draft:\n{listed}",
+            )
 
     def _guard_zombie_exit(self, task: Task, task_id: str) -> None:
         """Last-resort guard at the very end of a run. By this point the

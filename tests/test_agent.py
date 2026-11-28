@@ -2866,6 +2866,353 @@ def test_tester_deps_draft_flag(project_root: Path) -> None:
     assert "created as a draft" in text
 
 
+_VALID_FEATURE_DESC = """\
+Add a `--json` output flag to drcode's headless CLI so scripts can parse
+task listings in automation.
+
+## Deliverable
+`drcode --list --json` prints the queued task list as a single JSON
+document (id, title, status, kind per task) instead of the human table.
+
+## Files
+- src/drcode/cli.py (arg parsing + output branch)
+- tests/test_cli.py
+
+## Verification
+`uv run pytest tests/test_cli.py -k json -n 0` — the new tests pass;
+baseline on main: the same selection reports 0 selected, 0 failed.
+
+## Out of scope
+TUI rendering, the MCP reads surface.
+"""
+
+
+def _lint_broken_desc() -> str:
+    """A template-shaped description failing exactly ONE lint rule: the
+    unbounded "tests are green" Verification (the #def088db pattern)."""
+    return _VALID_FEATURE_DESC.replace(
+        "`uv run pytest tests/test_cli.py -k json -n 0` — the new tests pass;\n"
+        "baseline on main: the same selection reports 0 selected, 0 failed.",
+        "Tests are green.",
+    )
+
+
+def _lint_deps(
+    project_root: Path, manager: TaskManager, agent_creates_drafts: bool
+) -> Any:
+    task = manager.create("creator run", "work")
+    return agent_mod.AgentDeps(
+        root=project_root,
+        manager=manager,
+        task_id=task.id,
+        scratch=agent_mod.tools.scratch_dir(task.id),
+        agent_creates_drafts=agent_creates_drafts,
+    )
+
+
+def test_feature_lint_valid_description_queues_immediately(
+    project_root: Path,
+) -> None:
+    """agent_creates_drafts OFF + a template-clean description: the task
+    is created straight into the queue — no draft, no lint events."""
+    from drcode.agent_build import _create_report_task
+    from drcode.description_linter import lint_feature_description
+
+    assert lint_feature_description(_VALID_FEATURE_DESC) == []
+    manager = TaskManager(project_root)
+    deps = _lint_deps(project_root, manager, agent_creates_drafts=False)
+    created, text = _create_report_task(
+        deps,
+        "JSON output",
+        _VALID_FEATURE_DESC,
+        kind=TaskKind.FEATURE,
+        creator="research agent",
+    )
+    assert created.status is TaskStatus.QUEUED
+    assert created in manager.queued()
+    assert not created.description_lint_pending
+    assert "template lint" not in text
+    assert "at the tail of the queue" in text
+
+
+@pytest.mark.parametrize(
+    ("broken", "fragment"),
+    [
+        ("missing section", "## Verification"),
+        ("numbered plan", None),
+        ("bare verification", None),
+    ],
+)
+def test_feature_lint_violation_creates_draft(
+    project_root: Path, broken: str, fragment: str | None
+) -> None:
+    """Each violation class on its own parks the feature request as a
+    DRAFT (promote_next never picks it up) and the tool result names the
+    violations with the fix instruction."""
+    from drcode.agent_build import _create_report_task
+
+    if broken == "missing section":
+        desc = _VALID_FEATURE_DESC.replace("## Verification", "## Checks")
+        fragment = "Missing required template section: Verification"
+    elif broken == "numbered plan":
+        desc = _VALID_FEATURE_DESC.replace(
+            "`drcode --list --json` prints the queued task list as a single JSON\n"
+            "document (id, title, status, kind per task) instead of the human table.",
+            "1. Extract the LRU cache into its own module.\n"
+            "2. Move the sidecar flush logic into storage.py.",
+        )
+        fragment = "numbered plan of 2 steps"
+    else:
+        desc = _lint_broken_desc()
+        fragment = "unbounded criterion"
+
+    manager = TaskManager(project_root)
+    deps = _lint_deps(project_root, manager, agent_creates_drafts=False)
+    created, text = _create_report_task(
+        deps, "Feature", desc, kind=TaskKind.FEATURE, creator="research agent"
+    )
+    assert created.status is TaskStatus.DRAFT
+    assert created.description_lint_pending
+    assert created not in manager.queued()
+    # The linter-drafted task is never promoted by the pipeline.
+    other = manager.create("older task", "x")
+    other.status = TaskStatus.QUEUED
+    assert manager.promote_next(exclude={deps.task_id}) is other
+    assert created.status is TaskStatus.DRAFT
+    # The tool result is the agent's fix instruction.
+    assert "failed the mechanical template lint" in text
+    assert fragment in text
+    assert "send_task_input" in text
+    # A human-facing system event records the violations too.
+    assert any("template lint" in e.text for e in created.events)
+    # Persisted: a TUI restart must not forget the pending lint.
+    stored = TaskManager(project_root).get(created.id)
+    assert stored is not None
+    assert stored.description_lint_pending
+    assert stored.status is TaskStatus.DRAFT
+
+
+def test_feature_lint_fix_loop_pass_queues(project_root: Path) -> None:
+    """The fix loop: violated at creation → DRAFT; a send_task_input with
+    the FULL corrected description passes the re-lint and finishes the
+    draft into the queue (promote_next can pick it up again)."""
+    from drcode.agent_build import _create_report_task, _send_task_input
+
+    manager = TaskManager(project_root)
+    deps = _lint_deps(project_root, manager, agent_creates_drafts=False)
+    created, _create_text = _create_report_task(
+        deps,
+        "Feature",
+        _lint_broken_desc(),
+        kind=TaskKind.FEATURE,
+        creator="research agent",
+    )
+    assert created.status is TaskStatus.DRAFT
+
+    result = _send_task_input(deps, created.id, _VALID_FEATURE_DESC)
+    assert created.status is TaskStatus.QUEUED
+    assert not created.description_lint_pending
+    assert created in manager.queued()
+    assert "passed the template lint" in result
+    assert "finished into the queue" in result
+    # The delivered text REPLACED the queued description (reformulation
+    # semantics, not an append): exactly the corrected description remains.
+    assert [e.text for e in created.pending_input] == [_VALID_FEATURE_DESC.strip()]
+    # And the queue accepts it: promotion works like for any queued task.
+    assert manager.promote_next(exclude={deps.task_id}) is created
+
+
+def test_feature_lint_fix_loop_still_invalid_stays_draft(
+    project_root: Path,
+) -> None:
+    """A bad re-delivery keeps the task in DRAFT and returns a fresh
+    notification; only a passing delivery moves it."""
+    from drcode.agent_build import _create_report_task, _send_task_input
+
+    manager = TaskManager(project_root)
+    deps = _lint_deps(project_root, manager, agent_creates_drafts=False)
+    created, _ = _create_report_task(
+        deps,
+        "Feature",
+        _lint_broken_desc(),
+        kind=TaskKind.FEATURE,
+        creator="research agent",
+    )
+    # First fix attempt still broken (missing Files section now).
+    worse = _lint_broken_desc().replace("## Files", "## Locations")
+    result = _send_task_input(deps, created.id, worse)
+    assert created.status is TaskStatus.DRAFT
+    assert created.description_lint_pending
+    assert created not in manager.queued()
+    assert "still fails the template lint" in result
+    assert "Missing required template section: Files" in result
+    assert "STAYS a draft" in result
+    # A second, valid delivery finally passes.
+    result2 = _send_task_input(deps, created.id, _VALID_FEATURE_DESC)
+    assert created.status is TaskStatus.QUEUED
+    assert "passed the template lint" in result2
+
+
+def test_feature_lint_run_end_reports_invalid_draft(
+    project_root: Path,
+) -> None:
+    """The creating run finished without fixing its lint-pending draft:
+    the epilogue writes a system event into the draft listing the
+    remaining violations; the draft stays parked."""
+    from drcode.agent_build import _create_report_task
+    from drcode.core.pipeline_agent_run import PipelineAgentRunLayer
+
+    manager = TaskManager(project_root)
+    deps = _lint_deps(project_root, manager, agent_creates_drafts=False)
+    created, _ = _create_report_task(
+        deps,
+        "Feature",
+        _lint_broken_desc(),
+        kind=TaskKind.FEATURE,
+        creator="research agent",
+    )
+    creator_id = deps.task_id
+
+    class _EpilogueShim:
+        _report_invalid_description_drafts = (
+            PipelineAgentRunLayer._report_invalid_description_drafts
+        )
+
+        def __init__(self, mgr: TaskManager) -> None:
+            self.manager = mgr
+
+        def _show_event(self, task: Task, text: str, *, kind: str = "system") -> None:
+            task.events.append(TaskEvent(kind=kind, text=text))
+            task.touch()
+            self.manager.storage.save(task)
+
+        def _show_event_once(
+            self, task: Task, text: str, *, kind: str = "system"
+        ) -> None:
+            if not any(e.text == text for e in task.events):
+                self._show_event(task, text, kind=kind)
+
+    _EpilogueShim(manager)._report_invalid_description_drafts(creator_id)  # type: ignore[arg-type]
+    assert created.status is TaskStatus.DRAFT
+    end_events = [e for e in created.events if "creating run has finished" in e.text]
+    assert len(end_events) == 1
+    assert end_events[0].kind == "system"
+    assert "unbounded criterion" in end_events[0].text
+    # Persisted.
+    stored = TaskManager(project_root).get(created.id)
+    assert stored is not None
+    assert stored.status is TaskStatus.DRAFT
+    assert any("creating run has finished" in e.text for e in stored.events)
+    # Idempotent: a second report (e.g. a restart) does not duplicate.
+    _EpilogueShim(manager)._report_invalid_description_drafts(creator_id)  # type: ignore[arg-type]
+    end_events2 = [e for e in created.events if "creating run has finished" in e.text]
+    assert len(end_events2) == 1
+
+
+def test_feature_lint_reports_only_invalid_drafts(
+    project_root: Path,
+) -> None:
+    """A draft whose queued description passes (fixed via send_task_input)
+    produces no run-end event — and foreign/other-kind drafts are
+    invisible to the reporter."""
+    from drcode.agent_build import _create_report_task, _send_task_input
+    from drcode.core.pipeline_agent_run import PipelineAgentRunLayer
+
+    manager = TaskManager(project_root)
+    deps = _lint_deps(project_root, manager, agent_creates_drafts=False)
+    fixed, _text = _create_report_task(
+        deps,
+        "Feature",
+        _lint_broken_desc(),
+        kind=TaskKind.FEATURE,
+        creator="research agent",
+    )
+    _send_task_input(deps, fixed.id, _VALID_FEATURE_DESC)
+    foreign = manager.create("user draft", "x", draft=True)
+
+    class _EpilogueShim:
+        _report_invalid_description_drafts = (
+            PipelineAgentRunLayer._report_invalid_description_drafts
+        )
+
+        def __init__(self, mgr: TaskManager) -> None:
+            self.manager = mgr
+
+        def _show_event(self, task: Task, text: str, *, kind: str = "system") -> None:
+            task.events.append(TaskEvent(kind=kind, text=text))
+
+    _EpilogueShim(manager)._report_invalid_description_drafts(deps.task_id)  # type: ignore[arg-type]
+    assert not any("creating run has finished" in e.text for e in fixed.events)
+    assert not any("creating run has finished" in e.text for e in foreign.events)
+
+
+def test_feature_lint_disabled_in_drafts_mode(project_root: Path) -> None:
+    """agent_creates_drafts ON: the behavior is UNCHANGED — every feature
+    request is an unconditional DRAFT (even a fully valid one), the lint
+    cycle never applies and a delivery into such a draft never dequeues
+    it (the user finishes it by hand)."""
+    from drcode.agent_build import _create_report_task, _send_task_input
+
+    manager = TaskManager(project_root)
+    deps = _lint_deps(project_root, manager, agent_creates_drafts=True)
+    created, text = _create_report_task(
+        deps,
+        "Feature",
+        _VALID_FEATURE_DESC,
+        kind=TaskKind.FEATURE,
+        creator="research agent",
+    )
+    assert created.status is TaskStatus.DRAFT
+    assert not created.description_lint_pending
+    assert "created as a draft" in text
+    assert "template lint" not in text
+    # The broken description drafts identically (no lint framing either).
+    broken, btext = _create_report_task(
+        deps,
+        "Broken feature",
+        _lint_broken_desc(),
+        kind=TaskKind.FEATURE,
+        creator="research agent",
+    )
+    assert broken.status is TaskStatus.DRAFT
+    assert not broken.description_lint_pending
+    assert "template lint" not in btext
+    # A delivery into the drafts-mode draft keeps ordinary append
+    # semantics: no re-lint, no finish_draft.
+    result = _send_task_input(deps, broken.id, _VALID_FEATURE_DESC)
+    assert broken.status is TaskStatus.DRAFT
+    assert "template lint" not in result
+    assert [e.text for e in broken.pending_input] == [
+        _lint_broken_desc().strip(),
+        _VALID_FEATURE_DESC.strip(),
+    ]
+
+
+def test_bug_and_research_never_linted(project_root: Path) -> None:
+    """The lint is a FEATURE-only guard: a bug report and a research task
+    with an obviously template-violating description still queue as full
+    tasks (agent_creates_drafts off)."""
+    from drcode.agent_build import _create_report_task
+
+    manager = TaskManager(project_root)
+    deps = _lint_deps(project_root, manager, agent_creates_drafts=False)
+    bad_desc = _lint_broken_desc()
+    bug, btext = _create_report_task(
+        deps, "Bug", bad_desc, kind=TaskKind.BUG, creator="research agent"
+    )
+    assert bug.status is TaskStatus.QUEUED
+    assert "template lint" not in btext
+    research, rtext = _create_report_task(
+        deps,
+        "Research",
+        bad_desc,
+        kind=TaskKind.RESEARCH,
+        creator="research agent",
+    )
+    assert research.status is TaskStatus.QUEUED
+    assert "template lint" not in rtext
+
+
 def test_cli_and_github_create_full_tasks(project_root: Path) -> None:
     """Regression: the headless CLI and the GitHub Issues import never
     create drafts — the drafts setting only governs the agents' tools."""

@@ -303,6 +303,17 @@ class Task(BaseModel):
     # overwritten by the running task's next save_metadata and the input
     # was lost.
     created_by_task_id: str | None = None
+    # True while the task sits as a DRAFT because its feature-request
+    # description FAILED the mechanical template lint
+    # (description_linter.lint_feature_description, wired into
+    # _create_report_task / _send_task_input — the fix loop of the
+    # #def088db class). Only set when agent_creates_drafts is OFF: in the
+    # drafts mode the DRAFT is unconditional and the lint cycle never
+    # applies. Cleared when a delivery passes the lint (the draft is
+    # finished into the queue); the run-end reporter in
+    # core/pipeline_agent_run.py uses it to find the still-invalid drafts
+    # a finished run left behind.
+    description_lint_pending: bool = False
     kind: TaskKind = TaskKind.FEATURE
     status: TaskStatus = TaskStatus.QUEUED
     verification: VerificationStatus | None = None

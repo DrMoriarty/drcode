@@ -36,11 +36,13 @@ from pydantic_ai.messages import (
 )
 
 from . import eviction, tools
+from .description_linter import lint_feature_description
 from .merge_resolver import _project_python, _venv_env, _worktree_pythonpath_env
 from .models import (
     Goal,
     GoalStatus,
     GoalType,
+    PendingInput,
     Task,
     TaskEvent,
     TaskKind,
@@ -228,6 +230,19 @@ def _create_report_task(
     and the leading part of the tool-result text (the callers append
     their dependency/goal suffixes)."""
     draft = deps.agent_creates_drafts
+    # The mechanical feature-description lint (the #def088db guard): a
+    # feature request whose description violates the four-section template
+    # (missing sections, a multi-step Deliverable, an unbounded
+    # Verification) is parked as a DRAFT even in the "full tasks" mode,
+    # and the tool result tells the agent exactly what to fix. Only
+    # FEATURE is linted — bug reports and research tasks keep their own
+    # description formats. In the agent_creates_drafts mode the lint cycle
+    # is skipped entirely: every creation is an unconditional DRAFT anyway
+    # and the user finishes it by hand.
+    lint_violations: list[str] = []
+    if kind is TaskKind.FEATURE and not draft:
+        lint_violations = lint_feature_description(description)
+        draft = bool(lint_violations)
     task = deps.manager.create(
         title,
         description,
@@ -242,6 +257,8 @@ def _create_report_task(
     # and the check reads this persisted field — a TUI restart between the
     # creation and the follow-up input must not forget the creator.
     task.created_by_task_id = deps.task_id
+    if lint_violations:
+        task.description_lint_pending = True
     task.touch()
     deps.manager.storage.save(task)
     # Label of the tool-result text and queue placement per kind: a bug
@@ -261,9 +278,39 @@ def _create_report_task(
                 ),
             )
         )
+        if lint_violations:
+            listed = "\n".join(f"- {v}" for v in lint_violations)
+            task.events.append(
+                TaskEvent(
+                    kind="system",
+                    text=(
+                        f"Description failed the template lint "
+                        f"({len(lint_violations)} violation(s)):\n{listed}"
+                    ),
+                )
+            )
         warning = _file_overlap_warning(deps, task, description)
         task.touch()
         deps.manager.storage.save(task)
+        if lint_violations:
+            listed = "\n".join(f"- {v}" for v in lint_violations)
+            return (
+                task,
+                (
+                    f"{label} #{task.id} '{task.title}' created as a draft — "
+                    "its description failed the mechanical template lint:\n"
+                    f"{listed}\n"
+                    "Fix it by sending the FULL corrected description via "
+                    "send_task_input: each delivery into this draft is "
+                    "re-linted and REPLACES the queued description; once it "
+                    "passes, the draft enters the queue by itself. "
+                    "Description template: Deliverable (ONE outcome) / "
+                    "Files / Verification (named suite + baseline) / "
+                    "Out of scope."
+                )
+                + warning
+                + _send_task_input_hint(),
+            )
         return (
             task,
             (
@@ -394,6 +441,59 @@ def _send_task_input(
     pre_status = target.status
     was_active = pre_status is TaskStatus.ACTIVE
     delivered = deps.manager.send(task_id, stripped)
+    # The description-lint fix loop (see _create_report_task): a delivery
+    # into a lint-pending FEATURE draft is a REFORMULATION, not an
+    # addition — the delivered text REPLACES the queued description (the
+    # same semantics the new-task editor's edit_task has), then the lint
+    # runs again over exactly what will become the task's brief. Pass →
+    # the draft is finished into the queue; fail → the task stays a draft
+    # and the return text names the remaining violations.
+    lint_pending = (
+        delivered.status is TaskStatus.DRAFT
+        and delivered.kind is TaskKind.FEATURE
+        and delivered.description_lint_pending
+    )
+    lint_outcome = ""
+    if lint_pending:
+        delivered.pending_input.clear()
+        delivered.pending_input.append(PendingInput(text=stripped))
+        violations = lint_feature_description(stripped)
+        if violations:
+            listed = "\n".join(f"- {v}" for v in violations)
+            lint_outcome = (
+                "\nThe description still fails the template lint — the "
+                f"task STAYS a draft:\n{listed}\nSend the FULL corrected "
+                "description via send_task_input (each delivery replaces "
+                "the queued description and is re-linted)."
+            )
+            delivered.events.append(
+                TaskEvent(
+                    kind="system",
+                    text=(
+                        f"Re-lint after additional input failed "
+                        f"({len(violations)} violation(s)):\n{listed}"
+                    ),
+                )
+            )
+        else:
+            delivered.description_lint_pending = False
+            deps.manager.finish_draft(task_id)
+            lint_outcome = (
+                "\nThe description passed the template lint — the draft "
+                f"#{delivered.id} is finished into the queue and will be "
+                "promoted like any queued task."
+            )
+            delivered.events.append(
+                TaskEvent(
+                    kind="system",
+                    text=(
+                        "Description passed the template lint — the draft "
+                        "entered the queue."
+                    ),
+                )
+            )
+        delivered.touch()
+        deps.manager.storage.save(delivered)
     # Audit trail on both sides (chat-visible service events, never model
     # context): who appended what into which task.
     preview = stripped if len(stripped) <= 160 else stripped[:157] + "..."
@@ -439,8 +539,13 @@ def _send_task_input(
             "delivered — the text is queued as pending user input and "
             "reaches the agent on its next activation"
         )
+    if lint_pending:
+        outcome = (
+            "delivered — it REPLACES the queued description of the "
+            "lint-pending draft (reformulation semantics)"
+        )
     hooks.schedule_advance()
-    return f"Input {outcome}."
+    return f"Input {outcome}.{lint_outcome}"
 
 
 def _file_overlap_warning(

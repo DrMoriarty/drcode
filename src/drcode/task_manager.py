@@ -10,6 +10,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import ClassVar
 
+from .description_linter import verification_section_of
 from .goals import GoalStore
 from .models import (
     Goal,
@@ -838,6 +839,12 @@ class TaskManager:
                     attachments=list(attachments or []),
                 )
             )
+        # The bounded acceptance criterion for the tester: the description's
+        # Verification section, extracted mechanically from whatever text
+        # the task is created with (any kind — bug reports and research
+        # tasks rarely carry the heading, and then the field simply stays
+        # None and the tester works as before).
+        task.verification_section = verification_section_of(first_message)
         if draft:
             # An agent-created draft (project setting "agent creates
             # drafts"): the prompt stays in pending_input exactly like on
@@ -898,6 +905,10 @@ class TaskManager:
         task.pending_input.clear()
         task.pending_input.append(PendingInput(text=stripped))
         task.clarification = None
+        # The description was replaced — re-extract its Verification
+        # section (the old criterion must not survive a rewrite that may
+        # have dropped or reworded it).
+        task.verification_section = verification_section_of(stripped)
         # edit_task always re-derives the title from the first line (it has
         # no separate title input): the title becomes derived again, so the
         # generator may name the rewritten condition.

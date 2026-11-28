@@ -1317,6 +1317,78 @@ async def test_dev_done_note_reaches_tester_prompt(
     assert task.review_pending is False
 
 
+# -- task.verification_section: the tester's bounded acceptance criterion ------
+
+
+def _verification_feature_desc() -> str:
+    return (
+        "Add a `--json` output flag to drcode's headless CLI.\n\n"
+        "## Deliverable\n`drcode --list --json` prints a JSON document.\n\n"
+        "## Files\n- src/drcode/cli.py\n- tests/test_cli.py\n\n"
+        "## Verification\n`uv run pytest tests/test_cli.py -k json -n 0` "
+        "passes; baseline on main: 0 selected, 0 failed.\n\n"
+        "## Out of scope\nTUI rendering."
+    )
+
+
+async def test_verification_section_reaches_tester_prompt(
+    review_app: DrCodeApp, scripted: ScriptedState
+) -> None:
+    """A description with a Verification section stores the bounded
+    criterion on the task, and the tester round receives it as an explicit
+    "Verification criteria" block in its start prompt."""
+    task = review_app.manager.create("Add --json", _verification_feature_desc())
+    assert task.verification_section is not None
+    scripted.steps = [
+        text_response("done"),
+        tool_response("set_verification", {"success": True}),
+        text_response("bounded criterion verified"),
+    ]
+    async with review_app.run_test() as pilot:
+        await pilot.pause()
+        review_app._advance()
+        await wait_until(
+            lambda: (
+                task.status is TaskStatus.COMPLETED
+                and not review_app.agent_running
+                and not review_app.tester_running
+            ),
+            pilot,
+            what="task completed and pipeline settled",
+        )
+    tester_calls = scripted.calls[1:]
+    assert any("Verification criteria" in call for call in tester_calls)
+    assert any("tests/test_cli.py" in call for call in tester_calls)
+
+
+async def test_tester_prompt_without_verification_section_unchanged(
+    review_app: DrCodeApp, scripted: ScriptedState
+) -> None:
+    """No Verification section in the description (older tasks, bug
+    reports): no criteria block in the tester's prompt — the round runs
+    exactly as before."""
+    task = review_app.manager.create("Add logging", "add logging everywhere")
+    assert task.verification_section is None
+    scripted.steps = [
+        text_response("done"),
+        tool_response("set_verification", {"success": True}),
+        text_response("all checks passed"),
+    ]
+    async with review_app.run_test() as pilot:
+        await pilot.pause()
+        review_app._advance()
+        await wait_until(
+            lambda: (
+                task.status is TaskStatus.COMPLETED
+                and not review_app.agent_running
+                and not review_app.tester_running
+            ),
+            pilot,
+            what="task completed and pipeline settled",
+        )
+    assert not any("Verification criteria" in call for call in scripted.calls[1:])
+
+
 # -- on_tester_passed: the unconditional post-verification hook -----------------------
 
 

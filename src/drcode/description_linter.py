@@ -80,6 +80,24 @@ def _section_body(text: str, section: str) -> str | None:
     return rest
 
 
+def verification_section_of(description: str) -> str | None:
+    """The task's bounded acceptance criterion: the stripped body of the
+    description's "Verification" section, or None when the description has
+    no such section (or only an empty one).
+
+    Pure extraction, deliberately NOT gated on the template lint: any task
+    whose description carries a Verification heading — a feature request
+    from the template, but also an older task or a hand-written description
+    that happens to use one — gets the section stored on it, and the tester
+    verifies against it. Tasks without the section keep the unscoped
+    verification behavior."""
+    body = _section_body(description, "Verification")
+    if body is None:
+        return None
+    stripped = body.strip()
+    return stripped or None
+
+
 def _deliverable_plan_violation(deliverable: str) -> str | None:
     """The one-deliverable rule: a numbered plan of two or more
     independently committable steps is an epic, not a task (the template's

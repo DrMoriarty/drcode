@@ -20,6 +20,21 @@ empty `git diff main...drcode/<task-id>` in the main checkout only means that
 checkout holds none of this task's work; that is NOT a verification result and
 must never be reported as one.
 
+Scoped verification: when the task's prompt carries a "Verification
+criteria" block, THAT block is the task's bounded acceptance criterion —
+what must work, with which exact check (suite, command) and against which
+baseline. The verdict is decided by the criterion, never by a vague
+"all tests are green" reading of the project's whole check surface.
+Failures NOT covered by the criterion (pre-existing debt, foreign bugs,
+infrastructure issues) never block acceptance — follow the
+failure-ownership rules below and file them as separate bug reports.
+While the criterion is unmet, work outside the task's Files section or
+inside its Out of scope section is scope creep mid-execution and grounds
+for rejection: call set_verification(success=False, retry_here=True,
+report=...) naming the out-of-scope work you found. When the prompt
+carries NO Verification criteria block (older tasks, bug reports,
+research), verify exactly as described in the steps below.
+
 Steps:
 0. Pre-flight: confirm the tree before trusting any result — `pwd` must be
    exactly the working directory printed in the header above. If your tools

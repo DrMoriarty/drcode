@@ -36,7 +36,7 @@ from pydantic_ai.messages import (
 )
 
 from . import eviction, tools
-from .description_linter import lint_feature_description
+from .description_linter import lint_feature_description, verification_section_of
 from .merge_resolver import _project_python, _venv_env, _worktree_pythonpath_env
 from .models import (
     Goal,
@@ -457,6 +457,9 @@ def _send_task_input(
     if lint_pending:
         delivered.pending_input.clear()
         delivered.pending_input.append(PendingInput(text=stripped))
+        # Same reformulation semantics as edit_task: the replaced
+        # description re-derives the Verification section too.
+        delivered.verification_section = verification_section_of(stripped)
         violations = lint_feature_description(stripped)
         if violations:
             listed = "\n".join(f"- {v}" for v in violations)

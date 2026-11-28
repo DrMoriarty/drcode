@@ -314,6 +314,19 @@ class Task(BaseModel):
     # core/pipeline_agent_run.py uses it to find the still-invalid drafts
     # a finished run left behind.
     description_lint_pending: bool = False
+    # The task's bounded acceptance criterion: the verbatim body of the
+    # description's "Verification" section (the four-section feature
+    # template — Deliverable / Files / Verification / Out of scope, see
+    # prompts/feature_task_template.md and description_linter.py). Extracted
+    # mechanically at every point the description text is (re)established
+    # (TaskManager.create / edit_task and the send_task_input fix loop) —
+    # a plain metadata field, persisted in <id>.json like every other Task
+    # field; the transcript sidecar is untouched. The tester verifies
+    # against THIS, not against a vague "tests are green" reading (the
+    # #def088db incident). None when the description has no Verification
+    # section (older tasks, bug reports, research) — the tester then works
+    # exactly as before.
+    verification_section: str | None = None
     kind: TaskKind = TaskKind.FEATURE
     status: TaskStatus = TaskStatus.QUEUED
     verification: VerificationStatus | None = None

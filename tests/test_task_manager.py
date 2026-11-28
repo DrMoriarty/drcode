@@ -1798,3 +1798,54 @@ def test_cancel_draft_completes(manager: TaskManager) -> None:
     manager.cancel(draft.id)
     assert draft.status is TaskStatus.COMPLETED
     assert list(draft.pending_input) == []
+
+
+# -- Verification section extraction (task.verification_section) ---------------
+
+
+def test_create_extracts_verification_section(manager: TaskManager) -> None:
+    """A description following the four-section template gets its
+    Verification body stored as the bounded acceptance criterion for the
+    tester — the section body only, never the neighbouring sections."""
+    desc = (
+        "Do the thing.\n\n## Deliverable\nOne outcome.\n\n"
+        "## Files\n- cli.py\n\n"
+        "## Verification\n`uv run pytest tests/test_x.py -n 0` passes.\n\n"
+        "## Out of scope\nNothing.\n"
+    )
+    task = manager.create("Feature", desc)
+    assert task.verification_section is not None
+    assert "tests/test_x.py" in task.verification_section
+    assert "Out of scope" not in task.verification_section
+    assert "Deliverable" not in task.verification_section
+
+
+def test_create_without_verification_section_leaves_none(
+    manager: TaskManager,
+) -> None:
+    """Older tasks, bug reports, research: no Verification section — no
+    field, the tester works exactly as before."""
+    task = manager.create("Bug", "Something broke\nsteps to reproduce")
+    assert task.verification_section is None
+
+
+def test_edit_task_reextracts_verification_section(manager: TaskManager) -> None:
+    """edit_task REPLACES the description — the criterion must be
+    re-derived (or dropped when the new text has no section)."""
+    task = manager.create("Feature", "v1\n\n## Verification\nold suite")
+    assert task.verification_section == "old suite"
+    manager.edit_task(task.id, "v2\n\n## Verification\nnew suite only")
+    assert task.verification_section == "new suite only"
+    manager.edit_task(task.id, "v3 without the section")
+    assert task.verification_section is None
+
+
+def test_verification_section_persists_in_metadata(project_root: Path) -> None:
+    """The field lives in the metadata file (<id>.json) like every other
+    Task field — a fresh TaskManager over the same project restores it
+    without touching the transcript sidecar."""
+    manager = TaskManager(project_root)
+    task = manager.create("Feature", "x\n\n## Verification\nthe bounded suite")
+    reloaded = TaskManager(project_root).get(task.id)
+    assert reloaded is not None
+    assert reloaded.verification_section == "the bounded suite"

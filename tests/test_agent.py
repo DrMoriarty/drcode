@@ -2933,6 +2933,10 @@ def test_feature_lint_valid_description_queues_immediately(
     assert not created.description_lint_pending
     assert "template lint" not in text
     assert "at the tail of the queue" in text
+    # The bounded criterion is stored as a first-class field for the tester.
+    assert created.verification_section is not None
+    assert "tests/test_cli.py" in created.verification_section
+    assert "Out of scope" not in created.verification_section
 
 
 @pytest.mark.parametrize(
@@ -3008,10 +3012,18 @@ def test_feature_lint_fix_loop_pass_queues(project_root: Path) -> None:
         creator="research agent",
     )
     assert created.status is TaskStatus.DRAFT
+    # Even the unbounded body is a Verification section: it is stored (the
+    # tester will judge it once the draft is fixed and queued).
+    assert created.verification_section == "Tests are green."
 
     result = _send_task_input(deps, created.id, _VALID_FEATURE_DESC)
     assert created.status is TaskStatus.QUEUED
     assert not created.description_lint_pending
+    # The corrected delivery REPLACED the description — the criterion was
+    # re-derived from it (the reformulation semantics of edit_task).
+    assert created.verification_section is not None
+    assert "Tests are green." not in created.verification_section
+    assert "tests/test_cli.py" in created.verification_section
     assert created in manager.queued()
     assert "passed the template lint" in result
     assert "finished into the queue" in result

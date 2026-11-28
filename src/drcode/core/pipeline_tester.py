@@ -418,6 +418,23 @@ class PipelineTesterLayer(CoreState):
                     prompt = f"Verify completed task #{task.id}: {task.title}"
                     if original_text is not None:
                         prompt += f"\n\nOriginal task:\n{original_text}"
+                    # The bounded acceptance criterion (task.verification_
+                    # section — the description's "Verification" section,
+                    # extracted at creation). Rides EVERY render, including
+                    # the pre-flight trims: it is short by construction
+                    # (one section of the description) and must never be
+                    # the part dropped — the tester verifies against it.
+                    # Tasks without the section get no block and are
+                    # verified exactly as before.
+                    if task.verification_section:
+                        prompt += (
+                            "\n\nVerification criteria (the task's bounded "
+                            "acceptance criterion — what must work, with "
+                            "which check and against which baseline; verify "
+                            "against THIS, not against a general "
+                            f"'tests are green' reading):\n"
+                            f"{task.verification_section}"
+                        )
                     if clar_texts:
                         prompt += (
                             "\n\nUser clarifications sent during development "

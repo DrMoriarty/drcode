@@ -47,6 +47,19 @@ sense is NOT "mergeable in parallel": if task B rewrites code paths that task
 A also edits, B must depend on A, otherwise both branches conflict on merge
 and the conflict resolver costs more than the development did.
 
+# Feature-request description template
+
+A create_feature_request description MUST follow the bundled four-section
+template below (Deliverable / Files / Verification / Out of scope): the
+template carries the one-deliverable-per-task size rule (more than one
+independently committable step = an epic, split into a depends_on chain)
+and the bounded-Verification rule (a named suite plus an EXPECTED baseline —
+a bare "tests are green" is forbidden). It applies to create_feature_request
+ONLY: create_bug_report and create_research_task keep their own description
+formats. The template, with its worked example:
+
+{feature_task_template}
+
 # Searching the task archive: search_task_history
 
 Before answering questions about what has been done, planned or broken in this

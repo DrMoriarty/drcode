@@ -6,8 +6,10 @@ from pathlib import Path
 
 from drcode.models import TaskKind
 from drcode.prompts import (
+    FEATURE_TASK_TEMPLATE_PLACEHOLDER,
     PROJECT_PATH_PLACEHOLDER,
     load_compaction_prompts,
+    load_feature_task_template,
     load_init_repo_prompt,
     load_system_prompt,
     load_tester_prompt,
@@ -175,9 +177,15 @@ def test_research_prompt_git_policy_push_default(tmp_path: Path) -> None:
     assert "pushes the branch when a remote is configured" in push
     assert "Never commit to git unless explicitly asked" in push
     assert push.startswith(base.rstrip("\n"))
-    # The module constant is the base template; the push fragment is its
-    # own bundled file.
-    assert RESEARCH_SYSTEM_PROMPT == base.replace(str(tmp_path), "{project_path}")
+    # The module constant is the RAW base template (placeholders intact):
+    # expanding {project_path} and {feature_task_template} on it reproduces
+    # the assembled base prompt exactly; the push fragment is its own
+    # bundled file.
+    expanded = RESEARCH_SYSTEM_PROMPT.replace(
+        FEATURE_TASK_TEMPLATE_PLACEHOLDER, load_feature_task_template(tmp_path)
+    ).replace("{project_path}", str(tmp_path))
+    assert FEATURE_TASK_TEMPLATE_PLACEHOLDER in RESEARCH_SYSTEM_PROMPT
+    assert base == expanded
 
 
 def test_research_prompt_git_policy_local(tmp_path: Path) -> None:
@@ -455,6 +463,88 @@ def test_templates_exist_in_package() -> None:
         "compaction.txt",
         "compaction.md",
         "compaction_tester.md",
+        "feature_task_template.md",
         "init_repo.md",
     ):
         assert (_PROMPTS_DIR / name).is_file()
+
+
+def test_feature_task_template_structure() -> None:
+    """The bundled feature-request description template carries the four
+    mandatory sections in order, the one-deliverable size rule (epic ->
+    depends_on chain), the bounded-Verification rule (named suite + EXPECTED
+    baseline, bare "tests are green" forbidden, pre-existing failures become
+    separate bug reports) and the incident-#def088db worked example."""
+    template = " ".join(load_feature_task_template().split())
+    assert "## Deliverable" in template
+    assert "## Files" in template
+    assert "## Verification" in template
+    assert "## Out of scope" in template
+    # Section order.
+    assert (
+        template.index("## Deliverable")
+        < template.index("## Files")
+        < template.index("## Verification")
+        < template.index("## Out of scope")
+    )
+    # Size rule: one independently committable step per task.
+    assert "depends_on" in template
+    assert "independently committable" in template
+    # Bounded verification: named suite + baseline, bare criterion banned.
+    assert "baseline" in template
+    assert "tests are green" in template
+    assert "FORBIDDEN" in template
+    assert "create_bug_report" in template
+    # The worked example (anti-pattern + correct 4-task slicing).
+    assert "#def088db" in template
+    assert "fp16/bf16" in template
+    assert "GEMV" in template
+    assert "GEMM" in template
+
+
+def test_research_prompt_embeds_feature_task_template() -> None:
+    """The research system prompt carries the feature-task template next to
+    the task-creation rules; the feature and bug prompts do not carry it,
+    and no placeholder leaks into any assembled prompt."""
+    research = load_system_prompt(TaskKind.RESEARCH)
+    template = load_feature_task_template()
+    assert "## Deliverable" in research
+    assert "#def088db" in research
+    # Injected next to the task-creation block (after the STRICT RULE /
+    # depends_on paragraph), before the later sections.
+    assert research.index("STRICT RULE: create a task only") < research.index(
+        "## Deliverable"
+    )
+    research_norm = " ".join(research.split())
+    assert research_norm.index("chain them with depends_on") < research_norm.index(
+        "## Deliverable"
+    )
+    # Scope: FEATURE/BUG prompts keep their own format.
+    for kind in (TaskKind.FEATURE, TaskKind.BUG):
+        prompt = load_system_prompt(kind)
+        assert "## Deliverable" not in prompt
+        assert "#def088db" not in prompt
+    # The research prompt embeds the (possibly overridden) template text
+    # verbatim; no placeholder survives anywhere.
+    assert template.strip() in research
+    assert FEATURE_TASK_TEMPLATE_PLACEHOLDER not in research
+
+
+def test_feature_task_template_project_override(tmp_path: Path) -> None:
+    """`.drcode/prompts/feature_task_template.md` overrides the bundled
+    template in both the loader and the assembled research prompt."""
+    override_dir = tmp_path / ".drcode" / "prompts"
+    override_dir.mkdir(parents=True)
+    (override_dir / "feature_task_template.md").write_text(
+        "Custom feature template.\n## Deliverable\n- one thing\n"
+    )
+    assert "Custom feature template." in load_feature_task_template(tmp_path)
+    research = load_system_prompt(TaskKind.RESEARCH, project_root=tmp_path)
+    assert "Custom feature template." in research
+    assert "#def088db" not in research
+    # A research.md override WITHOUT the placeholder loses the template —
+    # the override owns the whole base prompt (mirrors {web_fetch_note}).
+    (override_dir / "research.md").write_text("Custom research prompt.")
+    research = load_system_prompt(TaskKind.RESEARCH, project_root=tmp_path)
+    assert "Custom research prompt." in research
+    assert "Custom feature template." not in research

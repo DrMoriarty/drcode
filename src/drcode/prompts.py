@@ -65,6 +65,13 @@ SUBAGENT_SYSTEM_PROMPT = (SYSTEM_PROMPTS_DIR / "subagent.md").read_text(
     encoding="utf-8"
 )
 
+# The feature-request description template (feature_task_template.md) is
+# injected into the research system prompt through this placeholder — the
+# bundled four-section structure (Deliverable / Files / Verification /
+# Out of scope) every create_feature_request description must follow.
+FEATURE_TASK_TEMPLATE_NAME = "feature_task_template.md"
+FEATURE_TASK_TEMPLATE_PLACEHOLDER = "{feature_task_template}"
+
 # Placeholder in the templates, replaced with the actual project directory.
 PROJECT_PATH_PLACEHOLDER = "{project_path}"
 # Neutral substitution used when no project root is known — the raw
@@ -112,6 +119,24 @@ def _project_prompt_override(project_root: Path | None, name: str) -> str | None
         return None
 
 
+def load_feature_task_template(project_root: Path | None = None) -> str:
+    """Bundled description template for feature-request tasks
+    (`create_feature_request`): the four-section structure (Deliverable /
+    Files / Verification / Out of scope) injected into the research system
+    prompt through the ``{feature_task_template}`` placeholder, together
+    with the one-deliverable-per-task size rule and the incident-#def088db
+    worked example. Applies to feature requests ONLY — bug reports and
+    research tasks keep their own description formats. A project may
+    override the template with
+    ``<root>/.drcode/prompts/feature_task_template.md``. Read at call time
+    (like the compaction templates), so an override written mid-session is
+    honored on the next agent run."""
+    override = _project_prompt_override(project_root, FEATURE_TASK_TEMPLATE_NAME)
+    if override is not None:
+        return override
+    return (_PROMPTS_DIR / FEATURE_TASK_TEMPLATE_NAME).read_text(encoding="utf-8")
+
+
 def _join_components(
     base: str,
     git_workflow: str | None,
@@ -144,7 +169,11 @@ def load_system_prompt_components(
     PUSH/LOCAL add the git_commit_docs section (`research_git_push.md` /
     `research_git_local.md`, each overridable project-locally by the same
     name in `.drcode/prompts/`), OFF adds nothing — the research agent then
-    has no commit step at all. The second element is the workflow text to
+    has no commit step at all. The research template also carries the
+    ``{feature_task_template}`` placeholder, replaced with the bundled
+    feature-request description template (`feature_task_template.md`,
+    project-overridable by the same name) — see
+    `load_feature_task_template`. The second element is the workflow text to
     append under `GIT_WORKFLOW_HEADER` (None when there is none). The third
     element is the per-role instruction fragment
     (`.drcode/instructions/coder.md` for FEATURE/BUG, `researcher.md` for
@@ -181,6 +210,16 @@ def load_system_prompt_components(
                 SYSTEM_PROMPTS_DIR / fragment_name
             ).read_text(encoding="utf-8")
             template = f"{template}\n\n{fragment}"
+    # The feature-request description template rides inside research.md via
+    # its placeholder (a project-overridden research.md keeps the template
+    # only by keeping the placeholder — mirroring {web_fetch_note} in
+    # subagent.md). Substituted for every kind: a no-op where the
+    # placeholder is absent.
+    if FEATURE_TASK_TEMPLATE_PLACEHOLDER in template:
+        template = template.replace(
+            FEATURE_TASK_TEMPLATE_PLACEHOLDER,
+            load_feature_task_template(project_root),
+        )
     git_workflow = load_git_workflow(project_root)
     if git_workflow is not None:
         template = _NEVER_COMMIT_RE.sub("", template)

@@ -494,11 +494,17 @@ async def test_mechanical_failure_schedules_repair_round(
         await pilot.pause()
         live = app.manager.get(task.id)
         app._maybe_start_resolver(task.id)
+        # The whole scripted round (resolve -> mechanical failure -> repair
+        # -> re-review -> commit) is observed through these waits — the
+        # ~22 s of real event-loop work has almost no headroom against the
+        # 30 s default under xdist load, so give them an explicit budget
+        # (same pattern as test_repair_budget_exhaustion_rolls_back).
         await wait_until(
             lambda: any(
                 "mechanical verification failed" in t for t in event_texts(live)
             ),
             pilot,
+            timeout=120,
             what="the mechanical-repair announcement",
         )
         assert "Repair round 1 of 2" in "\n".join(event_texts(live))
@@ -506,11 +512,13 @@ async def test_mechanical_failure_schedules_repair_round(
         await wait_until(
             lambda: any("targeted repair" in t for t in event_texts(live)),
             pilot,
+            timeout=120,
             what="the repair continuation event",
         )
         await wait_until(
             lambda: any("verified and committed" in t for t in event_texts(live)),
             pilot,
+            timeout=120,
             what="the committed resolution",
         )
         assert not live.needs_human

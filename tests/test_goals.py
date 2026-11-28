@@ -735,8 +735,10 @@ def test_goals_injection_truncates_long_description(
     block = agent_mod.goals_dynamic_instructions(_ctx(deps))
     assert block is not None
     # Context discipline: the block stays compact, the tail is not included.
+    # The bound covers the roadmap lines plus the fixed "iterative goal
+    # landing" subsection (~2 KB) — it must not grow with description size.
     assert "word word" in block
-    assert len(block) < 1200
+    assert len(block) < 3200
 
 
 def test_goals_injection_coder_linked_goal(manager, project_root: Path) -> None:

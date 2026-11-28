@@ -1053,14 +1053,21 @@ def build_agent(
             investigation or documentation assignment that runs later as its
             own task. Use ONLY when the user explicitly asked for it — if you
             think a study of your own could be split off, ask via
-            ask_clarifying_question whether a task should be filed. Use it to
+            ask_clarifying_question whether a task should be filed. (One
+            standard exception: the iterative goal-landing pattern from the
+            goals block — when the user asked you to land/achieve a goal,
+            the closing research task that depends_on the wave's batch is
+            part of that request, not freelancing.) Use it to
             DECOMPOSE a branched investigation instead of cramming everything
             into this transcript: `title` is a short summary of the
             investigation; `description` states the question to answer (or
             the documentation to write), the starting points (files,
             symbols) and what the result must contain. The new task skips the
             tester entirely — it completes when that agent calls mark_done,
-            so give it a self-contained brief.
+            so give it a self-contained brief. Signature use: the CLOSING
+            task of a goal-landing wave — depends_on EVERY task of the wave,
+            description is the retrospective brief for the next wave (see
+            the goals block).
             Optional `depends_on`: short task ids (as shown in the TUI and in
             search_task_history output) the new task must wait for — it is not
             promoted until every listed task is COMPLETED and, under worktree

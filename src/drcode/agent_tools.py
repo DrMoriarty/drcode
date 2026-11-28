@@ -755,7 +755,56 @@ def goals_instructions(active: list[Goal]) -> str | None:
         "the answer (a reference to a specific goal) and link any task you "
         "create to that goal via its goal_id."
     )
+    lines.extend(_goal_landing_instructions())
     return "\n".join(lines)
+
+
+def _goal_landing_instructions() -> list[str]:
+    """The "iterative goal landing" subsection of the goals block.
+
+    Documents the wave pattern for goals a single research run cannot
+    land (milestones, multi-part features): first wave of development
+    tasks, then a closing research task that depends on the whole wave
+    and carries the retrospective brief for the next wave. The whole
+    chain rides on ordinary mechanics — pending_input promotion, the
+    dependency gate and the 30 s unblock poll — so this is policy, not
+    a new code path. The stop criterion (no closing task) is what
+    closes the goal, hence it is stated as a hard rule.
+    """
+    return [
+        "",
+        "## Iterative goal landing (waves)",
+        "",
+        "A goal too large for one iteration (a milestone, a multi-part",
+        "feature) is advanced in WAVES; the train wires itself with",
+        "ordinary dependencies and promotes automatically. When the user",
+        "explicitly asked you to land/achieve a goal, the task creation",
+        "below is part of that request, not freelancing:",
+        "1. Create the first wave of development tasks",
+        "   (create_bug_report / create_feature_request), each with the",
+        "   goal's goal_id, chained via depends_on where order/overlap",
+        "   matters.",
+        "2. Last, create a closing create_research_task on the SAME goal",
+        "   with depends_on on EVERY wave task; its description is the",
+        '   retrospective brief: "Continue goal <goal_id>: read the goal',
+        "   (read_goal), the status and results of the completed tasks",
+        "   (search_task_history, read_file their transcripts), assess how",
+        "   far the goal advanced, form the next wave of tasks that became",
+        "   clear/available after this iteration, and again close the chain",
+        "   with the same kind of research task. If the goal is achieved or",
+        '   the next wave is not needed — do NOT create the closing task."',
+        "Rules: each wave is a separate research task with a FRESH context",
+        "— the closing brief must itself order state restoration (read_goal",
+        "+ search_task_history + reading the completed tasks), never rely",
+        "on the previous run's memory. Stop criterion: when the goal is",
+        "achieved, do NOT create the closing task — the chain and the goal",
+        "close by themselves; keep a wave counter in the brief/title and",
+        "cap the waves (e.g. 5) to rule out an endless conveyor. With the",
+        "agent_creates_drafts setting ON every created task is a DRAFT and",
+        "never enters the queue by itself — the train does not close",
+        "automatically; say explicitly that each draft needs the user's",
+        "manual confirmation.",
+    ]
 
 
 def task_goal_block(goal: Goal) -> str:

@@ -115,6 +115,11 @@ _EXPORTS: dict[str, str] = {
     "subagent_limit_for": "subagents",
     # task_manager
     "TaskManager": "task_manager",
+    # task_sizer
+    "SIZER_REQUEST_LIMIT": "task_sizer",
+    "build_sizer_agent": "task_sizer",
+    "build_sizer_prompt": "task_sizer",
+    "parse_sizer_reply": "task_sizer",
     # title_gen
     "TITLE_MAX_LEN": "title_gen",
     "build_title_agent": "title_gen",
@@ -209,6 +214,7 @@ __all__ = [  # noqa: F822
     "RESEARCH_SYSTEM_PROMPT",
     "RESOLVER_REVIEWER_PROMPT",
     "RESOLVER_SYSTEM_PROMPT",
+    "SIZER_REQUEST_LIMIT",
     "TESTER_SYSTEM_PROMPT",
     "TESTER_SYSTEM_PROMPT_NO_COMMIT",
     "TITLE_MAX_LEN",
@@ -257,6 +263,8 @@ __all__ = [  # noqa: F822
     "build_reduce_prompt",
     "build_resolver_agent",
     "build_resolver_reviewer_agent",
+    "build_sizer_agent",
+    "build_sizer_prompt",
     "build_subagent_agent",
     "build_tester_agent",
     "build_title_agent",
@@ -292,6 +300,7 @@ __all__ = [  # noqa: F822
     "load_tester_prompt",
     "log_service_event",
     "mechanical_compaction_messages",
+    "parse_sizer_reply",
     "probe_model",
     "prompt_fits_context",
     "prompt_fits_window",

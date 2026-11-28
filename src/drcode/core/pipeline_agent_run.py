@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..agent import (
+    all_user_prompts,
     backdate_user_prompt,
     build_title_prompt,
     clean_generated_title,
@@ -252,6 +253,135 @@ class PipelineAgentRunLayer(CoreState):
         self.refresh_sidebar()
         self.refresh_status()
 
+    async def _maybe_size_task(self, task: Task, role: AgentRole) -> None:
+        """LLM sizing of the task's scope before its first development
+        activation (project setting ``task_sizer``, see
+        drcode.task_sizer).
+
+        Runs at the same point as the title generator (called right after
+        it, inside the SAME exclusive agent-run worker — the two never
+        race), BEFORE the run loop consumes the pending input: a
+        ``split``/``clarify`` verdict must park the task before a single
+        main-run token is spent (the #def088db motivation). Never fatal:
+        every failure degrades to "continue unsized" with a service
+        event, and the verdict stamp (`Task.sizer_verdict`) is set only
+        on success so the next activation retries.
+
+        The call is served by the resolved CODING role's model (the
+        connection the parent coding run itself uses), runs OUTSIDE the
+        run's token budget like the tester/resolver rounds, and carries
+        its own tiny request cap. Research tasks are never sized
+        (scope-out), and an already-sized task is skipped (exactly-once).
+        """
+        from pydantic_ai.exceptions import UsageLimitExceeded
+        from pydantic_ai.usage import UsageLimits
+
+        from ..settings import TaskSizerMode
+        from ..task_sizer import (
+            SIZER_REQUEST_LIMIT,
+            build_clarification,
+            build_sizer_agent,
+            build_sizer_prompt,
+            parse_sizer_reply,
+            verdict_summary,
+        )
+
+        if (
+            self.settings.task_sizer is not TaskSizerMode.ON
+            or task.sizer_verdict is not None
+            or task.kind is TaskKind.RESEARCH
+        ):
+            return
+        description = self.manager.editable_condition(task.id)
+        if not description:
+            # The queued text is already consumed (e.g. a retry after a
+            # failed sizing on an interrupted task): the search skeleton
+            # remembers the original user prompts.
+            prompts = (
+                task.skeleton.get("prompts")
+                if isinstance(task.skeleton, dict)
+                else None
+            )
+            description = "\n\n".join(str(p) for p in (prompts or [])).strip()
+        if not description:
+            return
+        coding_config = self.resolved_config(AgentRole.CODING)
+        if not coding_config.is_ready:
+            # No coding model selected anywhere: there is nothing to size
+            # with (and the run itself will report the missing model).
+            return
+        try:
+            agent = build_sizer_agent(
+                coding_config,
+                announce_wait=self._wait_announcer(task.id, AgentRole.CODING),
+            )
+            result = await agent.run(
+                build_sizer_prompt(task.title, description),
+                usage_limits=UsageLimits(request_limit=SIZER_REQUEST_LIMIT),
+            )
+            # The sizing call counts toward the session usage like every
+            # other model call (under coding/<model>).
+            self._record_session_usage(
+                result.usage,
+                AgentRole.CODING,
+                self.resolved_model_key(AgentRole.CODING),
+                task_id=task.id,
+            )
+            verdict = parse_sizer_reply(result.output)
+        except UsageLimitExceeded as e:  # sizing must never block a task
+            self._show_event_once(
+                task,
+                "Task sizing exceeded its request cap "
+                f"({e}); starting without a verdict.",
+            )
+            return
+        except Exception as e:  # noqa: BLE001 - model/network/garble: degrade, never fatal
+            self._show_event_once(
+                task,
+                "Task sizing failed "
+                f"({type(e).__name__}: {e}); starting without a verdict.",
+            )
+            return
+        verdict.model_key = self.resolved_model_key(AgentRole.CODING)
+        task.sizer_verdict = verdict
+        task.touch()
+        self.manager.storage.save(task)
+        self._show_event_once(task, verdict_summary(verdict))
+        if verdict.recommendation == "ok":
+            return
+        # split / clarify: park the task on an open question BEFORE the
+        # main run starts. NEVER a silent block — the split package always
+        # carries the "accept as is" option, the clarify one is answered
+        # free-form; either answer re-queues the task (the standard
+        # ask_clarifying_question flow, TaskManager.send's clarification
+        # branch). The status change makes the run loop below a no-op and
+        # the epilogue renders the question and pauses on the answer.
+        #
+        # The brief has NOT been consumed into the transcript yet (the
+        # sizer runs before the run loop): persist every queued text into
+        # the transcript FIRST — the same ModelRequest+UserPromptPart
+        # shape TaskManager.cancel produces, deduped and backdated — or
+        # the answer flow would misread the queued brief for the user's
+        # ANSWER (TaskManager.send's clarification branch +
+        # requeue_answered_clarification fire on pending_input) and the
+        # resumed run would never see the original brief again.
+        existing = all_user_prompts(task.messages)
+        from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+        for entry in list(task.pending_input):
+            if entry.text in existing:
+                continue
+            request = ModelRequest(parts=[UserPromptPart(content=entry.text)])
+            backdate_user_prompt([request], entry.text, entry.at)
+            task.messages.extend(serialize_messages([request]))
+        task.pending_input.clear()
+        task.clarification = build_clarification(verdict)
+        task.status = TaskStatus.AWAITING_CLARIFICATION
+        task.touch()
+        self.manager.storage.save(task)
+        self.refresh_sidebar()
+        self.refresh_status()
+
     async def _run_agent_worker(self, task_id: str) -> None:
         # The generation was stamped and the run registered by run_agent()
         # right before the spawn — read it, don't bump again: a second
@@ -345,6 +475,15 @@ class PipelineAgentRunLayer(CoreState):
             # the new name on the active task from the very start. Never
             # fatal: the helper swallows its own failures.
             await self._maybe_generate_title(task, role)
+            # LLM task sizing (project setting task_sizer): also on the
+            # FIRST activation only, immediately after the title
+            # generation — same exclusive worker, same "one bounded
+            # attempt per activation" rule. A split/clarify verdict parks
+            # the task BEFORE the run loop below consumes the pending
+            # input (the loop then never starts and the epilogue pauses
+            # on the question). Never fatal: the helper swallows its own
+            # failures.
+            await self._maybe_size_task(task, role)
             (
                 root,
                 agent,

@@ -311,6 +311,60 @@ CODE_INDEX_MODE_OPTIONS: tuple[CodeIndexMode, ...] = (
 )
 
 
+class TaskSizerMode(str, enum.Enum):
+    """LLM task sizing before a task's first development activation
+    (project setting).
+
+    ON: the pipeline asks a tool-less mini-agent (see `drcode.task_sizer`)
+    to estimate the task's scope — independent deliverables, whether a
+    verifiable acceptance criterion exists, an estimated model-run count —
+    once per task lifetime, before the main run starts. A `split` or
+    `clarify` verdict parks the task on an open question
+    (awaiting-clarification with clickable options — never a silent
+    block); `ok` lets it continue untouched. OFF (the default): no sizing
+    call is ever made.
+
+    OFF by default per the context-economy criterion
+    (docs/context-defaults.md): a sizing call is steady-state spend on
+    EVERY task, including one-line bug reports where no scoping decision
+    exists to buy — it must be an opt-in the project enables knowingly.
+    """
+
+    OFF = "off"
+    ON = "on"
+
+    @property
+    def label(self) -> str:
+        """Human-readable option label for the Settings UI."""
+        return "on" if self is TaskSizerMode.ON else "off"
+
+    @property
+    def enabled(self) -> bool:
+        """Whether the sizer runs at all."""
+        return self is TaskSizerMode.ON
+
+    @property
+    def description(self) -> str:
+        """One-line explanation shown in the Settings palette."""
+        if self is TaskSizerMode.ON:
+            return (
+                "Before a task's first development activation, an LLM "
+                "estimates its scope (deliverables, verification "
+                "criterion, model-run estimate); a split/clarify verdict "
+                "pauses the task on an open question."
+            )
+        return (
+            "No scope estimation — tasks enter development as they are "
+            "(the default; the sizer call would run on every task)."
+        )
+
+
+TASK_SIZER_OPTIONS: tuple[TaskSizerMode, ...] = (
+    TaskSizerMode.OFF,
+    TaskSizerMode.ON,
+)
+
+
 def normalize_host_entry(value: str) -> str:
     """Normalize one host entry of `web_fetch_allow_hosts`/`_block_hosts`.
 
@@ -690,6 +744,17 @@ class ProjectSettings(BaseModel):
     # agent (hold / draft / queued) keep the derived title — the generator
     # runs only in the agent-run worker.
     generate_task_titles: bool = False
+    # LLM task sizer (see `TaskSizerMode` above and `drcode.task_sizer`):
+    # when on, the FIRST development activation of a task asks a tool-less
+    # mini-agent on the CODING role's model to estimate the task's scope
+    # BEFORE the main run starts. The verdict is cached on the task
+    # (`Task.sizer_verdict`, set on success only — a failed call retries on
+    # the next activation, the `title_generated` pattern). `ok` lets the
+    # run continue; `split`/`clarify` park the task on an open question
+    # (awaiting-clarification with clickable options — the user can always
+    # accept the task as is, a false positive must never block silently).
+    # Research tasks and the `delegate_research` subagents are never sized.
+    task_sizer: TaskSizerMode = TaskSizerMode.OFF
     # Context-eviction hint (advisory nudge about mark_unneeded): when on,
     # the coding agent gets a dynamic instruction that, once the live
     # context fill passes ~half the model window, reminds the model of the

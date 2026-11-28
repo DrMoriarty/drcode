@@ -4,7 +4,7 @@ import enum
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
@@ -165,6 +165,39 @@ class Clarification(BaseModel):
         return bool(self.questions)
 
 
+class TaskSizerVerdict(BaseModel):
+    """The structured verdict of the task-sizer mini-agent (project
+    setting `task_sizer`, see `drcode.task_sizer`).
+
+    Cached on `Task.sizer_verdict` — set ONLY on a successful sizing call
+    (a failed/unparseable one leaves the field None and the NEXT
+    activation retries, the `title_generated` pattern). The None field is
+    therefore also the "never sized" marker, so the sizer runs at most
+    once per task lifetime."""
+
+    recommendation: Literal["ok", "split", "clarify"]
+    # Number of independent deliverables the sizer counted (1 = a single
+    # coherent unit of work). None = the model did not report a usable
+    # number (the verdict stays valid without it).
+    deliverables: int | None = None
+    # The sizer's estimate of the model runs (≈request turns) the task
+    # will need — the "is this a 3-run fix or a 3-day odyssey" signal
+    # (the #def088db incident). None = not reported.
+    estimated_runs: int | None = None
+    # The verifiable acceptance criterion the sizer found (or a note that
+    # it is vague — "tests are green" without a baseline). Empty/None =
+    # none reported.
+    verification_criterion: str | None = None
+    # Free-form sizer notes: for `split` — one independent deliverable per
+    # line (prefixed "- ", becomes the clickable split suggestions); for
+    # `clarify` — the formulated problems. In the description's language.
+    notes: str | None = None
+    # When the verdict was issued and which model key produced it (audit
+    # metadata, shown in the UI service event).
+    at: datetime = Field(default_factory=_now)
+    model_key: str | None = None
+
+
 class TodoItem(BaseModel):
     """One entry of a feature task's self-managed todo checklist.
 
@@ -290,6 +323,13 @@ class Task(BaseModel):
     # generation. Tasks created before the flag existed default to False:
     # their exactly-once generation already ran via `title_generated`.
     title_explicit: bool = False
+    # Cached verdict of the LLM task sizer (project setting `task_sizer`,
+    # see drcode.task_sizer). Set ONLY on a successful sizing call — a
+    # failed or unparseable one leaves it None and the NEXT activation
+    # retries (the `title_generated` pattern); None therefore also marks
+    # "never sized", so the sizer runs at most once per task lifetime, on
+    # the first development activation. Research tasks are never sized.
+    sizer_verdict: TaskSizerVerdict | None = None
     # Persistent provenance stamp: the short id of the task whose agent
     # created THIS task (set by the agents' create_* tools, see
     # agent_tools._create_report_task, from deps.task_id). None for tasks

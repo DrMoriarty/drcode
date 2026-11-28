@@ -393,6 +393,18 @@ def load_title_prompt() -> str:
     return (_PROMPTS_DIR / "title.txt").read_text(encoding="utf-8")
 
 
+def load_sizer_prompt() -> str:
+    """System prompt of the task-sizer mini-agent (see drcode.task_sizer).
+
+    Instructs a one-shot scope estimator: count the independent
+    deliverables, judge the verifiability of the acceptance criterion,
+    estimate the model-run cost, recommend ok/split/clarify as ONE JSON
+    object. The task itself rides in the user prompt built by
+    task_sizer.build_sizer_prompt.
+    """
+    return (_PROMPTS_DIR / "sizer.txt").read_text(encoding="utf-8")
+
+
 def load_init_repo_prompt(project_root: Path) -> str:
     """Prompt for the "Update/create AGENTS.md" research task.
 

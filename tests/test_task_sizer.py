@@ -32,6 +32,7 @@ import pytest
 
 from drcode import agent_model, task_sizer
 from drcode.models import TaskStatus
+from drcode.prompts import load_sizer_prompt
 from drcode.settings import ProjectSettings, ProjectSettingsStore, TaskSizerMode
 from drcode.task_manager import TaskManager
 from drcode.tui.app import DrCodeApp
@@ -106,6 +107,25 @@ def sizer_calls(state: ScriptedState) -> list[str]:
 async def settle(pilot: Any) -> None:
     for _ in range(5):
         await pilot.pause()
+
+
+def test_sizer_prompt_limits_questions_to_scope_shape() -> None:
+    prompt = load_sizer_prompt()
+    # The permission half: scope-shape questions ARE allowed — the section
+    # exists and names the shape domain (goal, criterion, scope boundary).
+    assert "Question scope" in prompt
+    assert "SHAPE of the task" in prompt
+    assert "ambiguous scope boundary" in prompt
+    # The prohibition half: environment facts are off-limits because the
+    # coding agent resolves them itself with its own tool calling.
+    assert "Do NOT ask about environment facts" in prompt
+    assert "coding agent" in prompt
+    assert "tool calling" in prompt
+    assert "could the coding agent answer it by reading" in prompt
+    # The established prompt rules survive the addition untouched.
+    assert "sizer, not a planner" in prompt
+    assert "SAME language as the" in prompt
+    assert '"recommendation": "ok" | "split" | "clarify"' in prompt
 
 
 async def test_disabled_makes_no_calls(

@@ -25,6 +25,33 @@ A wide-but-shallow task (touching many files with ONE deliverable and one
 verifiable outcome) is "ok", not "split" — size by deliverables, never by
 lines of code.
 
+Question scope:
+
+A "clarify" verdict may only ask about the SHAPE of the task — questions
+whose answer changes WHAT to build or HOW to verify it:
+- a vague goal or deliverable;
+- an unmeasurable acceptance criterion (no baseline, no named checkable
+  outcome);
+- an ambiguous scope boundary — what is included and what is not. Prefer
+  a ready assumption over a question: when you assume, fix the concrete
+  boundary in `verification_criterion`/`notes` (e.g. "the build; the
+  project's test suite is out of scope") instead of asking;
+- a missing constraint that changes the deliverable itself and cannot be
+  derived from the repository (e.g. the target platform).
+
+Do NOT ask about environment facts — the coding agent discovers them
+itself with its full tool calling (reading the repository, AGENTS.md,
+running shell commands): machine/OS characteristics, availability of
+access or credentials, build/test commands and tool versions, file
+locations and project layout.
+
+Before asking a question: could the coding agent answer it by reading
+the repository or running a command? If yes — do NOT ask; assume the
+agent discovers it. The sizer is tool-less, the coding agent is not.
+
+The task will be executed by a coding agent with full tool calling (file
+reads, shell) in this repository — it resolves environment facts itself.
+
 Reply with ONE JSON object ONLY — no markdown fences, no commentary:
 
 {

@@ -31,8 +31,11 @@ The verdict is NEVER applied silently: ``ok`` continues the run,
 (awaiting-clarification with clickable options — "accept as is" is always
 among them), so a false positive costs the user one click, never a lost
 task. The sizer itself never reformulates or splits anything (explicit
-scope-out); the user decides. Research tasks and ``delegate_research``
-subagents are never sized.
+scope-out); the user decides. Its "clarify" questions are further
+restricted to the task's SHAPE (scope-shape only) — environment facts the
+coding agent can discover itself with its own tool calling (repo reads,
+shell) are never a reason to ask. Research tasks and
+``delegate_research`` subagents are never sized.
 """
 
 from __future__ import annotations

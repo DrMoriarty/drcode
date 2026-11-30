@@ -262,6 +262,15 @@ async def test_split_parks_on_clarification(
             pilot,
             what="task completed after accept-as-is",
         )
+        # set_verification completes the task MID-ROUND: the round's final
+        # text request follows the verdict. A fixed settle() races it on a
+        # loaded machine (a concurrent pytest starves the loop, the 4th
+        # call lands after the assertion) — wait for the call itself.
+        await wait_until(
+            lambda: len(scripted.calls) >= 4,
+            pilot,
+            what="tester round's final text request after the verdict",
+        )
         await settle(pilot)
         assert len(sizer_calls(scripted)) == 1
         assert len(scripted.calls) == 4  # sizer + dev + tester round

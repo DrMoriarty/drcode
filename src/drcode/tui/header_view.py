@@ -20,7 +20,7 @@ from ..core.usage import NETWORK_RETRIES
 
 if TYPE_CHECKING:
     from pydantic_ai.usage import RunUsage
-from ..cost import fmt_cost, prices_for, row_cost
+from ..cost import prices_for, row_cost
 from ..models import TaskKind, TaskStatus
 from ..providers import AgentRole
 from .header import (
@@ -233,33 +233,18 @@ class HeaderLayer(DrCodeState):
         return line
 
     def _header_stats_text(self) -> str:
-        """The expanded header's bottom line: the viewed task's live
-        cumulative cost, then the TTS-announcements and ntfy
-        push-notification switches, followed by the GitHub
-        integration status and the embedded MCP server state."""
+        """The expanded header's bottom line: the TTS-announcements and
+        ntfy push-notification switches, followed by the GitHub
+        integration status and the embedded MCP server state. (The
+        viewed task's cumulative cost lives in the task header's second
+        row now — see `TaskStatusLayer._task_status_extra`.)"""
         parts = [
-            self._header_task_cost_text(),
             self._header_tts_text(),
             self._header_notifications_text(),
             self._header_github_text(),
             self._header_mcp_text(),
         ]
         return " | ".join(part for part in parts if part)
-
-    def _header_task_cost_text(self) -> str:
-        """The viewed task's cumulative frozen cost for the expanded
-        header's second line. Updated per request (`_record_session_usage`
-        re-renders this line) and by the 1 s poller, so the figure moves
-        with the running task in real time. A task with no priced session
-        yet shows a dash — never "$0": "no cost recorded" and "costed
-        nothing" are different facts (unpriced models simply do not
-        enter the ledger)."""
-        task = self.viewed
-        if task is None:
-            return ""
-        if task.cost_usd > 0:
-            return f"Задача: {fmt_cost(task.cost_usd)}"
-        return "Задача: —"
 
     def _header_mcp_text(self) -> str:
         """Embedded MCP server status for the expanded header (design doc
@@ -400,6 +385,10 @@ class HeaderLayer(DrCodeState):
             except Exception:  # noqa: BLE001, S110 - statistics never fatal
                 pass
         self._render_header_tall()
+        # The task's cumulative cost now renders in the task header's
+        # second row — refresh it for an instant update (the 1 s poller
+        # keeps it live regardless).
+        self.refresh_task_status()
 
     def _header_usage_text(self) -> str:
         """Exact cumulative token usage of the session, compactly: the

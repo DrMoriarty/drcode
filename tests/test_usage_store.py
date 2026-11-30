@@ -654,31 +654,33 @@ async def test_app_task_cost_survives_a_failing_store(
 async def test_app_header_shows_live_task_cost(
     project_root: Path, user_config_dir: Path
 ) -> None:
-    """The expanded header's second line carries the viewed task's
-    cumulative cost: a dash while no priced session exists (never a
-    bare "$0"), the frozen sum once one lands, and no segment at all
-    when no task is viewed."""
+    """The task header's second row carries the viewed task's cumulative
+    cost, right after the rounds block: no fragment at all while no
+    priced session exists (never a bare "$0"), the frozen sum once one
+    lands — and the expanded main header's bottom line no longer
+    carries it."""
     from drcode.tui.app import DrCodeApp
 
     _priced_catalog()
     app = DrCodeApp(project_root)
     async with app.run_test():
-        # No viewed task: no segment.
-        assert "Задача" not in app._header_stats_text()
         task = app.manager.create("paid", "work the bill")
         app.viewed_id = task.id
-        assert app._header_stats_text().startswith("Задача: —")
+        # No priced session yet: no cost fragment in the row.
+        assert "$" not in app._task_status_extra(task)
+        assert "Задача" not in app._header_stats_text()
         app._record_session_usage(
             _usage(input=1000, output=100, requests=1),
             AgentRole.CODING,
             "zveno/m1",
             task_id=task.id,
         )
-        assert app._header_stats_text().startswith("Задача: $0.0028")
-        # A different (unpriced) viewed task shows the dash again.
+        assert "$0.0028" in app._task_status_extra(task)
+        assert "Задача" not in app._header_stats_text()
+        # A different (unpriced) viewed task shows no fragment again.
         other = app.manager.create("free", "work the other bill")
         app.viewed_id = other.id
-        assert app._header_stats_text().startswith("Задача: —")
+        assert "$" not in app._task_status_extra(other)
 
 
 async def test_app_usage_dialog_shows_agent_cost_averages(

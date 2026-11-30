@@ -27,12 +27,15 @@ class PipelineHooksLayer(CoreState):
         """Where a workflow hook for `task` runs: with per-task worktree
         isolation on — inside the task's worktree (the payload describes
         that tree in `git.*` and carries the `worktree` path/branch entry);
-        without it — the project directory as before. A branch-only
+        without it — the project directory as before. The isolation mode
+        is the task's PIN (`active_for`): a task first activated under
+        isolation keeps its worktree payload — and thus its merge hook —
+        even after the setting was turned off mid-task. A branch-only
         `worktree` entry (the directory is already removed under
         `worktree_removal: on_completion`, the branch with the task's
         work survives) also runs the hook from the project root — the
         accept-merge hooks only need `worktree.branch`."""
-        info = self.task_env.worktree_info(task.id)
+        info = self.task_env.worktree_info(task.id, task)
         if info is not None and "path" in info:
             return Path(info["path"]), info
         return self.project_root, info
@@ -132,7 +135,11 @@ class PipelineHooksLayer(CoreState):
             # Half-done merge in the MAIN checkout: skip the hook, defer
             # the install. Loud on purpose — this is the guard that keeps
             # conflict markers out of installed artifacts.
-            branch = f"drcode/{task.id}" if self.task_env.active else None
+            branch = (
+                f"drcode/{task.id}"
+                if (self.task_env.active or task.isolation_pinned is True)
+                else None
+            )
             where = (
                 f"merge of {branch} not resolved"
                 if branch
@@ -180,8 +187,11 @@ class PipelineHooksLayer(CoreState):
         without it. None outside a repository. Blocking git — off the
         event loop."""
         env = self.task_env
-        if env.active:
-            return await asyncio.to_thread(env.branch_tip, task.id)
+        if env.active or task.isolation_pinned is True:
+            # A pinned task's verdict is stamped on its branch tip even
+            # after the setting was turned off (the work still lives
+            # there — `branch_tip` honors the pin too).
+            return await asyncio.to_thread(env.branch_tip, task.id, task)
         return await asyncio.to_thread(env.head_commit)
 
     @work(group="install-rerun")
@@ -265,9 +275,11 @@ class PipelineHooksLayer(CoreState):
         hook). A fully-merged branch (`cherry` prints nothing — commits
         reachable from the base are not listed at all) and the normal
         one-task-commit-ahead case produce no duplicates and pass. The
-        check degrades to pass-through whenever git cannot answer."""
+        check degrades to pass-through whenever git cannot answer. A task
+        PINNED to isolation is guarded even after the setting was turned
+        off — its branch still carries the work the hook would merge."""
         env = self.task_env
-        if not env.active:
+        if not env.active and task.isolation_pinned is not True:
             return False
         check = await asyncio.to_thread(env.duplicate_commits, task.id)
         if check is None or not (check[0] > 0 and check[1] > 0):
@@ -501,7 +513,7 @@ class PipelineHooksLayer(CoreState):
         written to. Waits for the pending snapshot jobs, then snapshots
         once more synchronously (a no-op when the listener already
         committed everything)."""
-        if not self.task_env.active:
+        if not (self.task_env.active or task.isolation_pinned is True):
             return
         if self._snapshot_jobs:
             await asyncio.gather(*list(self._snapshot_jobs), return_exceptions=True)
@@ -535,6 +547,10 @@ class PipelineHooksLayer(CoreState):
         reached the checkout; without isolation the work is in the shared
         tree already).
 
+        The isolation mode is the task's PIN (`active_for`): a task first
+        activated under isolation keeps its branch — and thus the
+        reminder — even after `task_isolation` was turned off mid-task.
+
         With the task kind's accept hook defined (`on_accepted` for
         development tasks, `on_research_accepted` for research) the merge
         is (supposed to be) automated by that hook, so the toast is
@@ -543,8 +559,8 @@ class PipelineHooksLayer(CoreState):
         and the user must hear about it. The service event above is kept
         either way, as the durable record."""
         env = self.task_env
-        if not env.active:
-            return  # no isolation — nothing ever lives on a task branch
+        if not env.active and task.isolation_pinned is not True:
+            return  # not isolated (for this task) — nothing lives on a task branch
         # The background completion removal must have finished before the
         # mergedness of the branch is judged (and before a hook payload
         # would be built from it — see _run_accepted_hook).

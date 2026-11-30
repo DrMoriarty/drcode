@@ -320,11 +320,16 @@ class UnmergedListScreen(ModalScreen[None]):
         the base) — the row is dropped."""
         env = app.task_env
         task = app.manager.tasks.get(task_id)
-        if task is None or not env.active:
+        # The isolation PIN overrides the live setting (a task frozen to
+        # its worktree mode keeps its branch — and this screen — after
+        # `task_isolation` was turned off).
+        if task is None or not (env.active or task.isolation_pinned is True):
             return None
         branch = env.branch(task_id)
         base = env.base_branch()
-        existing, unmerged = env.drcode_branch_state()
+        existing, unmerged = env.drcode_branch_state(
+            pinned=task.isolation_pinned is True
+        )
         if branch not in existing:
             return None  # no branch — nothing to merge
         if branch not in unmerged:
@@ -662,7 +667,7 @@ class UnmergedListScreen(ModalScreen[None]):
         # ones refuse the merge — the user moves/removes them manually.
         task = app.manager.get(task_id)
         removed, differing = await asyncio.to_thread(
-            app.task_env.clear_identical_untracked_for_ff, task_id
+            app.task_env.clear_identical_untracked_for_ff, task_id, task
         )
         if removed:
             app._show_event(
@@ -681,7 +686,7 @@ class UnmergedListScreen(ModalScreen[None]):
                 timeout=10,
             )
             return
-        ok, out = await asyncio.to_thread(app.task_env.ff_merge_branch, task_id)
+        ok, out = await asyncio.to_thread(app.task_env.ff_merge_branch, task_id, task)
         if not ok:
             self.notify(
                 f"git merge --ff-only {branch} into {base} refused: {out}",

@@ -142,6 +142,7 @@ from __future__ import annotations
 import subprocess
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..gitignore import _is_git_repo
 from ..settings import ProjectSettings, TaskIsolation
@@ -159,6 +160,9 @@ from ._common import (
 )
 from .branch_state import _BranchStateMixin
 from .lifecycle import _WorktreeLifecycleMixin
+
+if TYPE_CHECKING:
+    from ..models import Task
 
 __all__ = [
     "BRANCH_PREFIX",
@@ -245,6 +249,24 @@ class TaskEnvironment(_WorktreeLifecycleMixin, _BranchStateMixin):
         """Isolation is on AND usable: tasks get their own worktrees."""
         return self.enabled and self.available
 
+    def active_for(self, task: Task | None) -> bool:
+        """The isolation state of a SPECIFIC task: the live setting, with
+        the task's pin (`Task.isolation_pinned`) honored.
+
+        The mode a task FIRST activated under is frozen onto it
+        (`ensure_root`/`_isolation_pin`): a task pinned to a worktree
+        keeps its worktree and its `drcode/<id>` branch even after
+        `task_isolation` was turned off mid-task. The POST-completion
+        paths (hook payloads, the unmerged-work reminder and tracking)
+        must therefore judge a pinned task by its pin, not by the
+        moment's setting — otherwise its branch would silently lose the
+        merge hook, the reminder and the header indicator while the work
+        still lives on it. Callers without a Task (and tasks pinned to
+        the shared tree) keep the historic live-setting behavior."""
+        if task is not None and task.isolation_pinned is True:
+            return True
+        return self.active
+
     def worktree_path(self, task_id: str) -> Path:
         """Where this task's worktree lives (exists or not)."""
         return self.project_root / WORKTREES_SUBDIR / task_id
@@ -264,9 +286,16 @@ class TaskEnvironment(_WorktreeLifecycleMixin, _BranchStateMixin):
     def branch(self, task_id: str) -> str:
         return branch_for(task_id)
 
-    def worktree_info(self, task_id: str) -> dict[str, str] | None:
+    def worktree_info(
+        self, task_id: str, task: Task | None = None
+    ) -> dict[str, str] | None:
         """The `worktree` entry for a workflow-hook payload, or None when
         the task is not isolated right now.
+
+        The isolation mode is resolved per task (`active_for`): a task
+        PINNED to a worktree keeps its payload (and its branch) even
+        after `task_isolation` was turned off — exactly what `ensure_root`
+        does for the working root.
 
         Normally the entry carries both `path` and `branch`. When the
         worktree DIRECTORY is already gone but the branch survives —
@@ -277,7 +306,7 @@ class TaskEnvironment(_WorktreeLifecycleMixin, _BranchStateMixin):
         degrades to `branch` only: the accept-merge hook needs nothing
         but the branch name (it merges into the main checkout anyway).
         A deleted branch (nothing unmerged to merge) is None."""
-        if not self.active:
+        if not self.active_for(task):
             return None
         wt = self.worktree_path(task_id)
         if wt.is_dir():

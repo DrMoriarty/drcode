@@ -20,7 +20,12 @@ Contract under test:
   mid-work at shutdown from the surviving evidence (worktree directory,
   `drcode/<id>` branch, unfinished attempt);
 - a task pinned to a worktree keeps snapshotting (RULE 1) after the
-  setting was turned off.
+  setting was turned off;
+- the POST-completion paths honor the pin too: `worktree_info` (the
+  hook payload — the merge hook must see the branch), `branch_tip`
+  (the verified commit), `ff_merge_branch` (the user-triggered merge)
+  and the wholesale `drcode_branch_state(pinned=...)` all treat a
+  pinned task as isolated even with the live setting off.
 """
 
 from __future__ import annotations
@@ -293,3 +298,93 @@ def test_snapshot_covers_pinned_worktree_after_setting_off(git_root: Path) -> No
     assert result is not None and result.startswith("snapshot committed")
     code, out = env._git("show", f"{env.branch(task.id)}:wip.txt")
     assert code == 0 and out == "precious"
+
+
+# -- post-completion paths honor the pin ---------------------------------------------
+
+
+def test_worktree_info_and_branch_tip_honor_pin_after_setting_off(
+    git_root: Path,
+) -> None:
+    """The hook payload (`worktree_info`) and the verified-commit stamp
+    (`branch_tip`) keep describing the pinned task's branch after the
+    setting was turned off — without the pin they would return None and
+    the accept hook would silently skip the merge (the work would stay
+    stranded on `drcode/<id>` with no signal)."""
+    env = TaskEnvironment(
+        git_root, ProjectSettings(task_isolation=TaskIsolation.WORKTREE)
+    )
+    task = Task(title="t")
+    root, _ = env.ensure_root(task.id, task)
+    (root / "work.txt").write_text("wip")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "task work")
+    tip = env.branch_tip(task.id, task)
+    turn_off(env)
+    # With the task: the pin keeps the full payload and the tip.
+    assert env.worktree_info(task.id, task) == {
+        "path": str(env.worktree_path(task.id)),
+        "branch": env.branch(task.id),
+    }
+    assert env.branch_tip(task.id, task) == tip
+    # Without the task (internal callers): the historic live-setting
+    # behavior — None, nothing pinned anywhere.
+    assert env.worktree_info(task.id) is None
+    assert env.branch_tip(task.id) is None
+
+
+def test_worktree_info_branch_only_for_pinned_task_after_removal(
+    git_root: Path,
+) -> None:
+    """Under `worktree_removal: on_completion` the accept hook runs after
+    the directory is gone; for a pinned task with the setting off the
+    payload degrades to branch-only (the merge needs nothing else)."""
+    env = TaskEnvironment(
+        git_root, ProjectSettings(task_isolation=TaskIsolation.WORKTREE)
+    )
+    task = Task(title="t")
+    root, _ = env.ensure_root(task.id, task)
+    (root / "work.txt").write_text("wip")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "task work")
+    turn_off(env)
+    shutil.rmtree(root)  # the completion removal
+    assert env.worktree_info(task.id, task) == {"branch": env.branch(task.id)}
+
+
+def test_ff_merge_branch_honors_pin_after_setting_off(git_root: Path) -> None:
+    """The user-triggered ff-merge (merge/unmerged screens) works for a
+    pinned task with the live setting off — the work on the branch is
+    merged into the main checkout as usual."""
+    env = TaskEnvironment(
+        git_root, ProjectSettings(task_isolation=TaskIsolation.WORKTREE)
+    )
+    task = Task(title="t")
+    root, _ = env.ensure_root(task.id, task)
+    (root / "work.txt").write_text("wip")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "task work")
+    turn_off(env)
+    ok, out = env.ff_merge_branch(task.id, task)
+    assert ok, out
+    assert (git_root / "work.txt").read_text() == "wip"
+
+
+def test_drcode_branch_state_pinned_flag_after_setting_off(git_root: Path) -> None:
+    """The wholesale mergedness answer keeps seeing a pinned task's
+    branch after the setting was turned off — but only when the caller
+    vouches for a pinned task (`pinned=True`); the default call keeps
+    the historic empty degradation."""
+    env = TaskEnvironment(
+        git_root, ProjectSettings(task_isolation=TaskIsolation.WORKTREE)
+    )
+    task = Task(title="t")
+    root, _ = env.ensure_root(task.id, task)
+    (root / "work.txt").write_text("wip")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "task work")
+    turn_off(env)
+    assert env.drcode_branch_state() == (set(), set())
+    existing, unmerged = env.drcode_branch_state(pinned=True)
+    assert env.branch(task.id) in existing
+    assert env.branch(task.id) in unmerged

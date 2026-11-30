@@ -637,9 +637,9 @@ async def test_land_spins_through_phases_and_restores_footer(
         env = app.task_env
         original_ff = env.ff_merge_branch
 
-        def slow_ff(task_id: str) -> tuple[bool, str]:
+        def slow_ff(task_id: str, task: object = None) -> tuple[bool, str]:
             time.sleep(0.4)
-            return original_ff(task_id)
+            return original_ff(task_id, task)
 
         monkeypatch.setattr(env, "ff_merge_branch", slow_ff)
         original_prepare = merge_resolver.prepare

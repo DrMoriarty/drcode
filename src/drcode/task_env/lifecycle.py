@@ -107,16 +107,18 @@ class _WorktreeLifecycleMixin:
         def _branch_exists(self, branch: str) -> bool: ...
         def branch(self, task_id: str) -> str: ...
         def base_branch(self) -> str: ...
+        def active_for(self, task: Task | None) -> bool: ...
         def _unmerged_count(self, branch: str, base: str | None = None) -> int: ...
 
     # -- verified state of the shared checkout ---------------------------------
 
-    def branch_tip(self, task_id: str) -> str | None:
+    def branch_tip(self, task_id: str, task: Task | None = None) -> str | None:
         """Full SHA of the task's `drcode/<id>` branch tip (the commit the
         PASSED verdict is stamped on — the only task state that survives
-        the worktree removal), or None when isolation is off or the branch
-        is gone. Blocking git — callers wrap in to_thread."""
-        if not self.active:
+        the worktree removal), or None when the task is not isolated
+        (live setting, with the task's pin honored — `active_for`) or the
+        branch is gone. Blocking git — callers wrap in to_thread."""
+        if not self.active_for(task):
             return None
         code, out = self._git("rev-parse", "--verify", "--quiet", self.branch(task_id))
         return out if code == 0 and out else None
@@ -136,7 +138,9 @@ class _WorktreeLifecycleMixin:
         code, out = self._git("status", "--porcelain", "-uno")
         return code == 0 and bool(out)
 
-    def ff_merge_branch(self, task_id: str) -> tuple[bool, str]:
+    def ff_merge_branch(
+        self, task_id: str, task: Task | None = None
+    ) -> tuple[bool, str]:
         """Fast-forward the MAIN checkout's base branch to the task's
         `drcode/<id>` tip (`git merge --ff-only --no-edit` run in
         `project_root`) — the git mechanics behind the conflict screen's
@@ -147,12 +151,13 @@ class _WorktreeLifecycleMixin:
         base or a dirty tree is an error return, never a conflicted
         merge to resolve in the user's tree).
 
-        Returns (ok, combined git output); False when isolation is off
-        or the branch does not exist. A refusal leaves the main checkout
-        untouched — the caller surfaces the output and lets the user
-        re-run the reversed merge instead. Blocking git — callers wrap
-        in to_thread."""
-        if not self.active:
+        Returns (ok, combined git output); False when the task is not
+        isolated (live setting, with the task's pin honored —
+        `active_for`) or the branch does not exist. A refusal leaves the
+        main checkout untouched — the caller surfaces the output and lets
+        the user re-run the reversed merge instead. Blocking git —
+        callers wrap in to_thread."""
+        if not self.active_for(task):
             return False, "worktree isolation is off"
         branch = self.branch(task_id)
         if not self._branch_exists(branch):
@@ -161,7 +166,7 @@ class _WorktreeLifecycleMixin:
         return code == 0, out
 
     def clear_identical_untracked_for_ff(
-        self, task_id: str
+        self, task_id: str, task: Task | None = None
     ) -> tuple[list[str], list[str]]:
         """Pre-process the ff-merge's untracked-file collisions in the MAIN
         checkout: paths the merge would overwrite that exist there as
@@ -174,11 +179,12 @@ class _WorktreeLifecycleMixin:
         refuse the merge and ask for a manual move/remove.
 
         Returns (removed, differing) — project-relative path lists, both
-        empty when there is nothing to clean (or isolation is off / the
-        branch is gone — nothing to pre-process either). Tracked files
+        empty when there is nothing to clean (or the task is not isolated
+        — live setting, with the task's pin honored (`active_for`) — or
+        the branch is gone: nothing to pre-process either). Tracked files
         and files absent from the branch are never touched. Blocking
         git — callers wrap in to_thread."""
-        if not self.active:
+        if not self.active_for(task):
             return [], []
         branch = self.branch(task_id)
         if not self._branch_exists(branch):

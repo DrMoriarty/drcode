@@ -206,7 +206,7 @@ class _BranchStateMixin:
                 task_id for task_id in ids if cache.get(self.branch(task_id), False)
             }
 
-    def drcode_branch_state(self) -> tuple[set[str], set[str]]:
+    def drcode_branch_state(self, pinned: bool = False) -> tuple[set[str], set[str]]:
         """`(existing, unmerged)` for EVERY `drcode/<task-id>` branch in
         one snapshot — the wholesale answer behind the header's
         unmerged-work indicator, the accept-hook merge audit and the
@@ -230,13 +230,16 @@ class _BranchStateMixin:
         result is only trusted for branches existing under THAT
         fingerprint.
 
-        Degradation: isolation off / no git repo → both sets empty; the
+        Degradation: isolation off (unless the caller vouches for a
+        PINNED task via `pinned` — a task frozen to its worktree mode
+        keeps its branch machinery after the setting was turned off) /
+        no git repo → both sets empty; the
         snapshot unavailable (broken repository) → empty `existing` and
         the plain glob without caching for `unmerged`; the glob itself
         failing → empty `unmerged` ("merged" — the same degradation as
         the rev-list path). Blocking (2–3 cheap git calls cold, 1 warm):
         run via `asyncio.to_thread`."""
-        if not self.active:
+        if not self.active and not pinned:
             return set(), set()
         fingerprint, existing = self._branch_snapshot()
         if fingerprint is None:

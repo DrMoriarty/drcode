@@ -1410,7 +1410,7 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         if self.settings.worktree_removal is not WorktreeRemoval.ON_COMPLETION:
             return
         env = self.task_env
-        if not env.active:
+        if not env.available:
             return
         for task_id, state in list(self._merge_state.items()):
             if state != "merged" or task_id in self._post_merge_removal_done:
@@ -1439,13 +1439,16 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         background; the result lands in the task's service-event history.
         When the tester already committed via its git_commit tool, the
         snapshot is a no-op. Without isolation this never fires: the work
-        lives in the shared main tree and nothing here may touch it."""
+        lives in the shared main tree and nothing here may touch it —
+        except for a task PINNED to a worktree (first activated under
+        isolation): its tree keeps snapshotting even after the setting
+        was turned off, exactly like `task_env.snapshot` does."""
         if new is not TaskStatus.COMPLETED or old not in (
             TaskStatus.ACTIVE,
             TaskStatus.TESTING,
         ):
             return
-        if not self.task_env.active:
+        if not (self.task_env.active or task.isolation_pinned is True):
             return
         if self.settings.worktree_removal is WorktreeRemoval.ON_COMPLETION:
             # The completion removal (task_env.on_completed, a completion
@@ -1999,14 +2002,6 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         have committed real work onto it. Blocking git calls — run in a
         worker thread."""
         env = self.task_env
-        if not env.active:
-            self._set_merge_state({})
-            # No isolation — no branches; the only deferred-install
-            # blocker is the shared checkout itself (mid-merge / dirty).
-            self._install_rerun_ids = self._install_rerun_candidates([])
-            self._purge_stale_merge_reports()
-            self._merge_poll_done = True
-            return []
         workflow = self.workflow
         # Candidates come from task statuses alone — no git here.
         candidates: list[Task] = []
@@ -2022,6 +2017,19 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
             # anyway (branch kept), so every unmerged branch deserves a
             # place in the tracking.
             candidates.append(task)
+        # A task PINNED to isolation keeps its branch machinery (hook
+        # merge, reminder, this tracking) even after the setting was
+        # turned off — it is tracked exactly like an isolated task.
+        pinned = any(t.isolation_pinned is True for t in candidates)
+        if not env.active and not pinned:
+            self._set_merge_state({})
+            # No isolation for any candidate — no branches to track; the
+            # only deferred-install blocker is the shared checkout itself
+            # (mid-merge / dirty).
+            self._install_rerun_ids = self._install_rerun_candidates([])
+            self._purge_stale_merge_reports()
+            self._merge_poll_done = True
+            return []
         if not candidates:
             self._set_merge_state({})
             self._install_rerun_ids = self._install_rerun_candidates([])
@@ -2037,7 +2045,7 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         # state doubles as the sidebar's ✓ color source (none/unmerged/
         # merged — the batched answer yields branch existence for free,
         # which is the white-vs-colored discriminator).
-        existing, unmerged_branches = env.drcode_branch_state()
+        existing, unmerged_branches = env.drcode_branch_state(pinned=pinned)
         self._set_merge_state(
             {
                 task.id: (
@@ -2111,7 +2119,12 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
             if self._merge_state.get(task_id) == "unmerged":
                 continue
             worktree = (
-                self.task_env.worktree_path(task_id) if self.task_env.active else None
+                self.task_env.worktree_path(task_id)
+                if (
+                    self.task_env.active
+                    or (task is not None and task.isolation_pinned is True)
+                )
+                else None
             )
             if worktree is not None and merge_in_progress(worktree):
                 continue

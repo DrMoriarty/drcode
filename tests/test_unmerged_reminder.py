@@ -361,6 +361,52 @@ async def test_reminder_silent_when_merged_or_absent(app_env: DrCodeApp) -> None
     assert not toasts
 
 
+async def test_pin_honored_after_setting_off(app_env: DrCodeApp) -> None:
+    """A task first activated under worktree isolation keeps its branch
+    machinery after the user turned the setting off mid-task: the
+    reminder fires (service event + toast) and the unmerged-work
+    tracking counts the task, exactly like for an isolated task — the
+    pinned work on `drcode/<id>` must never fall silent on acceptance."""
+    app = app_env
+    task = finished_task(app)
+    task.isolation_pinned = True  # stamped by ensure_root on first activation
+    app.manager.storage.save(task)
+    commit_on_branch(app.task_env, task.id)
+    # The user turns isolation off while the (finished) task's branch
+    # still holds unmerged work.
+    app.task_env.settings.task_isolation = TaskIsolation.OFF
+    toasts = track_toasts(app)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._remind_unmerged_work(task)
+        assert sorted(app._unmerged_completed_ids()) == [task.id]
+        assert app._merge_state[task.id] == "unmerged"
+        await pilot.pause()
+    base = current_branch(app.project_root)
+    events = "\n".join(event_texts(task))
+    assert f"not merged into {base}" in events
+    assert f"git merge drcode/{task.id}" in events
+    assert any(title == "Unmerged work" for title, _ in toasts)
+
+
+async def test_no_tracking_for_unpinned_tasks_after_setting_off(
+    app_env: DrCodeApp,
+) -> None:
+    """Without the pin the historic behavior stands: setting off means
+    nothing lives on a task branch — the tracking clears its state."""
+    app = app_env
+    task = finished_task(app)
+    task.isolation_pinned = False
+    app.manager.storage.save(task)
+    commit_on_branch(app.task_env, task.id)
+    app.task_env.settings.task_isolation = TaskIsolation.OFF
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app._unmerged_completed_ids() == []
+        assert app._merge_state == {}
+        await pilot.pause()
+
+
 async def test_reminder_fires_for_research_task(app_env: DrCodeApp) -> None:
     """Research tasks complete without the tester — the reminder covers
     them too, with research wording (docs, on_research_accepted)."""

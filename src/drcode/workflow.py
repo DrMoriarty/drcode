@@ -399,8 +399,11 @@ def _merge_task_branch(task, what):
     they are restored from HEAD and the merge proceeds — the tracked
     counterpart of the untracked repair the TUI's ff-merge path already
     performs (the #a6552566 cascade). Untracked files, e.g. this very
-    script, do not block the merge. With isolation off the work already
-    IS in the shared tree: nothing to merge, returns None.
+    script, do not block the merge. With isolation off AND the task not
+    pinned to it, the work already IS in the shared tree: nothing to
+    merge, returns None (a task PINNED to a worktree keeps its branch —
+    and its `worktree` payload — even after the setting was turned off,
+    so its merge runs as usual).
 
     CONFLICTS never touch the user's checkout. When the task's worktree
     exists and `drcode.merge_engine` is importable, the merge is REVERSED:

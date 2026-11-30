@@ -1776,7 +1776,7 @@ class ConflictScreen(ModalScreen[None]):
         # ones refuse the merge — the user moves/removes them manually.
         task = app.manager.get(self.task_id)
         removed, differing = await asyncio.to_thread(
-            env.clear_identical_untracked_for_ff, self.task_id
+            env.clear_identical_untracked_for_ff, self.task_id, task
         )
         if removed:
             app._show_event(
@@ -1795,7 +1795,7 @@ class ConflictScreen(ModalScreen[None]):
                 timeout=10,
             )
             return
-        ok, out = await asyncio.to_thread(env.ff_merge_branch, self.task_id)
+        ok, out = await asyncio.to_thread(env.ff_merge_branch, self.task_id, task)
         if not ok:
             # --ff-only refuses instead of conflicting: the base moved
             # ahead (or the tree is dirty). Nothing else to try here —

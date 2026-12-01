@@ -28,7 +28,7 @@ from textual.widgets import Static
 
 from drcode import merge_engine as me
 from drcode import merge_resolver
-from drcode.models import TaskStatus, VerificationStatus
+from drcode.models import Task, TaskStatus, VerificationStatus
 from drcode.settings import ProjectSettings, ProjectSettingsStore, TaskIsolation
 from drcode.task_env import TaskEnvironment, branch_for
 from drcode.task_manager import TaskManager
@@ -637,7 +637,9 @@ async def test_land_spins_through_phases_and_restores_footer(
         env = app.task_env
         original_ff = env.ff_merge_branch
 
-        def slow_ff(task_id: str, task: object = None) -> tuple[bool, str]:
+        def slow_ff(
+            task_id: str, task: Task | None = None
+        ) -> tuple[bool, str]:
             time.sleep(0.4)
             return original_ff(task_id, task)
 

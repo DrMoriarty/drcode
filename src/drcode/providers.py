@@ -984,9 +984,25 @@ def _apply_role_overrides(config: Config, role: AgentRole) -> Config:
       `reasoning_effort` (the same "off" sentinel is accepted, so a role
       can opt out of even the utility agents' "low" default).
 
+    The reasoning-effort layering (each next layer beats the previous):
+    the BUILT-IN role default (`ROLE_DEFAULT_REASONING_EFFORT` — applied
+    here as the bottom layer, only when the resolved connection carries
+    no explicit effort) → the catalog entry's / custom model's
+    `reasoning_effort` → `role_reasoning_effort[role]`. An explicit "off"
+    on either upper layer suppresses the field entirely and beats the
+    default.
+
     See `ProjectSettings.role_max_tokens` / `role_request_timeout` /
     `role_reasoning_effort`. One settings read for the maps (they are
     edited in the same dialogs)."""
+    # Bottom layer: the built-in role default. The catalog entry / custom
+    # model already wrote their explicit effort into the config (None =
+    # nothing set); COMPACTION and SUBAGENT have no entry in the map and
+    # keep None (the utility agents' "low" default / the inheritance
+    # apply downstream).
+    default_effort = ROLE_DEFAULT_REASONING_EFFORT.get(role)
+    if default_effort is not None and config.reasoning_effort is None:
+        config = config.model_copy(update={"reasoning_effort": default_effort})
     settings = ProjectSettingsStore(config._project_root).load()
     update: dict[str, object] = {}
     tokens = settings.role_max_tokens.get(role.value)
@@ -1045,7 +1061,11 @@ def _apply_default_max_tokens(config: Config, role: AgentRole) -> Config:
 
     The tool-less utility agents (`utility_effort_config`) default to
     effort "low" AFTER resolution — and low maps to 8192, the same value
-    None maps to, so their derived cap is consistent either way.
+    None maps to, so their derived cap is consistent either way. The
+    serving roles carry the built-in role default (`ROLE_DEFAULT_
+    REASONING_EFFORT`, applied by `_apply_role_overrides`), so their
+    derived cap follows it when no explicit source set one (high → 32768
+    for coding, medium → 16384 for tester/research/resolver).
 
     A "model not set" outcome (empty `model`, `is_ready` False) keeps the
     flat value: the role is not runnable anyway and the flat cap is the
@@ -1117,6 +1137,11 @@ def preview_max_tokens(
             effort = entry.reasoning_effort
         if effort is None:
             effort = config.reasoning_effort
+        if effort is None:
+            # The built-in role default — the bottom layer of
+            # `_apply_role_overrides`' effort chain, mirrored here so the
+            # preview and the real resolution cannot drift apart.
+            effort = ROLE_DEFAULT_REASONING_EFFORT.get(role)
         context = (
             entry.max_context_tokens if entry is not None else config.max_context_tokens
         )
@@ -1171,7 +1196,9 @@ def resolve(config: Config, role: AgentRole) -> Config:
     `role_request_timeout`) are applied to every outcome — they are the
     most specific layer. When no explicit max_tokens source applied
     anywhere, the cap is finally derived from the role's FINAL
-    reasoning effort (`_apply_default_max_tokens`).
+    reasoning effort (`_apply_default_max_tokens`) — which itself is
+    layered: built-in role default (`ROLE_DEFAULT_REASONING_EFFORT`) →
+    catalog entry / custom model → `role_reasoning_effort[role]`.
     """
     return _apply_default_max_tokens(
         _apply_role_overrides(_resolve_connection(config, role), role), role
@@ -1228,9 +1255,9 @@ def _apply_provider(config: Config, ref: ModelRef, provider: Provider) -> Config
         if entry.compaction_threshold is not None:
             update["compaction_threshold"] = entry.compaction_threshold
         # The reasoning knobs ride with the model like the token caps:
-        # None = nothing is set (the provider default + the utility
-        # agents' "low" default apply), "off" = suppress the field
-        # everywhere (including the utility default).
+        # None = nothing is set (the built-in role default, then the
+        # utility agents' "low" default apply downstream), "off" =
+        # suppress the field everywhere (including the defaults).
         if entry.reasoning_effort is not None:
             update["reasoning_effort"] = entry.reasoning_effort
         if entry.thinking_budget is not None:
@@ -1301,6 +1328,23 @@ def _resolve_connection(config: Config, role: AgentRole) -> Config:
     # 4. Nothing selected for this role: "model not set".
     return config.model_copy(update={"model": ""})
 
+
+# The built-in per-role reasoning-effort defaults — the BOTTOM layer of
+# the effort resolution (see `_apply_role_overrides`): a role whose
+# catalog entry and `role_reasoning_effort` setting both stay silent runs
+# at these levels instead of sending no field at all (coding shapes code
+# and benefits from deep reasoning; tester/research/resolver are
+# verification/analysis passes where the model's default depth suffices).
+# COMPACTION and SUBAGENT are deliberately absent: the utility agents
+# keep their own "low" default (`utility_effort_config`) and the subagent
+# inherits whichever role's model it inherited. An explicit value on
+# either upper layer — including the "off" sentinel — beats the default.
+ROLE_DEFAULT_REASONING_EFFORT: dict[AgentRole, str] = {
+    AgentRole.CODING: "high",
+    AgentRole.TESTER: "medium",
+    AgentRole.RESEARCH: "medium",
+    AgentRole.RESOLVER: "medium",
+}
 
 UTILITY_REASONING_EFFORT = "low"
 

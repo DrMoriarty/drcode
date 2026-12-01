@@ -904,9 +904,10 @@ class ProjectSettings(BaseModel):
     # gateways that reject the field; it also suppresses the tool-less
     # utility agents' "low" default, see `providers.utility_effort_config`).
     # Absent = inherit (the model entry's `reasoning_effort`, else the
-    # utility default for the tool-less agents). The most specific layer —
-    # the role — beats the catalog entry (providers.resolve applies it
-    # last). Edited only by hand in settings.json (no dialog fields): a
+    # built-in role default — `providers.ROLE_DEFAULT_REASONING_EFFORT` —
+    # else the utility default for the tool-less agents). The most
+    # specific layer — the role — beats the catalog entry (providers.resolve
+    # applies it last). Edited only by hand in settings.json (no dialog fields): a
     # thinking budget per role is the rare, expert-level tweak.
     role_reasoning_effort: dict[str, str] = Field(default_factory=dict)
 

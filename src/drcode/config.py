@@ -209,7 +209,9 @@ class Config(BaseSettings):
     # copy by `drcode.providers._apply_provider` from the model entry's
     # `reasoning_effort` (models.json) or the role's custom model, then
     # overlaid by the per-role project setting
-    # (`ProjectSettings.role_reasoning_effort`). Consumed by
+    # (`ProjectSettings.role_reasoning_effort`) — with the built-in role
+    # default (`providers.ROLE_DEFAULT_REASONING_EFFORT`) as the bottom
+    # layer when nothing above set it. Consumed by
     # `agent_model.base_model_settings` (extra_body) — and by
     # `providers.utility_effort_config`, which defaults the tool-less
     # utility agents to "low" when this is None.

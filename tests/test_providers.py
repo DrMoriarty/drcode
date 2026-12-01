@@ -542,7 +542,9 @@ def test_resolve_role_max_tokens_beats_config_default(
         ModelRef(provider="local-swap", model="small"),
     )
     config = make_config(project_root, model="flat-m")
-    assert resolve(config, AgentRole.TESTER).max_tokens == 8192
+    # No explicit effort anywhere: the tester's built-in default (medium)
+    # drives the derived cap.
+    assert resolve(config, AgentRole.TESTER).max_tokens == 16384
     _set_role_max_tokens(project_root, AgentRole.TESTER, 24576)
     assert resolve(config, AgentRole.TESTER).max_tokens == 24576
 
@@ -603,19 +605,22 @@ def test_resolve_role_max_tokens_does_not_mutate_original(
 # When NO explicit source sets max_tokens (env DRCODE_MAX_TOKENS, the catalog
 # entry, the role's custom model, role_max_tokens[role]), the cap is derived
 # from the role's FINAL reasoning effort: minimal/low → 8192, medium → 16384,
-# high → 32768, None/"off" → 8192 (providers._apply_default_max_tokens).
+# high → 32768, "off" → 8192 (providers._apply_default_max_tokens); None
+# resolves to the role's built-in default effort first (tester=medium).
 
 
 def test_resolve_default_max_tokens_by_effort(
     project_root: Path, catalog: UserModelsConfig
 ) -> None:
     """The full effort → default table on an entry without an explicit
-    max_tokens ("small"): None and "off" keep the historical 8192."""
+    max_tokens ("small"): None now means the tester's built-in medium
+    default (16384); an explicit "off" keeps the historical 8192."""
     set_project_model(
         project_root, AgentRole.TESTER, ModelRef(provider="local-swap", model="small")
     )
     config = make_config(project_root)
-    assert resolve(config, AgentRole.TESTER).max_tokens == 8192  # effort None
+    # No entry effort: the tester's built-in default (medium) → 16384.
+    assert resolve(config, AgentRole.TESTER).max_tokens == 16384
     for effort, expected in (
         ("minimal", 8192),
         ("low", 8192),
@@ -701,7 +706,8 @@ def test_resolve_role_effort_override_changes_default(
 ) -> None:
     """The per-role effort override is part of the FINAL effort the
     default is derived from: tester=high → 32768 while coding (same model,
-    no override) keeps 8192."""
+    no override) runs on its built-in high default — the same 32768 by
+    coincidence of the two layers."""
     set_project_model(
         project_root, AgentRole.TESTER, ModelRef(provider="local-swap", model="small")
     )
@@ -711,7 +717,9 @@ def test_resolve_role_effort_override_changes_default(
     _set_role_reasoning_effort(project_root, AgentRole.TESTER, "high")
     config = make_config(project_root)
     assert resolve(config, AgentRole.TESTER).max_tokens == 32768
-    assert resolve(config, AgentRole.CODING).max_tokens == 8192
+    # Coding has no override — its BUILT-IN default (high) applies.
+    assert resolve(config, AgentRole.CODING).reasoning_effort == "high"
+    assert resolve(config, AgentRole.CODING).max_tokens == 32768
 
 
 def test_resolve_role_max_tokens_8192_beats_effort_default(
@@ -2039,12 +2047,13 @@ def test_resolve_entry_reasoning_knobs_ride_with_the_model(
     resolved = resolve(config, AgentRole.TESTER)
     assert resolved.reasoning_effort == "medium"
     assert resolved.thinking_budget == 4096
-    # A model without the knobs keeps them unset.
+    # A model without the knobs keeps thinking_budget unset; the effort
+    # falls back to the role's built-in default (research=medium).
     set_project_model(
         project_root, AgentRole.RESEARCH, ModelRef(provider="local-swap", model="small")
     )
     bare = resolve(config, AgentRole.RESEARCH)
-    assert bare.reasoning_effort is None
+    assert bare.reasoning_effort == "medium"
     assert bare.thinking_budget is None
 
 
@@ -2093,11 +2102,12 @@ def test_resolve_role_reasoning_effort_beats_entry(
     assert resolve(config, AgentRole.TESTER).reasoning_effort == "low"
     _set_role_reasoning_effort(project_root, AgentRole.TESTER, "off")
     assert resolve(config, AgentRole.TESTER).reasoning_effort == "off"
-    # Only the tester role is overridden.
+    # Only the tester role is overridden; coding falls back to its
+    # built-in default (the tester's project override doesn't leak).
     set_project_model(
         project_root, AgentRole.CODING, ModelRef(provider="local-swap", model="small")
     )
-    assert resolve(config, AgentRole.CODING).reasoning_effort is None
+    assert resolve(config, AgentRole.CODING).reasoning_effort == "high"
 
 
 def test_role_reasoning_effort_validator_drops_junk(project_root: Path) -> None:
@@ -2122,6 +2132,88 @@ def test_role_reasoning_effort_validator_drops_junk(project_root: Path) -> None:
     )
     settings = ProjectSettingsStore(project_root).load()
     assert settings.role_reasoning_effort == {"coding": "low"}
+
+
+def test_role_default_reasoning_effort_bottom_layer(
+    project_root: Path, catalog: UserModelsConfig
+) -> None:
+    """With no catalog entry effort and no role_reasoning_effort, each
+    serving role resolves to its built-in default (coding=high,
+    tester/research/resolver=medium) and the derived max_tokens follows
+    (high → 32768, medium → 16384); COMPACTION stays unset (the utility
+    agents' "low" default applies downstream)."""
+    for role in (
+        AgentRole.CODING,
+        AgentRole.TESTER,
+        AgentRole.RESEARCH,
+        AgentRole.RESOLVER,
+        AgentRole.COMPACTION,
+    ):
+        set_project_model(
+            project_root, role, ModelRef(provider="local-swap", model="small")
+        )
+    config = make_config(project_root)
+    coding = resolve(config, AgentRole.CODING)
+    assert coding.reasoning_effort == "high"
+    assert coding.max_tokens == 32768
+    for role in (AgentRole.TESTER, AgentRole.RESEARCH, AgentRole.RESOLVER):
+        resolved = resolve(config, role)
+        assert resolved.reasoning_effort == "medium", role
+        assert resolved.max_tokens == 16384, role
+    compaction = resolve(config, AgentRole.COMPACTION)
+    assert compaction.reasoning_effort is None
+    assert compaction.max_tokens == 8192
+
+
+def test_role_default_effort_beaten_by_upper_layers(
+    project_root: Path, catalog: UserModelsConfig
+) -> None:
+    """The layering above the built-in default: the catalog entry's effort
+    beats it, the project role setting beats both, and an explicit "off"
+    on either upper layer suppresses the field entirely (the derived cap
+    falls back to 8192)."""
+    set_project_model(
+        project_root, AgentRole.CODING, ModelRef(provider="local-swap", model="small")
+    )
+    config = make_config(project_root)
+    # The entry's explicit "off" also beats the default.
+    catalog.providers[0].models[1].reasoning_effort = "off"
+    write_user_catalog(catalog, project_root)
+    assert resolve(config, AgentRole.CODING).reasoning_effort == "off"
+    catalog.providers[0].models[1].reasoning_effort = "low"
+    write_user_catalog(catalog, project_root)
+    resolved = resolve(config, AgentRole.CODING)
+    assert resolved.reasoning_effort == "low"
+    assert resolved.max_tokens == 8192
+    _set_role_reasoning_effort(project_root, AgentRole.CODING, "high")
+    assert resolve(config, AgentRole.CODING).reasoning_effort == "high"
+    _set_role_reasoning_effort(project_root, AgentRole.CODING, "off")
+    resolved = resolve(config, AgentRole.CODING)
+    assert resolved.reasoning_effort == "off"
+    assert resolved.max_tokens == 8192
+
+
+def test_role_default_effort_inheritance_and_subagent(
+    project_root: Path, catalog: UserModelsConfig
+) -> None:
+    """The RESEARCH→CODING fallback (`resolve_effective`) carries the
+    coding role's built-in default; an own SUBAGENT slot gets NO built-in
+    default (the pseudo-role is absent from the map — the inherited case
+    rides the ordinary resolve of the parent role)."""
+    set_project_model(
+        project_root, AgentRole.CODING, ModelRef(provider="local-swap", model="small")
+    )
+    config = make_config(project_root)
+    fallback = resolve_effective(config, AgentRole.RESEARCH)
+    assert fallback.model == "small"
+    assert fallback.reasoning_effort == "high"
+    assert fallback.max_tokens == 32768
+    set_project_model(
+        project_root, AgentRole.SUBAGENT, ModelRef(provider="local-swap", model="small")
+    )
+    sub = resolve(config, AgentRole.SUBAGENT)
+    assert sub.reasoning_effort is None
+    assert sub.max_tokens == 8192
 
 
 def test_utility_effort_config_defaults_low() -> None:

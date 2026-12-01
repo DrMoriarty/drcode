@@ -3242,7 +3242,9 @@ async def test_project_model_dialog_form_and_apply(
         await pilot.pause()
         settings_store = ProjectSettingsStore(project_root)
         assert ProjectSettingsStore(project_root).load().role_max_tokens == {}
-        assert app.resolved_config(AgentRole.TESTER).max_tokens == 8192
+        # No explicit effort anywhere: the tester's built-in default
+        # (medium) drives the derived cap.
+        assert app.resolved_config(AgentRole.TESTER).max_tokens == 16384
 
         # Apply: both files updated, resolution invalidated.
         dialog.query_one("#pms-apply", Button).press()
@@ -3562,9 +3564,10 @@ async def test_project_model_dialog_reset_to_user_default(
         assert data.get("models", {}).get("coding") is None
         assert store.load().role_max_tokens == {}
         # The coding role now inherits the user catalog default; the
-        # override is gone.
+        # override is gone and the built-in coding default (high) drives
+        # the derived cap.
         assert app.resolved_config(AgentRole.CODING).model == "qwen3-coder-30b"
-        assert app.resolved_config(AgentRole.CODING).max_tokens == 8192
+        assert app.resolved_config(AgentRole.CODING).max_tokens == 32768
 
 
 async def test_project_model_dialog_esc_discards(
@@ -3596,7 +3599,8 @@ async def test_project_model_dialog_esc_discards(
         await pilot.press("escape")
         await pilot.pause()
         assert app.resolved_config(AgentRole.TESTER).model == "small"
-        assert app.resolved_config(AgentRole.TESTER).max_tokens == 8192
+        # The tester's built-in medium default drives the derived cap.
+        assert app.resolved_config(AgentRole.TESTER).max_tokens == 16384
         assert store.load().role_max_tokens == {}
         data = json.loads((project_root / ".drcode" / "drcode.json").read_text())
         assert data["models"]["tester"] == "local-swap/small"
@@ -3822,7 +3826,8 @@ async def test_project_model_dialog_preview_follows_draft_model_effort(
     """The max_tokens placeholder previews the DRAFT selection's
     effort-derived default live: switching the model in the Select
     re-prices it immediately (medium → 16384, high → 32768, no effort →
-    8192) — and the empty subagent slot inherits the CODING draft."""
+    the built-in coding default high → 32768) — and the empty subagent
+    slot inherits the CODING draft."""
     from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
 
     _write_effort_catalog()
@@ -3834,11 +3839,12 @@ async def test_project_model_dialog_preview_follows_draft_model_effort(
         dialog = app.screen
         assert isinstance(dialog, ProjectModelSettingsDialog)
 
-        # No project slot: the user default (plain, no effort) derives 8192.
-        assert _pms_placeholder(dialog, AgentRole.CODING) == "8192"
+        # No project slot: the user default (plain, no effort) falls back
+        # to the coding role's built-in default (high) → 32768.
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "32768"
         # The empty SUBAGENT slot previews the CODING role's draft
         # (resolve_subagent semantics).
-        assert _pms_placeholder(dialog, AgentRole.SUBAGENT) == "8192"
+        assert _pms_placeholder(dialog, AgentRole.SUBAGENT) == "32768"
 
         select = _pms_select(dialog, AgentRole.CODING)
         select.value = "local-swap/eff-medium"
@@ -3856,7 +3862,7 @@ async def test_project_model_dialog_preview_follows_draft_model_effort(
 
         select.value = "local-swap/plain"
         await pilot.pause()
-        assert _pms_placeholder(dialog, AgentRole.CODING) == "8192"
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "32768"
 
 
 async def test_project_model_dialog_preview_explicit_entry_and_clamp(
@@ -3995,7 +4001,9 @@ async def test_project_model_dialog_preview_reset_to_user_default(
         assert _pms_placeholder(dialog, AgentRole.CODING) == "16384"
         dialog.query_one("#pms-reset-coding", Button).press()
         await pilot.pause()
-        assert _pms_placeholder(dialog, AgentRole.CODING) == "8192"
+        # The user-default model is plain: the coding role's built-in
+        # high default drives the derived cap.
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "32768"
 
 
 async def test_project_model_dialog_preview_custom_model(

@@ -159,12 +159,23 @@ class ModelSelectionLayer(DrCodeState):
         merged_timeouts.pop(AgentRole.COMPACTION.value, None)
         for role, value in result.role_request_timeout.items():
             merged_timeouts[role.value] = value
+        # The reasoning-effort overrides: the dialog edits EVERY role's
+        # effort field, so all keys are re-derived from the result (an
+        # emptied field drops the key = inherit, never an empty string).
+        stored_efforts = dict(stored.role_reasoning_effort)
+        merged_efforts = dict(stored_efforts)
+        for role in AgentRole:
+            merged_efforts.pop(role.value, None)
+        for role, value in result.role_reasoning_effort.items():
+            merged_efforts[role.value] = value
         self.settings.role_max_tokens = merged_tokens
         self.settings.role_request_timeout = merged_timeouts
+        self.settings.role_reasoning_effort = merged_efforts
         self.settings.compaction_split_giant_prompt = result.split_giant_prompt
         if (
             merged_tokens != stored_tokens
             or merged_timeouts != stored_timeouts
+            or merged_efforts != stored_efforts
             or result.split_giant_prompt != stored.compaction_split_giant_prompt
         ):
             self.settings_store.save(self.settings)
@@ -184,6 +195,13 @@ class ModelSelectionLayer(DrCodeState):
         )
         if AgentRole.COMPACTION in result.role_request_timeout:
             overrides += f", compaction timeout={result.role_request_timeout[AgentRole.COMPACTION]}s"
+        if result.role_reasoning_effort:
+            overrides += ", " + ", ".join(
+                f"effort {role.value}={value}"
+                for role, value in sorted(
+                    result.role_reasoning_effort.items(), key=lambda kv: kv[0].value
+                )
+            )
         if result.split_giant_prompt:
             overrides += ", giant-prompt split on"
         self.notify(

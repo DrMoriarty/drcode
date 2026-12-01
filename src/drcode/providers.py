@@ -1184,6 +1184,93 @@ def preview_max_tokens(
     return _tail(entry)
 
 
+def preview_reasoning_effort(
+    config: Config,
+    role: AgentRole,
+    draft_slot: ModelRef | str | None = None,
+    draft_custom: CustomModelEntry | None = None,
+    *,
+    role_reasoning_effort: dict[str, str] | None = None,
+    catalog: UserModelsConfig | None = None,
+    fallback_effort: str | None = None,
+) -> str | None:
+    """Preview of the effective `reasoning_effort` for a DRAFT role
+    selection — the exact mirror of the effort chain of `_apply_role_
+    overrides` applied to a slot that exists only in memory (the same
+    relationship to `resolve()` as `preview_max_tokens` has, one layer
+    earlier in the tail). The project-model-settings dialog recomputes
+    the effort field's placeholder and the "empty = inherit" hint on
+    every model change / keystroke without persisting anything; feeding
+    the draft through this helper keeps the preview and the real
+    resolution from drifting apart.
+
+    Chain (each next layer beats the previous, mirrored from
+    `_apply_role_overrides`): the caller-supplied `role_reasoning_effort`
+    map (the dialog passes its DRAFT field values — the field is the
+    editor of that map) → the resolved entry's / custom model's
+    `reasoning_effort` → the flat config's value (env-baked) → the
+    built-in `ROLE_DEFAULT_REASONING_EFFORT` (None for COMPACTION and
+    SUBAGENT — no built-in default). An explicit "off" on any layer wins
+    as-is.
+
+    `draft_slot` / `draft_custom` / the catalog walk mirror
+    `preview_max_tokens` exactly (same fall-throughs). Unlike the token
+    cap, the effort chain applies even to a "model not set" outcome
+    (`_apply_role_overrides` runs unconditionally), so a role selected
+    nowhere still previews its built-in default. `fallback_effort`
+    carries the CODING role's own draft effort for the pseudo-role
+    inheritances: empty RESEARCH/RESOLVER fall back to CODING
+    (`resolve_effective`), an empty SUBAGENT slot inherits the parent
+    role's model (`resolve_subagent`)."""
+    efforts_map = role_reasoning_effort or {}
+
+    def _tail(entry: ModelEntry | CustomModelEntry | None) -> str | None:
+        saved = efforts_map.get(role.value)
+        if saved is not None:
+            return saved
+        if entry is not None and entry.reasoning_effort is not None:
+            return entry.reasoning_effort
+        if config.reasoning_effort is not None:
+            return config.reasoning_effort
+        return ROLE_DEFAULT_REASONING_EFFORT.get(role)
+
+    if os.environ.get("DRCODE_MODEL") or os.environ.get("DRCODE_BASE_URL"):
+        # The env model wins globally for every role (resolve()'s early
+        # return): the flat env config IS the answer, no entry effort.
+        return _tail(None)
+
+    catalog = catalog if catalog is not None else UserModelsStore().load()
+    entry: ModelEntry | CustomModelEntry | None = None
+    ready = False
+    if isinstance(draft_slot, ModelRef):
+        provider = _match_ref(catalog, draft_slot)
+        if provider is not None:
+            entry = next((m for m in provider.models if m.id == draft_slot.model), None)
+            ready = True
+    elif draft_slot == "custom":
+        if draft_custom is not None:
+            entry = draft_custom
+            ready = True
+        # a "custom" slot without an entry falls through, like resolve()
+    if not ready and role is not AgentRole.SUBAGENT:
+        for ref in catalog.role_refs(role):
+            provider = _match_ref(catalog, ref)
+            if provider is not None:
+                entry = next((m for m in provider.models if m.id == ref.model), None)
+                ready = True
+                break
+    if not ready:
+        # Nothing selected anywhere: the RESEARCH/RESOLVER fallback and
+        # the SUBAGENT inheritance surface the caller-provided CODING
+        # draft effort; every other role still walks its own chain over
+        # the flat config — the built-in role default applies even to a
+        # "model not set" outcome, exactly as in `_apply_role_overrides`.
+        if role in (AgentRole.RESEARCH, AgentRole.RESOLVER, AgentRole.SUBAGENT):
+            return fallback_effort
+        return _tail(None)
+    return _tail(entry)
+
+
 def resolve(config: Config, role: AgentRole) -> Config:
     """Resolve the effective model connection for one agent role.
 

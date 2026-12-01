@@ -1061,6 +1061,104 @@ def _apply_default_max_tokens(config: Config, role: AgentRole) -> Config:
     return config.model_copy(update={"max_tokens": derived})
 
 
+def preview_max_tokens(
+    config: Config,
+    role: AgentRole,
+    draft_slot: ModelRef | str | None = None,
+    draft_custom: CustomModelEntry | None = None,
+    *,
+    role_max_tokens: dict[str, int] | None = None,
+    role_reasoning_effort: dict[str, str] | None = None,
+    fallback_max_tokens: int | None = None,
+    catalog: UserModelsConfig | None = None,
+) -> int | None:
+    """Preview of the effective `max_tokens` for a DRAFT role selection —
+    the exact mirror of the tail of `resolve()` (`_apply_role_overrides`
+    + `_apply_default_max_tokens`) applied to a slot that exists only in
+    memory. The project-model-settings dialog recomputes the max_tokens
+    placeholder and the "empty = inherit" hint on every model change
+    without persisting anything; feeding the draft through this helper
+    keeps the preview and the real resolution from drifting apart.
+
+    `draft_slot` / `draft_custom` mirror the project slot forms (a
+    ModelRef / "custom" with the draft custom entry / None = the
+    user-level default chain); the walk mirrors `_resolve_connection`
+    INCLUDING the fall-throughs (a dangling reference or a "custom" slot
+    without an entry falls through to the chain). The saved override maps
+    are the caller's already-loaded `ProjectSettings` values (the same
+    data `_apply_role_overrides` would re-read). `fallback_max_tokens`
+    carries the CODING role's own draft preview for the pseudo-role
+    inheritances: an empty SUBAGENT slot inherits the parent role's model
+    (`resolve_subagent` semantics) and empty RESEARCH/RESOLVER fall back
+    to CODING (`resolve_effective`).
+
+    Returns None when the draft resolves to nothing anywhere ("model not
+    set" — the dialog shows an empty placeholder). The env override
+    (DRCODE_MODEL / DRCODE_BASE_URL) makes every ready role the flat env
+    config, so the flat cap is previewed even with no catalog entry."""
+    tokens_map = role_max_tokens or {}
+    efforts_map = role_reasoning_effort or {}
+
+    def _tail(entry: ModelEntry | CustomModelEntry | None) -> int:
+        # Explicit sources win in resolve()'s precedence: the role
+        # override (the last, most specific layer) first, then the
+        # entry's cap, then the env value — only when none applied is the
+        # cap derived from the FINAL effort, clamped to the selected
+        # model's context window.
+        saved = tokens_map.get(role.value)
+        if saved is not None:
+            return saved
+        if entry is not None and entry.max_tokens is not None:
+            return entry.max_tokens
+        if env_max_tokens_set():
+            return config.max_tokens
+        effort = efforts_map.get(role.value)
+        if effort is None and entry is not None:
+            effort = entry.reasoning_effort
+        if effort is None:
+            effort = config.reasoning_effort
+        context = (
+            entry.max_context_tokens if entry is not None else config.max_context_tokens
+        )
+        return min(_default_max_tokens_for_effort(effort), context)
+
+    if os.environ.get("DRCODE_MODEL") or os.environ.get("DRCODE_BASE_URL"):
+        # The env model wins globally for every role (resolve()'s early
+        # return): no entry caps apply, the flat env config IS the answer.
+        return _tail(None) if config.is_ready else None
+
+    catalog = catalog if catalog is not None else UserModelsStore().load()
+    entry: ModelEntry | CustomModelEntry | None = None
+    ready = False
+    if isinstance(draft_slot, ModelRef):
+        provider = _match_ref(catalog, draft_slot)
+        if provider is not None:
+            entry = next((m for m in provider.models if m.id == draft_slot.model), None)
+            ready = True
+    elif draft_slot == "custom":
+        if draft_custom is not None:
+            entry = draft_custom
+            ready = True
+        # a "custom" slot without an entry falls through, like resolve()
+    if not ready and role is not AgentRole.SUBAGENT:
+        for ref in catalog.role_refs(role):
+            provider = _match_ref(catalog, ref)
+            if provider is not None:
+                entry = next((m for m in provider.models if m.id == ref.model), None)
+                ready = True
+                break
+    if not ready:
+        # Nothing selected anywhere: only the RESEARCH/RESOLVER fallback
+        # to the CODING model (resolve_effective) and the SUBAGENT
+        # inheritance (resolve_subagent) surface as the caller-provided
+        # CODING draft preview; every other role is plain "model not set"
+        # → None (empty placeholder).
+        if role in (AgentRole.RESEARCH, AgentRole.RESOLVER, AgentRole.SUBAGENT):
+            return fallback_max_tokens
+        return None
+    return _tail(entry)
+
+
 def resolve(config: Config, role: AgentRole) -> Config:
     """Resolve the effective model connection for one agent role.
 

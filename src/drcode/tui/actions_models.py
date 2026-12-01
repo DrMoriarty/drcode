@@ -107,7 +107,7 @@ class ModelSelectionLayer(DrCodeState):
             return
         resolved = {role: self.resolved_config(role) for role in AgentRole}
         self.push_screen(
-            ProjectModelSettingsDialog(self.project_root, resolved),
+            ProjectModelSettingsDialog(self.project_root, resolved, self.config),
             self._project_model_settings_done,
         )
 

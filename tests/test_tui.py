@@ -3109,6 +3109,49 @@ def _pms_input(dialog: Any, role: AgentRole) -> Any:
     return dialog.query_one(f"#pms-tokens-{role.value}", Input)
 
 
+def _pms_placeholder(dialog: Any, role: AgentRole) -> str:
+    """The max_tokens Input's live placeholder (the draft preview of the
+    role's effective cap — see providers.preview_max_tokens)."""
+    return str(_pms_input(dialog, role).placeholder)
+
+
+def _write_effort_catalog() -> None:
+    """A catalog for the draft-preview tests: the CODING user default is
+    the plain (no effort) model; the siblings carry different efforts /
+    caps / an explicit max_tokens."""
+    from drcode.providers import (
+        ModelEntry,
+        ModelRef,
+        Provider,
+        UserModelsConfig,
+        UserModelsStore,
+    )
+
+    catalog = UserModelsConfig(
+        providers=[
+            Provider(
+                name="local-swap",
+                base_url="http://localhost:8080/v1",
+                models=[
+                    ModelEntry(id="plain"),
+                    ModelEntry(id="eff-medium", reasoning_effort="medium"),
+                    ModelEntry(id="eff-high", reasoning_effort="high"),
+                    ModelEntry(
+                        id="capped", reasoning_effort="high", max_context_tokens=10_000
+                    ),
+                    ModelEntry(
+                        id="explicit", reasoning_effort="high", max_tokens=12345
+                    ),
+                ],
+            )
+        ]
+    )
+    catalog.defaults[AgentRole.CODING] = [
+        ModelRef(provider="local-swap", model="plain")
+    ]
+    UserModelsStore().save(catalog)
+
+
 async def test_project_model_dialog_form_and_apply(
     app: DrCodeApp, project_root: Path
 ) -> None:
@@ -3161,7 +3204,20 @@ async def test_project_model_dialog_form_and_apply(
             assert "Custom…" in prompts
             # The reset button exists per role, left of the Select.
             dialog.query_one(f"#pms-reset-{role.value}", Button)
-            assert input_widget.placeholder == str(app.resolved_config(role).max_tokens)
+            # The placeholder previews the DRAFT selection's effective cap
+            # (providers.preview_max_tokens). "Model not set" — nothing
+            # selected anywhere, no fallback, no inheritance — shows an
+            # EMPTY placeholder now; the subagent pseudo-role instead
+            # previews the coding role's model (resolve_subagent
+            # semantics).
+            resolved = app.resolved_config(role)
+            if resolved.is_ready:
+                expected = str(resolved.max_tokens)
+            elif role is AgentRole.SUBAGENT:
+                expected = str(app.resolved_config(AgentRole.CODING).max_tokens)
+            else:
+                expected = ""
+            assert input_widget.placeholder == expected
         # The selected model carries NO marker — the Select's own field
         # shows it — and the appended " (default)"/" (current)" words are
         # gone for good: the user default is a single "▸" glyph plus a
@@ -3758,6 +3814,236 @@ async def test_project_model_dialog_esc_discards_compaction_extras(
         settings = store.load()
         assert settings.role_request_timeout == {}
         assert settings.compaction_split_giant_prompt is False
+
+
+async def test_project_model_dialog_preview_follows_draft_model_effort(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """The max_tokens placeholder previews the DRAFT selection's
+    effort-derived default live: switching the model in the Select
+    re-prices it immediately (medium → 16384, high → 32768, no effort →
+    8192) — and the empty subagent slot inherits the CODING draft."""
+    from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
+
+    _write_effort_catalog()
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        app.action_open_project_model_settings()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, ProjectModelSettingsDialog)
+
+        # No project slot: the user default (plain, no effort) derives 8192.
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "8192"
+        # The empty SUBAGENT slot previews the CODING role's draft
+        # (resolve_subagent semantics).
+        assert _pms_placeholder(dialog, AgentRole.SUBAGENT) == "8192"
+
+        select = _pms_select(dialog, AgentRole.CODING)
+        select.value = "local-swap/eff-medium"
+        await pilot.pause()
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "16384"
+        assert _pms_placeholder(dialog, AgentRole.SUBAGENT) == "16384"
+
+        select.value = "local-swap/eff-high"
+        await pilot.pause()
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "32768"
+        assert _pms_placeholder(dialog, AgentRole.SUBAGENT) == "32768"
+        # The inherit hint names the live effective value too.
+        hint = dialog.query_one("#pms-hint-coding", Static)
+        assert "32768" in str(hint.render())
+
+        select.value = "local-swap/plain"
+        await pilot.pause()
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "8192"
+
+
+async def test_project_model_dialog_preview_explicit_entry_and_clamp(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """An explicit entry.max_tokens beats the derived default; a derived
+    value is clamped to the selected model's context window."""
+    from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
+
+    _write_effort_catalog()
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        app.action_open_project_model_settings()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, ProjectModelSettingsDialog)
+
+        select = _pms_select(dialog, AgentRole.CODING)
+        # high (32768) clamped to the entry's 10k window.
+        select.value = "local-swap/capped"
+        await pilot.pause()
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "10000"
+        # The entry's explicit max_tokens wins over the effort table.
+        select.value = "local-swap/explicit"
+        await pilot.pause()
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "12345"
+
+
+async def test_project_model_dialog_preview_role_max_tokens_override(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """A saved role_max_tokens override beats the effort-derived default
+    of the draft selection (the placeholder shows the saved value)."""
+    from drcode.settings import ProjectSettingsStore
+    from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
+
+    _write_effort_catalog()
+    store = ProjectSettingsStore(project_root)
+    store.save(store.load().model_copy(update={"role_max_tokens": {"coding": 9999}}))
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        app.action_open_project_model_settings()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, ProjectModelSettingsDialog)
+
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "9999"
+        # Still the saved override with a high-effort model selected
+        # (its derived 32768 loses to the explicit role cap).
+        _pms_select(dialog, AgentRole.CODING).value = "local-swap/eff-high"
+        await pilot.pause()
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "9999"
+
+
+async def test_project_model_dialog_preview_role_effort_override(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """A saved role_reasoning_effort override beats the selected entry's
+    effort when the cap is derived (plain + role effort high → 32768)."""
+    from drcode.settings import ProjectSettingsStore
+    from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
+
+    _write_effort_catalog()
+    store = ProjectSettingsStore(project_root)
+    store.save(
+        store.load().model_copy(update={"role_reasoning_effort": {"coding": "high"}})
+    )
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        app.action_open_project_model_settings()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, ProjectModelSettingsDialog)
+
+        # The user default has no effort of its own; the role override
+        # drives the derivation.
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "32768"
+        # The override also beats the entry's medium effort.
+        _pms_select(dialog, AgentRole.CODING).value = "local-swap/eff-medium"
+        await pilot.pause()
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "32768"
+
+
+async def test_project_model_dialog_preview_env_max_tokens_wins(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DRCODE_MAX_TOKENS beats the effort-derived default: the flat env
+    cap is previewed even with a high-effort model selected (the app must
+    be built AFTER the env is set — the flat config bakes it in)."""
+    from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
+
+    monkeypatch.setenv("DRCODE_MAX_TOKENS", "4096")
+    local_app = DrCodeApp(project_root)
+    _write_effort_catalog()
+    async with local_app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        local_app.action_open_project_model_settings()
+        await pilot.pause()
+        dialog = local_app.screen
+        assert isinstance(dialog, ProjectModelSettingsDialog)
+
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "4096"
+        _pms_select(dialog, AgentRole.CODING).value = "local-swap/eff-high"
+        await pilot.pause()
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "4096"
+
+
+async def test_project_model_dialog_preview_reset_to_user_default(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """After the ✕ reset the placeholder returns to the user-default
+    model's derived value."""
+    from textual.widgets import Button
+
+    from drcode.providers import ModelRef, set_project_model
+    from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
+
+    _write_effort_catalog()
+    set_project_model(
+        project_root,
+        AgentRole.CODING,
+        ModelRef(provider="local-swap", model="eff-medium"),
+    )
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        app.action_open_project_model_settings()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, ProjectModelSettingsDialog)
+
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "16384"
+        dialog.query_one("#pms-reset-coding", Button).press()
+        await pilot.pause()
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "8192"
+
+
+async def test_project_model_dialog_preview_custom_model(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """The draft custom model's effort drives the placeholder too: a
+    seeded custom entry previews its derived cap, and a custom entry
+    entered in the draft re-prices it live."""
+    from drcode.providers import CustomModelEntry
+    from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
+
+    (project_root / ".drcode").mkdir(parents=True, exist_ok=True)
+    (project_root / ".drcode" / "drcode.json").write_text(
+        json.dumps(
+            {
+                "models": {"tester": "custom"},
+                "custom_models": {
+                    "tester": {
+                        "model": "free-m",
+                        "base_url": "http://free/v1",
+                        "reasoning_effort": "high",
+                        "max_context_tokens": 100_000,
+                    }
+                },
+            }
+        )
+    )
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        app.action_open_project_model_settings()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, ProjectModelSettingsDialog)
+
+        # The seeded custom entry's high effort derives 32768.
+        assert _pms_placeholder(dialog, AgentRole.TESTER) == "32768"
+
+        # A custom entry freshly entered into the DRAFT (the
+        # _custom_setup_done path) re-prices the placeholder live.
+        dialog._customs[AgentRole.CODING] = CustomModelEntry(
+            model="free-c",
+            base_url="http://free/v1",
+            reasoning_effort="medium",
+        )
+        dialog._slots[AgentRole.CODING] = "custom"
+        dialog._refresh_role(AgentRole.CODING)
+        assert _pms_placeholder(dialog, AgentRole.CODING) == "16384"
 
 
 async def test_settings_menu_model_settings_entry(app: DrCodeApp) -> None:

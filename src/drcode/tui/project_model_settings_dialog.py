@@ -30,9 +30,12 @@ dialog:
 - an "max_tokens" Input per role: empty = inherit (the catalog entry's
   cap or the flat-config default — the override key is removed), a
   value = a positive-integer override that beats the more general
-  layers (``providers.resolve`` applies it last). A live hint warns
-  when the value exceeds the role model's context window, and a static
-  note explains why thinking models commonly need a raised budget;
+  layers (``providers.resolve`` applies it last). The input's
+  placeholder and the "empty = inherit" hint preview the LIVE effective
+  cap of the CURRENT draft selection (``providers.preview_max_tokens``
+  — recomputed on every model switch / custom-model edit / reset), a
+  live hint warns when the value exceeds the role model's context
+  window, and a static note explains the effort-derived default table;
 - both widgets are tinted orange ("changed") as soon as their draft
   value differs from the persisted one — the same marker the
   Task-settings dialog uses (for the toggle the tint rides the row's
@@ -79,6 +82,7 @@ from ..providers import (
     UserModelsStore,
     load_project_custom_models,
     load_project_model_slots,
+    preview_max_tokens,
 )
 from ..settings import ProjectSettingsStore
 from .model_setup_app import _FAVORITE_GLYPHS, _truncate_middle
@@ -175,8 +179,9 @@ _ROLE_RESET_TOOLTIP: dict[AgentRole, str] = {
 
 THINKING_HINT = (
     "Thinking models spend their reasoning tokens from the same output "
-    "budget — for the tester/resolver roles set it noticeably higher "
-    "(16–32k)."
+    "budget — with no explicit value the default max_tokens follows the "
+    "model's reasoning effort: minimal/low 8192, medium 16384, high 32768 "
+    "(clamped to the context window; an explicit value always wins)."
 )
 
 
@@ -343,13 +348,19 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         self,
         project_root: Path,
         resolved: dict[AgentRole, Config],
+        config: Config,
     ) -> None:
         super().__init__()
         self._project_root = project_root
         # The per-role effective configs (from providers.resolve_effective):
-        # placeholders of the max_tokens inputs and the context-size
-        # comparison of the over-context live hint.
+        # the context-size comparison of the over-context live hint (the
+        # placeholder and the inherit hint are computed LIVE from the
+        # draft — see _draft_max_tokens).
         self._resolved = dict(resolved)
+        # The flat base config the draft preview resolves against (the
+        # env-driven container — `providers.preview_max_tokens` mirrors
+        # the resolve() tail over it).
+        self._base_config = config
         # Draft state (see the module docstring): the per-role slot
         # (ModelRef / "custom" / None), the role's custom entry (saved or
         # freshly entered — persisted on Apply only) and the per-role
@@ -365,6 +376,11 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         saved_settings = ProjectSettingsStore(project_root).load()
         saved_overrides = saved_settings.role_max_tokens
         self._saved_overrides = dict(saved_overrides)
+        # The saved reasoning-effort overrides feed the draft preview too
+        # (they beat the selected entry's effort — the read-only mirror of
+        # `ProjectSettings.role_reasoning_effort`; the dialog has no UI to
+        # edit them).
+        self._saved_efforts = dict(saved_settings.role_reasoning_effort)
         self._max_tokens: dict[AgentRole, int | None] = {
             role: saved_overrides.get(role.value) for role in AgentRole
         }
@@ -599,9 +615,44 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
                 yield Button("Cancel", id="pms-cancel")
                 yield Static("esc — discard all changes", id="pms-esc-note")
 
+    def _draft_max_tokens(self, role: AgentRole) -> int | None:
+        """The effective max_tokens preview of the role's DRAFT selection
+        (not the persisted one): the exact mirror of the resolve() tail
+        (`providers.preview_max_tokens`) over the draft slot/custom plus
+        the catalog and the saved overrides — recomputed on every refresh,
+        so a model switch re-prices the placeholder immediately.
+
+        The pseudo-role inheritances mirror their resolvers: an empty
+        SUBAGENT slot previews the CODING draft (`resolve_subagent`
+        semantics), empty RESEARCH/RESOLVER fall back to CODING
+        (`resolve_effective`). None = "model not set" (empty
+        placeholder)."""
+        catalog = UserModelsStore().load()
+        fallback: int | None = None
+        if role is not AgentRole.CODING:
+            fallback = preview_max_tokens(
+                self._base_config,
+                AgentRole.CODING,
+                draft_slot=self._slots[AgentRole.CODING],
+                draft_custom=self._customs.get(AgentRole.CODING),
+                role_max_tokens=self._saved_overrides,
+                role_reasoning_effort=self._saved_efforts,
+                catalog=catalog,
+            )
+        return preview_max_tokens(
+            self._base_config,
+            role,
+            draft_slot=self._slots[role],
+            draft_custom=self._customs.get(role),
+            role_max_tokens=self._saved_overrides,
+            role_reasoning_effort=self._saved_efforts,
+            fallback_max_tokens=fallback,
+            catalog=catalog,
+        )
+
     def _placeholder(self, role: AgentRole) -> str:
-        resolved = self._resolved.get(role)
-        return str(resolved.max_tokens) if resolved is not None else ""
+        value = self._draft_max_tokens(role)
+        return "" if value is None else str(value)
 
     def _input_value(self, role: AgentRole) -> str:
         value = self._max_tokens[role]
@@ -646,8 +697,25 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
             select.value = self._slot_value(role)
         original_slot = load_project_model_slots(self._project_root).get(role)
         select.set_class(self._slots[role] != original_slot, "changed")
+        # The max_tokens placeholder previews the DRAFT selection's
+        # effective cap live (the compose-time value is only the starting
+        # point) — a model switch re-prices it immediately.
+        self._tokens_input(role).placeholder = self._placeholder(role)
         self._mark_tokens_changed(role)
         self._render_hint(role)
+
+    def _refresh_inheriting_roles(self, role: AgentRole) -> None:
+        """Re-price the placeholder/hint of the roles whose draft can
+        inherit `role`'s model: an empty SUBAGENT slot and empty/fallen-
+        through RESEARCH/RESOLVER slots all resolve to CODING
+        (resolve_subagent / resolve_effective) — a CODING draft change
+        (model switch, reset, custom-model edit) must re-price their
+        previews too."""
+        if role is not AgentRole.CODING:
+            return
+        for dep in (AgentRole.RESEARCH, AgentRole.RESOLVER, AgentRole.SUBAGENT):
+            self._tokens_input(dep).placeholder = self._placeholder(dep)
+            self._render_hint(dep)
 
     def _mark_tokens_changed(self, role: AgentRole) -> None:
         """The max_tokens Input's "changed" class: an override differing
@@ -678,9 +746,13 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         hint = self._hint(role)
         if not text:
             hint.remove_class("warning", "error")
-            hint.update(
-                f"empty = inherit ({self._placeholder(role)} — the effective value)"
-            )
+            effective = self._placeholder(role)
+            if effective:
+                hint.update(f"empty = inherit ({effective} — the effective value)")
+            else:
+                # "model not set": nothing selected anywhere for the role
+                # (nor via the coding fallback / inheritance).
+                hint.update("empty = inherit (no effective model selected)")
         elif value is None:
             hint.add_class("error")
             hint.remove_class("warning")
@@ -731,6 +803,7 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         else:
             return
         self._refresh_role(role)
+        self._refresh_inheriting_roles(role)
 
     @on(Button.Pressed, ".pms-reset")
     def _reset_pressed(self, event: Button.Pressed) -> None:
@@ -745,6 +818,7 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
             return
         self._slots[role] = None
         self._refresh_role(role)
+        self._refresh_inheriting_roles(role)
 
     def _open_custom_setup(self, role: AgentRole) -> None:
         custom = self._customs.get(role)
@@ -767,6 +841,7 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         self._customs[role] = custom_entry_from_setup(setup)
         self._slots[role] = "custom"
         self._refresh_role(role)
+        self._refresh_inheriting_roles(role)
 
     @on(Input.Changed)
     def _tokens_changed(self, event: Input.Changed) -> None:

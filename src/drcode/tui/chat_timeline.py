@@ -32,6 +32,7 @@ from ..models import (
     TaskEvent,
     TaskStatus,
 )
+from ..task_mentions import POI_HEADING, WORKFLOW_HEADING
 from .blocks import (
     AssistantBlock,
     ReasoningBlock,
@@ -172,6 +173,62 @@ def _split_chat_text(text: str, limit: int) -> list[str]:
     if buf:
         parts.append(reopen + "".join(buf))
     return parts
+
+
+# The FIRST prompt's injected blocks (drcode.task_mentions POI pointers,
+# on_task_start workflow instructions) are persisted combined with the
+# user's own text inside the single user message — the transcript format
+# never changed. The chat separates them at RENDER time by recognizing
+# the known block headings: the user's text renders as the user block,
+# each injected block after it as its own visually distinct block (new
+# roles styled after the testing/resolving separators).
+#
+# Only the CURRENT tail shape (user text → workflow → POI) is split: the
+# block bodies are free-form, so in a LEGACY prefix-shaped prompt
+# (pre-tail-injection transcripts, text starts with a heading) the
+# user-text tail boundary is structurally unrecoverable — those render
+# unchanged as one user block, exactly as they always did.
+_INJECTED_BLOCK_ROLES = {
+    WORKFLOW_HEADING: "workflow-note",
+    POI_HEADING: "poi-note",
+}
+
+
+def _split_injected_blocks(text: str) -> list[tuple[str, str]]:
+    """Split a (possibly combined) first-prompt text into render entries.
+
+    Returns ``[(role, body), ...]``: the user's own text first (role
+    ``"user"``), then every recognized injected block (roles
+    ``"workflow-note"`` / ``"poi-note"``, body without its heading line).
+    Text with no trailing injected block — including a legacy
+    prefix-shaped prompt — comes back unchanged as a single
+    ``("user", text)`` entry.
+    """
+    lines = text.split("\n")
+    if not lines or lines[0].strip() in _INJECTED_BLOCK_ROLES:
+        # No injections, or the legacy prefix shape (blocks first): one
+        # unchanged user entry.
+        return [("user", text)]
+    segments: list[tuple[str | None, list[str]]] = [(None, [])]
+    for line in lines:
+        role = _INJECTED_BLOCK_ROLES.get(line.strip())
+        if role is not None:
+            segments.append((role, []))
+        else:
+            segments[-1][1].append(line)
+    if len(segments) == 1:
+        return [("user", text)]
+    blocks: list[tuple[str, str]] = []
+    for role, seg_lines in segments[1:]:
+        if role is None:  # unreachable: only headings start later segments
+            continue
+        body = "\n".join(seg_lines).strip("\n")
+        if body:
+            blocks.append((role, body))
+    if not blocks:
+        return [("user", text)]
+    user_text = "\n".join(segments[0][1]).rstrip("\n")
+    return [("user", user_text), *blocks]
 
 
 class _ChatPart(Static):
@@ -534,8 +591,8 @@ class ChatTimelineLayer(DrCodeState):
         UserBlock is identical, so the transition must not force a rebuild.
         The user-prompt TEXT is part of the fingerprint precisely for this
         transition: a consumed batch (comments merged into one prompt,
-        workflow instructions prepended) changes it, and only a rebuild
-        replaces the stale bubble(s)."""
+        the workflow/POI blocks appended as separate split entries)
+        changes it, and only a rebuild replaces the stale bubble(s)."""
         out: list[tuple[str, ...]] = []
         for at, _, role, text in timeline:
             if role in ("user", "user-pending"):
@@ -570,7 +627,16 @@ class ChatTimelineLayer(DrCodeState):
             seq += 1
 
         for at, role, text in extract_display(task.messages):
-            _add(at, role, text)
+            if role == "user":
+                # The first prompt may carry the injected workflow/POI
+                # blocks combined into the same user message (they are
+                # persisted that way) — split them back into separate,
+                # visually distinct render entries (user text first,
+                # blocks after it).
+                for sub_role, sub_text in _split_injected_blocks(text):
+                    _add(at, sub_role, sub_text)
+            else:
+                _add(at, role, text)
         # Tester rounds: the synthetic prompt ("Verify completed task #…")
         # is not shown; each round is announced by its own "testing"
         # separator anchored at the round's first message.
@@ -1017,6 +1083,25 @@ class ChatTimelineLayer(DrCodeState):
         elif role == "resolving-sep":
             label = f"conflict resolution: {text}" if text else "conflict resolution"
             self._write_chat(f"[bold magenta]──── {label} ────[/]", note=note)
+        elif role == "workflow-note":
+            # Injected on_task_start workflow instructions (split out of
+            # the combined first prompt at render time): a separator-
+            # styled header, then the block body dimmed — machinery
+            # prose, visually distinct from the user's own brief above.
+            self._write_chat(
+                "[bold magenta]──── project workflow instructions ────[/]\n"
+                f"[dim]{_mention_markup(_full_escape(text))}[/]",
+                note=note,
+            )
+        elif role == "poi-note":
+            # Injected "Points of interest" pointers (same render-time
+            # split): own separated block after the user text; task-id
+            # mentions stay clickable.
+            self._write_chat(
+                "[bold magenta]──── points of interest ────[/]\n"
+                f"[dim]{_mention_markup(_full_escape(text))}[/]",
+                note=note,
+            )
         elif role == "summary":
             # Compaction summary: a marker separator, then the summary
             # itself rendered as markdown (it is the model's output the

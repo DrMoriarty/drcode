@@ -182,13 +182,30 @@ def test_build_block_none_without_mentions(tmp_path: Path) -> None:
 # -- injection seam -----------------------------------------------------------
 
 
-def test_consume_turn_input_prepends_poi_prefix(monkeypatch, tmp_path: Path) -> None:
-    """The block is PREPENDED to the first prompt (before the user text),
-    alongside the workflow-instructions prefix; with no block passed the
-    prompt is byte-identical to the pre-feature shape."""
+def _make_layer():
+    from drcode.core.pipeline_agent_run import PipelineAgentRunLayer
+
+    layer = PipelineAgentRunLayer.__new__(PipelineAgentRunLayer)
+    layer.viewed_id = None
+    layer._consumed_prompts = {}
+    layer._pending_rendered = []
+    return layer
+
+
+def test_poi_intro_points_above() -> None:
+    # The block now rides AFTER the user text — the intro must say so.
+    from drcode.task_mentions import _POI_INTRO
+
+    assert "above" in _POI_INTRO
+    assert "below" not in _POI_INTRO
+
+
+def test_consume_turn_input_appends_poi_tail(monkeypatch, tmp_path: Path) -> None:
+    """The block is APPENDED to the first prompt (after the user text);
+    with no block passed the prompt is byte-identical to the pre-feature
+    shape."""
     import asyncio
 
-    from drcode.core.pipeline_agent_run import PipelineAgentRunLayer
     from drcode.models import PendingInput, Task
 
     task = Task(
@@ -196,33 +213,61 @@ def test_consume_turn_input_prepends_poi_prefix(monkeypatch, tmp_path: Path) -> 
         title="t",
         pending_input=[PendingInput(text="#bbbb0002 please")],
     )
-    layer = PipelineAgentRunLayer.__new__(PipelineAgentRunLayer)
-    layer.viewed_id = None
-    layer._consumed_prompts = {}
-    layer._pending_rendered = []
+    layer = _make_layer()
 
     poi = POI_HEADING + "\n\nintro\n\n- #bbbb0002"
     turn = asyncio.run(layer._consume_turn_input(task, task.id, None, poi))
     assert turn is not None
     content, _consumed, _wf, poi_left = turn
     assert isinstance(content, str)
-    assert content.startswith(poi + "\n\n")
-    assert "#bbbb0002 please" in content
+    assert content == "#bbbb0002 please\n\n" + poi
+    assert content.endswith(poi)
     assert poi_left is None  # consumed with the first batch
 
     # Empty mention list → the block is absent entirely: the prompt text
-    # carries no prefix.
+    # carries no tail block.
     task2 = Task(
         id="aaaa0001",
         title="t",
         pending_input=[PendingInput(text="no mentions")],
     )
-    layer2 = PipelineAgentRunLayer.__new__(PipelineAgentRunLayer)
-    layer2.viewed_id = None
-    layer2._consumed_prompts = {}
-    layer2._pending_rendered = []
+    layer2 = _make_layer()
     turn2 = asyncio.run(layer2._consume_turn_input(task2, task2.id, None, None))
     assert turn2 is not None
     content2, _c2, _wf2, poi2 = turn2
     assert content2 == "no mentions"
     assert poi2 is None
+
+
+def test_consume_turn_input_tail_order_workflow_then_poi() -> None:
+    """Both blocks ride AFTER the user text inside the SAME user message,
+    preserving their relative order: user text → workflow instructions →
+    Points of interest. Both die after the first batch."""
+    import asyncio
+
+    from drcode.models import PendingInput, Task
+    from drcode.task_mentions import WORKFLOW_HEADING
+
+    task = Task(
+        id="aaaa0001",
+        title="t",
+        pending_input=[PendingInput(text="do the thing")],
+    )
+    layer = _make_layer()
+    wf = "always run ruff"
+    poi = POI_HEADING + "\n\nintro\n\n- #bbbb0002"
+    turn = asyncio.run(layer._consume_turn_input(task, task.id, wf, poi))
+    assert turn is not None
+    content, _consumed, wf_left, poi_left = turn
+    assert isinstance(content, str)
+    assert content == (
+        "do the thing\n\n"
+        f"{WORKFLOW_HEADING}\n\n{wf}\n\n"
+        f"{POI_HEADING}\n\nintro\n\n- #bbbb0002"
+    )
+    # First batch only: both injections are consumed with this batch.
+    assert wf_left is None
+    assert poi_left is None
+    # The chat-display record keeps the combined text (render-time split
+    # re-derives the blocks from the headings).
+    assert layer._consumed_prompts["aaaa0001"][0] == content

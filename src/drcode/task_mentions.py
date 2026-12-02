@@ -6,10 +6,11 @@ would otherwise have to GUESS to run `search_task_history`, pick the
 right keywords and follow up with `read_file` — three steps, three
 chances to miss, and no direct pointers anywhere in its context. On
 every activation the pipeline extracts the mentions from the pending
-prompt and prepends a compact pointer block to the FIRST prompt (the
-same seam the on_task_start workflow instructions use — a prefix, never
-a tail injection, the system prompt stays untouched for the prefix
-cache): per mentioned task — id, title, LIVE status, mergedness (the
+prompt and appends a compact pointer block AFTER the user text of the
+FIRST prompt (the same seam the on_task_start workflow instructions
+use — a tail injection inside the same user message, the system prompt
+stays untouched for the prefix cache): per mentioned task — id, title,
+LIVE status, mergedness (the
 batched `TaskEnvironment.unmerged_ids`), the `drcode/<id>` branch name,
 the top edited files and the metadata path (`.drcode/tasks/<id>.json`)
 whose skeleton the agent reads itself.
@@ -22,7 +23,7 @@ Hard rules of the contract:
   the metadata (skeleton) path is named so the agent pulls the details
   itself, metadata-only reads, never the sidecar transcripts.
 - An empty mention list produces NO block at all (zero regression on
-  the prompt prefix).
+  the prompt).
 
 The regex is deliberately SHARED with the TUI (core.blocks.
 TASK_MENTION_RE): a mention renders as a clickable link exactly when it
@@ -47,8 +48,15 @@ MAX_POI_FILES = 5
 
 POI_HEADING = "# Points of interest"
 
+#: Heading of the on_task_start workflow-instructions block
+#: (`core/pipeline_hooks.py` output). Shared with
+#: `core/pipeline_agent_run.py` (which injects the block) and the TUI's
+#: chat timeline (which splits the combined first prompt back into
+#: visually separated blocks at render time) — one spelling everywhere.
+WORKFLOW_HEADING = "# Project workflow instructions"
+
 _POI_INTRO = (
-    "The prompt below mentions other tasks by id. Live pointers, read from "
+    "The prompt above mentions other tasks by id. Live pointers, read from "
     "the task archive just now (NO transcript content included — open the "
     "'details' path yourself for the prompts / final responses):"
 )
@@ -110,7 +118,7 @@ def build_points_of_interest(
     tasks_dir: Path,
     task_env: Any = None,
 ) -> str | None:
-    """Build the compact "Points of interest" prefix block.
+    """Build the compact "Points of interest" tail block.
 
     *mentioned_ids* — the pre-extracted mention ids (see
     `extract_mention_ids`); *tasks_dir* — the MAIN checkout's
@@ -124,7 +132,7 @@ def build_points_of_interest(
     "merged" there would be a lie).
 
     Returns None when there is nothing to show (empty id list) — the
-    caller must not prepend anything.
+    caller must not append anything.
     """
     if not mentioned_ids:
         return None

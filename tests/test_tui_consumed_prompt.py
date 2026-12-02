@@ -25,8 +25,10 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from drcode import agent_model
 from drcode.models import TaskKind, TaskStatus
 from drcode.task_manager import TaskManager
+from drcode.task_mentions import POI_HEADING, WORKFLOW_HEADING
 from drcode.transcript import all_user_prompts
 from drcode.tui.app import DrCodeApp
+from drcode.tui.chat_timeline import _split_injected_blocks
 from tests.network_mocks import (
     ScriptedState,
     text_response,
@@ -201,3 +203,112 @@ async def test_cancel_during_consumption_window_keeps_prompt(
         assert "исходное условие" in rendered
         assert "cancelled by the user" in rendered.lower()
     release.set()
+
+
+# -- render-time split of the injected blocks ---------------------------------
+
+
+def test_split_injected_blocks_tail_order() -> None:
+    """New-shape combined prompt (user text → workflow → POI): the user's
+    text comes first, each block after it without its heading line."""
+    combined = (
+        "my brief\n\n"
+        f"{WORKFLOW_HEADING}\n\nrun ruff first\n\n"
+        f"{POI_HEADING}\n\nintro\n\n- #bbbb0002"
+    )
+    assert _split_injected_blocks(combined) == [
+        ("user", "my brief"),
+        ("workflow-note", "run ruff first"),
+        ("poi-note", "intro\n\n- #bbbb0002"),
+    ]
+
+
+def test_split_injected_blocks_legacy_prefix_order() -> None:
+    """Legacy persisted transcripts carry the blocks as a PREFIX (the
+    pre-tail shape). The block bodies are free-form, so the user-text
+    tail boundary is unrecoverable there — the text renders unchanged as
+    ONE user block (exactly the pre-change behavior, no regression)."""
+    combined = (
+        f"{WORKFLOW_HEADING}\n\nrun ruff first\n\n"
+        f"{POI_HEADING}\n\nintro\n\n- #bbbb0002\n\n"
+        "my brief"
+    )
+    assert _split_injected_blocks(combined) == [("user", combined)]
+
+
+def test_split_injected_blocks_passthrough() -> None:
+    """No known heading → single unchanged user entry (every later user
+    message, queued input, etc.)."""
+    assert _split_injected_blocks("plain brief") == [("user", "plain brief")]
+    assert _split_injected_blocks("# Not a known heading\nbody") == [
+        ("user", "# Not a known heading\nbody")
+    ]
+
+
+async def test_persisted_combined_prompt_renders_separated_blocks(
+    project_root: Path,
+) -> None:
+    """Re-render from the persisted transcript: the combined first prompt
+    (the injections live inside the single user message — the persisted
+    format is untouched) renders as the user block plus two separate,
+    separator-styled blocks AFTER it."""
+    from drcode.models import PendingInput, TaskStatus
+
+    task = TaskManager(project_root).create("t", "ignored", kind=TaskKind.BUG)
+    task.pending_input.clear()
+    combined = (
+        "my brief\n\n"
+        f"{WORKFLOW_HEADING}\n\nrun ruff first\n\n"
+        f"{POI_HEADING}\n\nintro\n\n- #bbbb0002"
+    )
+    task.messages = [
+        {
+            "kind": "request",
+            "parts": [{"part_kind": "user-prompt", "content": combined}],
+        }
+    ]
+    task.status = TaskStatus.COMPLETED
+    TaskManager(project_root).storage.save(task)
+
+    app = DrCodeApp(project_root)
+    async with app.run_test() as pilot:
+        app.view_task(task.id)
+        for _ in range(20):
+            await pilot.pause()
+            if not app._chat_batching:
+                break
+        widgets = list(app.query_one("#chat-log").children)
+        texts = [str(w.render()) for w in widgets]
+        # The user block holds ONLY the user's own text.
+        user_blocks = [t for t in texts if "my brief" in t]
+        assert user_blocks, texts
+        assert WORKFLOW_HEADING not in user_blocks[0]
+        assert POI_HEADING not in user_blocks[0]
+        # Each injected block renders as its own separated block.
+        wf_idx = next(
+            (i for i, t in enumerate(texts) if "project workflow instructions" in t),
+            None,
+        )
+        poi_idx = next(
+            (i for i, t in enumerate(texts) if "points of interest" in t), None
+        )
+        assert wf_idx is not None and poi_idx is not None
+        assert wf_idx != poi_idx
+        user_idx = texts.index(user_blocks[0])
+        assert user_idx < wf_idx < poi_idx
+        # The block bodies ride along (dimmed), the POI mention too.
+        assert "run ruff first" in texts[wf_idx]
+        assert "bbbb0002" in texts[poi_idx]
+        # And a re-render (view switch) reproduces the same split.
+        app.view_task(task.id)
+        for _ in range(20):
+            await pilot.pause()
+            if not app._chat_batching:
+                break
+        texts2 = [str(w.render()) for w in app.query_one("#chat-log").children]
+        assert texts2 == texts
+    # The transcript was never rewritten: the combined text persists.
+    assert all_user_prompts(task.messages) == [combined]
+    assert task.pending_input == [] or all(
+        isinstance(p, PendingInput) for p in task.pending_input
+    )

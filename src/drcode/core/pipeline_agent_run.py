@@ -45,7 +45,11 @@ from ..models import ImageAttachment, PendingInput, Task, TaskKind, TaskStatus
 from ..providers import AgentRole, resolve_available, subagent_usage_key
 from ..read_cache import ReadCache
 from ..settings import WebFetchMode
-from ..task_mentions import build_points_of_interest, extract_mention_ids
+from ..task_mentions import (
+    WORKFLOW_HEADING,
+    build_points_of_interest,
+    extract_mention_ids,
+)
 from ..tools import scratch_dir
 from ..web_fetch import WebFetchGate, web_fetch_policy_for
 from .pipeline_stream import NodeStreamView
@@ -881,7 +885,8 @@ class PipelineAgentRunLayer(CoreState):
             self._show_event_once(task, f"Task isolation unavailable: {iso_note}")
         # Custom workflow (`.drcode/workflow.py`): the on_task_start
         # hook runs before the first activation (branch checkout etc.);
-        # its instructions are prepended to the first consumed prompt.
+        # its instructions are appended after the user text of the
+        # first consumed prompt (see _consume_turn_input).
         # With isolation on the hook runs INSIDE the worktree (see
         # _hook_env).
         workflow_instructions = await self._run_task_start_hook(task)
@@ -1104,7 +1109,7 @@ class PipelineAgentRunLayer(CoreState):
 
         Returns (prompt content, consumed entries, possibly-injected
         workflow instructions, possibly-injected "Points of interest"
-        block — both prefixes die after the FIRST batch, mirroring each
+        block — both blocks die after the FIRST batch, mirroring each
         other) or None when there is nothing to run (no queued input, no
         unfinished attempt) — the caller ends the run.
         The content is a plain str for a text-only batch; when any
@@ -1133,18 +1138,22 @@ class PipelineAgentRunLayer(CoreState):
             task.pending_input.clear()
             text = "\n\n".join(entry.text for entry in consumed)
             if workflow_instructions:
-                text = (
-                    "# Project workflow instructions\n\n"
-                    f"{workflow_instructions}\n\n{text}"
-                )
+                # The on_task_start workflow instructions ride AFTER the
+                # user text (the user's own brief stays the head of the
+                # message — both the model reading and the chat render
+                # treat it as the prompt proper); the TUI splits the
+                # known headings back into visually separated blocks at
+                # render time (see tui/chat_timeline.py).
+                text = f"{text}\n\n{WORKFLOW_HEADING}\n\n{workflow_instructions}"
                 workflow_instructions = None
             if poi_block:
-                # The "Points of interest" prefix (drcode.task_mentions):
-                # live pointers for the tasks the prompt mentions by id.
-                # FIRST batch only — the mentions themselves are consumed
-                # with this very batch, so later turns of the run have
-                # nothing to point at.
-                text = f"{poi_block}\n\n{text}"
+                # The "Points of interest" block (drcode.task_mentions):
+                # live pointers for the tasks the prompt mentions by id,
+                # appended after the user text and the workflow
+                # instructions. FIRST batch only — the mentions themselves
+                # are consumed with this very batch, so later turns of
+                # the run have nothing to point at.
+                text = f"{text}\n\n{poi_block}"
                 poi_block = None
             content: str | list[str | BinaryContent] = text
             attachments = [a for entry in consumed for a in entry.attachments]

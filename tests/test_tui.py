@@ -5519,38 +5519,37 @@ async def test_copy_on_select_matches_visual_selection(
         await pilot.press("escape")  # skip the first-start setup dialog
         await pilot.pause()
         assert app.viewed_id == task.id
-        # The rendered user block: locate the display rows of the code
-        # fragment the user would drag over.
+        # The rendered user block (markdown): locate the display rows of the
+        # code block the user would drag over (the fence markers are consumed
+        # by the markdown render — only the highlighted code lines show).
         block = next(
             w
             for w in app.query_one("#chat-log").children
-            if "```python" in str(w.render())
+            if "def on_review(task):" in str(w.render())
         )
-        fence_row = close_row = None
+        first_row = last_row = None
         for y in range(block.size.height):
             line = block.render_line(y).text
-            if "```python" in line:
-                fence_row = y
-            if line.rstrip() == "```":
-                close_row = y
-        assert fence_row is not None and close_row is not None
+            if "def on_review(task):" in line:
+                first_row = y
+            if "subprocess.run" in line:
+                last_row = y
+        assert first_row is not None and last_row is not None
         content = block.content_region
-        await pilot.mouse_down(offset=(content.x, content.y + fence_row))
-        # Drag to just past the closing fence (as a user selecting the whole
+        await pilot.mouse_down(offset=(content.x, content.y + first_row))
+        # Drag to just past the last code line (as a user selecting the whole
         # displayed fragment would).
-        await pilot.mouse_up(offset=(content.x + 4, content.y + close_row))
+        await pilot.mouse_up(offset=(content.x + 4, content.y + last_row))
         await pilot.pause()
-    assert copied == [
-        (
-            "```python\n"
-            "def on_review(task):\n"
-            '    return {"verdict": "accept"}   # dummy, only to unlock on_accepted\n'
-            "\n"
-            "def on_accepted(task):\n"
-            '    subprocess.run(["uv", "tool", "install", ".", "--force"], check=True)\n'
-            "```"
-        )
-    ]
+        # The copied fragment is exactly the dragged display rows (content
+        # coordinates): padding and wrapped rows above the selection must
+        # not shift it. Derived from the rendered block, so the assertion
+        # tracks the markdown wrapping at the test width; the markdown code
+        # panel pads every row to the full width, and the mouse_up at x+4
+        # crops the last row to 5 cells.
+        rows = [block.render_line(y).text for y in range(first_row, last_row + 1)]
+        expected = "\n".join(rows[:-1] + [rows[-1][:5]])
+    assert copied == [expected]
 
 
 async def test_copy_on_select_in_multi_line_inputs(
@@ -5628,9 +5627,10 @@ async def test_copy_on_select_stale_selection_does_not_crash(
             w for w in app.query_one("#chat-log").children if isinstance(w, UserBlock)
         )
         assert block.is_attached
-        # 3 content lines (rendered verbatim, no wrapping); a selection
-        # captured when the block still had a 4th line points at y=3.
-        assert len(str(block._render()).splitlines()) == 3
+        # Markdown folds the \n-joined lines into ONE paragraph line (no
+        # wrapping at the test width); a selection captured when the block
+        # still rendered 4 lines points at y=3 — past the current content.
+        assert len(str(block._render()).splitlines()) == 1
         app.screen.selections[block] = ScreenSelection(Offset(0, 3), None)
         assert not app._selected_text()
         app.post_message(events.TextSelected())

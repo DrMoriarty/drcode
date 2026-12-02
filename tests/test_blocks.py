@@ -268,17 +268,18 @@ def test_linkify_hex_prefix_boundary() -> None:
 
 
 def test_user_block_links_mentions() -> None:
-    # UserBlock linkifies in __init__: the stored content Text already
-    # carries the click spans (no app needed to check them).
+    # UserBlock linkifies the RENDERED markdown Text inside render()'s
+    # width-cache branch (no app needed: without layout the width falls
+    # back to 80).
     block = UserBlock("check #69C8BD30")
-    content = block.content
+    content = block.render()
     assert isinstance(content, Text)
     assert _clicks(content) == [("#69C8BD30", "app.open_task('69c8bd30')")]
 
 
 def test_user_block_no_mentions_no_spans() -> None:
     block = UserBlock("nothing to see")
-    content = block.content
+    content = block.render()
     assert isinstance(content, Text)
     assert _clicks(content) == []
 

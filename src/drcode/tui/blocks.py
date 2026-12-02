@@ -92,7 +92,12 @@ class ChatLog(VerticalScroll):
 class UserBlock(Static):
     """User message: full-width background with an accent bar on the left.
 
-    Plain Text content (not a rich Table) so selection extraction stays clean.
+    Markdown-rendered content (headers, lists, bold, inline code and fenced
+    code blocks are formatted) via the same `_markdown_text` pattern as
+    AssistantBlock — width-cached and re-rendered on resize (markdown
+    hard-wraps at the render width). The result is still a plain Text, not a
+    rich renderable, so mouse selection stays clean; task-id mentions are
+    linkified on the RENDERED Text and stay clickable.
     """
 
     DEFAULT_CSS = """
@@ -104,9 +109,31 @@ class UserBlock(Static):
     """
 
     def __init__(self, text: str) -> None:
-        # linkify on the plain Text (no markdown pass): user messages are
-        # rendered verbatim; task-id mentions become clickable.
-        super().__init__(linkify(Text(text)), expand=True)
+        # Placeholder plain Text; the real content is markdown-rendered in
+        # render() once the block knows its width (content_size is 0 until
+        # layout). User messages are never streamed — plain markdown_text,
+        # no _streamable_markdown.
+        super().__init__(Text(text), expand=True)
+        self._content = text
+        self._text: Text | None = None
+        self._width = 0
+
+    def on_resize(self) -> None:
+        # Markdown hard-wraps at the render width: a width change must
+        # re-render, not just repaint.
+        self._text = None
+        self.refresh()
+
+    def render(self) -> Text:
+        width = self.content_size.width or self.size.width or 80
+        if self._text is None or self._width != width:
+            self._text = _markdown_text(self._content, width)
+            # Linkify the RENDERED Text (markdown may swallow a line-initial
+            # "#id" as an H1 — accepted, same trade-off as AssistantBlock),
+            # inside the width cache branch so the cache rules stay untouched.
+            linkify(self._text)
+            self._width = width
+        return self._text
 
 
 def _header_line_width(widget: Static) -> int:

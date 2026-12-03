@@ -2672,6 +2672,46 @@ def test_tester_prompt_teaches_retry_here() -> None:
         assert "must NOT be failed" in prompt
 
 
+def test_tester_prompt_developer_report_block(manager) -> None:
+    """The developer's final response rides the tester's start prompt as a
+    separate, explicitly labelled CONTEXT block — never as an acceptance
+    criterion — and is absent entirely when there is no final response
+    (interrupted attempt, empty closing answer)."""
+    from drcode.core.pipeline_tester import render_tester_start_prompt
+
+    report = (
+        "Implemented the parser. The 10s target is unreachable: "
+        "the protocol requires a 15s handshake."
+    )
+    with_report = render_tester_start_prompt(
+        manager.create("Parser", "speed up the parser"),
+        "speed up the parser to 10s",
+        [],
+        report=report,
+    )
+    assert "Developer's report" in with_report
+    # The explicit context-not-criterion marker.
+    assert "NOT an acceptance criterion" in with_report
+    assert report in with_report
+    # The report comes AFTER the assignment and never replaces it.
+    assert with_report.index("Original task:") < with_report.index("Developer's report")
+
+    without_report = render_tester_start_prompt(
+        manager.create("Parser 2", "speed up the parser"),
+        "speed up the parser to 10s",
+        [],
+        report=None,
+    )
+    assert "Developer's report" not in without_report
+    empty_report = render_tester_start_prompt(
+        manager.create("Parser 3", "speed up the parser"),
+        "speed up the parser to 10s",
+        [],
+        report="",
+    )
+    assert "Developer's report" not in empty_report
+
+
 def test_build_tester_agent_substitutes_project_path(
     fake_config: Config, project_root: Path
 ) -> None:

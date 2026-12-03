@@ -35,6 +35,7 @@ from ..providers import AgentRole
 from ..read_cache import ReadCache
 from ..settings import WebFetchMode
 from ..tools import scratch_dir
+from ..transcript import final_response_text
 from .pipeline_stream import NodeStreamView
 from .state import CoreState
 
@@ -127,6 +128,68 @@ def _trim_oversized_text(text: str, keep_chars: int, task_id: str) -> str:
     return text[:head] + note + (text[-tail:] if tail > 0 else "")
 
 
+def render_tester_start_prompt(
+    task: Task,
+    original_text: str | None,
+    clar_texts: list[str],
+    report: str | None = None,
+    dev_note: str | None = None,
+) -> str:
+    """The testing round's start prompt. `report` is the developer's
+    final response of the last completed development round — an explicitly
+    labelled CONTEXT block (never an acceptance criterion): it must weigh
+    into the retry_here/passed verdict, while verification itself stays
+    against the original task and the criteria below."""
+    prompt = f"Verify completed task #{task.id}: {task.title}"
+    if original_text is not None:
+        prompt += f"\n\nOriginal task:\n{original_text}"
+    # The bounded acceptance criterion (task.verification_section — the
+    # description's "Verification" section, extracted at creation). Rides
+    # EVERY render, including the pre-flight trims: it is short by
+    # construction (one section of the description) and must never be the
+    # part dropped — the tester verifies against it. Tasks without the
+    # section get no block and are verified exactly as before.
+    if task.verification_section:
+        prompt += (
+            "\n\nVerification criteria (the task's bounded "
+            "acceptance criterion — what must work, with "
+            "which check and against which baseline; verify "
+            "against THIS, not against a general "
+            f"'tests are green' reading):\n"
+            f"{task.verification_section}"
+        )
+    if clar_texts:
+        prompt += (
+            "\n\nUser clarifications sent during development "
+            "(in order, latest last):\n" + "\n\n".join(f"- {c}" for c in clar_texts)
+        )
+    # The developer's report: context, NOT a criterion. The tester still
+    # verifies against the original task and the criteria above — but the
+    # reported outcome and limitations must weigh into the retry_here/
+    # passed verdict instead of being ignored.
+    if report:
+        prompt += (
+            "\n\nDeveloper's report (the development agent's "
+            "final summary of the last round — CONTEXT, NOT "
+            "an acceptance criterion: verify against the "
+            "original task and the criteria above, but weigh "
+            "the reported work, limitations and actually "
+            "reached figures when judging retry_here/passed)"
+            f":\n{report}"
+        )
+    # A GitHub-imported task must link its commit back to the
+    # originating issue ("Fixes #N" keyword in the message).
+    if task.github_issue is not None:
+        prompt += f"\n\n{issue_commit_hint(task.github_issue)}"
+    if dev_note:
+        prompt += (
+            "\n\nProject workflow notes (from the "
+            "on_development_done step):\n"
+            f"{dev_note}"
+        )
+    return prompt
+
+
 class PipelineTesterLayer(CoreState):
     # -- tester run ------------------------------------------------------------------
 
@@ -146,9 +209,10 @@ class PipelineTesterLayer(CoreState):
         self,
         task: Task,
         prompt: str,
-        render: Callable[[str | None, list[str]], str],
+        render: Callable[[str | None, list[str], str | None], str],
         original: str | None,
         clarifications: list[str],
+        report: str | None = None,
     ) -> str | None:
         """Pre-flight gate of the testing round's FIRST request: the start
         prompt must fit the tester model's window before it is sent — the
@@ -166,9 +230,10 @@ class PipelineTesterLayer(CoreState):
 
         Returns the prompt to send — the original one when it fits, otherwise
         a rebuilt one with the oversized embedded texts (the assignment, the
-        clarifications) trimmed to head+tail around an explicit note — or
-        None when even a trimmed prompt cannot fit: the caller must not send
-        the request (it is guaranteed the same 400) and gives the round up.
+        clarifications, the developer's report) trimmed to head+tail around
+        an explicit note — or None when even a trimmed prompt cannot fit:
+        the caller must not send the request (it is guaranteed the same 400)
+        and gives the round up.
         An unmeasurable wiring or an unknown window (≤ 0) skips the gate:
         without figures there is nothing to decide on."""
         measured = self._mechanical_framing(task, AgentRole.TESTER)
@@ -192,7 +257,11 @@ class PipelineTesterLayer(CoreState):
             # window itself (with a 10% margin) — fitting at all beats
             # giving up when the threshold headroom cannot be met.
             budget = max(int(window * 0.9) - reserve, 0)
-        blocks = ([original] if original is not None else []) + list(clarifications)
+        blocks = (
+            ([original] if original is not None else [])
+            + list(clarifications)
+            + ([report] if report else [])
+        )
         big_total = sum(len(b) for b in blocks if len(b) > _PREFLIGHT_BLOCK_FLOOR_CHARS)
         excess = len(prompt) - budget * _PREFLIGHT_CHARS_PER_TOKEN
         if budget < _PREFLIGHT_MIN_PROMPT_TOKENS or not blocks or big_total <= excess:
@@ -206,9 +275,20 @@ class PipelineTesterLayer(CoreState):
             else _trim_oversized_text(b, int(len(b) * scale), task.id)
             for b in blocks
         ]
+        # Rebuild the render args over the SAME positional layout the
+        # blocks list was built in: [original?] + clarifications + [report?].
+        rendered_clars = (trimmed[1:] if original is not None else trimmed)[
+            : len(clarifications)
+        ]
+        rendered_report = (
+            (trimmed[1:] if original is not None else trimmed)[len(clarifications)]
+            if report
+            else None
+        )
         new_prompt = render(
             trimmed[0] if original is not None else None,
-            trimmed[1:] if original is not None else trimmed,
+            rendered_clars,
+            rendered_report,
         )
         new_tokens = len(new_prompt) // _PREFLIGHT_CHARS_PER_TOKEN + 1
         if new_tokens + reserve > window:
@@ -408,50 +488,25 @@ class PipelineTesterLayer(CoreState):
                 ]
                 original = user_prompts[0] if user_prompts else None
                 clarifications = user_prompts[1:]
+                # The developer's final report of the LAST completed
+                # development round ("what was done, what didn't work,
+                # which limitations were hit"): context for the verdict,
+                # never an acceptance criterion. Empty on an interrupted
+                # attempt (no closing answer) — the block is then simply
+                # absent.
+                dev_report = final_response_text(task.messages)
                 # Custom workflow: context returned by on_development_done
                 # (the opened PR, the pushed branch, CI links, …).
                 dev_note = self._dev_done_notes.pop(task_id, None)
 
                 def render_prompt(
-                    original_text: str | None, clar_texts: list[str]
+                    original_text: str | None,
+                    clar_texts: list[str],
+                    report: str | None = None,
                 ) -> str:
-                    prompt = f"Verify completed task #{task.id}: {task.title}"
-                    if original_text is not None:
-                        prompt += f"\n\nOriginal task:\n{original_text}"
-                    # The bounded acceptance criterion (task.verification_
-                    # section — the description's "Verification" section,
-                    # extracted at creation). Rides EVERY render, including
-                    # the pre-flight trims: it is short by construction
-                    # (one section of the description) and must never be
-                    # the part dropped — the tester verifies against it.
-                    # Tasks without the section get no block and are
-                    # verified exactly as before.
-                    if task.verification_section:
-                        prompt += (
-                            "\n\nVerification criteria (the task's bounded "
-                            "acceptance criterion — what must work, with "
-                            "which check and against which baseline; verify "
-                            "against THIS, not against a general "
-                            f"'tests are green' reading):\n"
-                            f"{task.verification_section}"
-                        )
-                    if clar_texts:
-                        prompt += (
-                            "\n\nUser clarifications sent during development "
-                            "(in order, latest last):\n"
-                            + "\n\n".join(f"- {c}" for c in clar_texts)
-                        )
-                    # A GitHub-imported task must link its commit back to the
-                    # originating issue ("Fixes #N" keyword in the message).
-                    if task.github_issue is not None:
-                        prompt += f"\n\n{issue_commit_hint(task.github_issue)}"
-                    if dev_note:
-                        prompt += (
-                            "\n\nProject workflow notes (from the "
-                            "on_development_done step):\n"
-                            f"{dev_note}"
-                        )
-                    return prompt
+                    return render_tester_start_prompt(
+                        task, original_text, clar_texts, report, dev_note
+                    )
 
                 # Pre-flight gate: the start prompt must fit the tester
                 # model's window BEFORE the first request (see the
@@ -459,10 +514,11 @@ class PipelineTesterLayer(CoreState):
                 # here, or the round is given up without a doomed request.
                 prompt = self._preflight_tester_prompt(
                     task,
-                    render_prompt(original, clarifications),
+                    render_prompt(original, clarifications, dev_report),
                     render_prompt,
                     original,
                     clarifications,
+                    dev_report,
                 )
                 if prompt is None:
                     self._tester_overflow_give_up(

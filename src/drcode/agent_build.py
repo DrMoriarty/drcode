@@ -827,14 +827,21 @@ def build_agent(
         sequential=True,
         description=(
             "Replace an exact unique substring in a file. old_string must "
-            "match exactly once. Only the project root (with all "
+            "match exactly once unless replace_all is true (then every "
+            "occurrence is replaced); on a multi-match error the message "
+            "lists the line numbers of each occurrence. Only the project "
+            "root (with all "
             "subdirectories) and your scratch directory "
             f"{scratch} are writable; use the scratch directory to test "
             "hypotheses."
         ),
     )
     async def edit_file(
-        ctx: RunContext[AgentDeps], path: str, old_string: str, new_string: str
+        ctx: RunContext[AgentDeps],
+        path: str,
+        old_string: str,
+        new_string: str,
+        replace_all: bool = False,
     ) -> str:
         result = await _run_tool_logged(
             ctx.deps,
@@ -845,6 +852,7 @@ def build_agent(
             old_string,
             new_string,
             extra_writable=ctx.deps.scratch,
+            replace_all=replace_all,
         )
         _track_edited_file(
             ctx.deps,
@@ -2085,13 +2093,20 @@ def build_resolver_agent(
         sequential=True,
         description=(
             "Replace an exact unique substring in a file. old_string must "
-            "match exactly once. Only the resolved worktree (with all "
+            "match exactly once unless replace_all is true (then every "
+            "occurrence is replaced); on a multi-match error the message "
+            "lists the line numbers of each occurrence. Only the resolved "
+            "worktree (with all "
             f"subdirectories) and your scratch directory {scratch} are "
             "writable; use the scratch directory to test hypotheses."
         ),
     )
     async def edit_file(
-        ctx: RunContext[ResolverDeps], path: str, old_string: str, new_string: str
+        ctx: RunContext[ResolverDeps],
+        path: str,
+        old_string: str,
+        new_string: str,
+        replace_all: bool = False,
     ) -> str:
         return await _run_tool_logged(
             ctx.deps,
@@ -2102,6 +2117,7 @@ def build_resolver_agent(
             old_string,
             new_string,
             extra_writable=ctx.deps.scratch,
+            replace_all=replace_all,
         )
 
     @agent.tool(

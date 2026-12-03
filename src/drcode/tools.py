@@ -454,21 +454,51 @@ def write_file(root: Path, path: str, content: str, *, extra_writable: Path) -> 
     return f"written {len(content)} chars to {path}"
 
 
+def _occurrence_line_numbers(text: str, needle: str) -> list[int]:
+    """1-based line numbers of every `needle` occurrence in `text`.
+
+    Sequential `str.find` walk — the multi-match case is an error path, so
+    the extra scan never costs anything in the happy path.
+    """
+    lines: list[int] = []
+    pos = text.find(needle)
+    while pos != -1:
+        lines.append(text.count("\n", 0, pos) + 1)
+        pos = text.find(needle, pos + len(needle))
+    return lines
+
+
 def edit_file(
-    root: Path, path: str, old_string: str, new_string: str, *, extra_writable: Path
+    root: Path,
+    path: str,
+    old_string: str,
+    new_string: str,
+    *,
+    extra_writable: Path,
+    replace_all: bool = False,
 ) -> str:
     p = resolve_edit_path(root, path, "edit", extra_writable=extra_writable)
     text = p.read_text(errors="replace")
     count = text.count(old_string)
     if count == 0:
         raise ValueError("old_string not found in file")
-    if count > 1:
-        raise ValueError(
-            f"old_string matches {count} locations, provide more context to make it unique"
+    if count > 1 and not replace_all:
+        line_nums = ", ".join(
+            str(n) for n in _occurrence_line_numbers(text, old_string)
         )
-    p.write_text(text.replace(old_string, new_string, 1))
+        raise ValueError(
+            f"old_string matches {count} locations: lines {line_nums} — "
+            "provide more context or use replace_all"
+        )
+    replaced = (
+        text.replace(old_string, new_string)
+        if replace_all
+        else text.replace(old_string, new_string, 1)
+    )
+    p.write_text(replaced)
     _stamp_owner_if_scratch(extra_writable, p)
-    return f"edited {path}"
+    n = count if replace_all else 1
+    return f"edited {path}" + (f" ({n} occurrences replaced)" if n > 1 else "")
 
 
 def glob_files(root: Path, pattern: str) -> list[str]:

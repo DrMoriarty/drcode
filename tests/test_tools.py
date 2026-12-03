@@ -418,6 +418,65 @@ def test_edit_file_multiple_matches(project_root: Path, scratch_root: Path) -> N
         )
 
 
+def test_edit_file_multiple_matches_reports_lines(
+    project_root: Path, scratch_root: Path
+) -> None:
+    (project_root / "f.txt").write_text("keep\nhit\nkeep\nhit\nhit\n")
+    with pytest.raises(ValueError) as exc_info:
+        edit_file(
+            project_root,
+            "f.txt",
+            "hit",
+            "X",
+            extra_writable=tools.scratch_dir("t"),
+        )
+    msg = str(exc_info.value)
+    assert "matches 3 locations: lines 2, 4, 5" in msg
+    assert "replace_all" in msg
+    # Nothing was written on the error path.
+    assert (project_root / "f.txt").read_text() == "keep\nhit\nkeep\nhit\nhit\n"
+
+
+def test_edit_file_replace_all(project_root: Path, scratch_root: Path) -> None:
+    (project_root / "f.txt").write_text("hit\nkeep\nhit\nkeep\nhit\n")
+    msg = edit_file(
+        project_root,
+        "f.txt",
+        "hit",
+        "X",
+        extra_writable=tools.scratch_dir("t"),
+        replace_all=True,
+    )
+    assert (project_root / "f.txt").read_text() == "X\nkeep\nX\nkeep\nX\n"
+    assert "3 occurrences replaced" in msg
+
+
+def test_edit_file_replace_all_single_occurrence(
+    project_root: Path, scratch_root: Path
+) -> None:
+    (project_root / "f.txt").write_text("hello world")
+    msg = edit_file(
+        project_root,
+        "f.txt",
+        "world",
+        "there",
+        extra_writable=tools.scratch_dir("t"),
+        replace_all=True,
+    )
+    assert (project_root / "f.txt").read_text() == "hello there"
+    assert msg == "edited f.txt"
+
+
+def test_edit_file_replace_all_false_default(
+    project_root: Path, scratch_root: Path
+) -> None:
+    (project_root / "f.txt").write_text("hit\nhit\n")
+    with pytest.raises(ValueError, match="2 locations"):
+        edit_file(
+            project_root, "f.txt", "hit", "X", extra_writable=tools.scratch_dir("t")
+        )
+
+
 def test_edit_file_outside_refused(project_root: Path, scratch_root: Path) -> None:
     with pytest.raises(PathViolation):
         edit_file(

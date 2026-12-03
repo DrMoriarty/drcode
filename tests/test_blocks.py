@@ -9,8 +9,8 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.content import Content
 
+from drcode.core.blocks import diff_text, linkify
 from drcode.core.blocks import json_text as _json_text
-from drcode.core.blocks import linkify
 from drcode.core.blocks import stamp_label as _stamp_label
 from drcode.tui.blocks import AssistantBlock, ToolCallBlock, UserBlock
 
@@ -42,6 +42,152 @@ def test_json_text_keeps_full_body() -> None:
 def test_json_text_invalid_json_falls_back_to_plain() -> None:
     text = _json_text("{truncated")
     assert text.plain == "{truncated"
+
+
+def test_diff_text_unified_structure_and_colors() -> None:
+    """diff_text renders a real unified diff: the removed line carries a
+    different (non-null) style than the added line, hunk headers present."""
+    text = diff_text("foo\nshared\n", "bar\nshared\n")
+    lines = text.plain.splitlines()
+    assert any(line.startswith("@@") for line in lines)
+    assert any(line == "-foo" for line in lines)
+    assert any(line == "+bar" for line in lines)
+    removed_idx = text.plain.index("-foo")
+    added_idx = text.plain.index("+bar")
+    removed_styles = [
+        s.style for s in text.spans if s.start <= removed_idx < s.end
+    ]
+    added_styles = [s.style for s in text.spans if s.start <= added_idx < s.end]
+    assert removed_styles and added_styles
+    assert removed_styles != added_styles
+
+
+def test_diff_text_write_file_all_added() -> None:
+    """An empty 'old' side renders every content line as added (green)."""
+    text = diff_text("", "alpha\nbeta\n")
+    plain = text.plain
+    assert "+alpha" in plain
+    assert "+beta" in plain
+    assert "\n-" not in plain  # no removed lines at all
+    added_idx = text.plain.index("+alpha")
+    added_styles = [s.style for s in text.spans if s.start <= added_idx < s.end]
+    assert added_styles
+    assert any(
+        s.style != Style.null() for s in text.spans if s.start <= added_idx < s.end
+    )
+
+
+async def test_tool_call_block_edit_file_diff_body() -> None:
+    """Expanding an edit_file block shows a unified diff of old_string →
+    new_string instead of the raw JSON arguments."""
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield ToolCallBlock(
+                'edit_file({"path": "a.py", "old_string": "foo\\nshared\\n",'
+                ' "new_string": "bar\\nshared\\n"})'
+            )
+
+    async with _Host().run_test() as pilot:
+        block = pilot.app.query_one(ToolCallBlock)
+        block.remove_class("collapsed")
+        block._redraw()
+        assert block._body is not None
+        plain = block._body.plain
+        assert "@@" in plain
+        assert "-foo" in plain
+        assert "+bar" in plain
+        assert '"old_string"' not in plain  # raw JSON is gone
+
+
+async def test_tool_call_block_write_file_diff_body() -> None:
+    """Expanding a write_file block shows the whole content argument as
+    added lines (all green), never diffed against the file on disk."""
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield ToolCallBlock(
+                'write_file({"path": "new.py", "content": "one\\ntwo\\n"})'
+            )
+
+    async with _Host().run_test() as pilot:
+        block = pilot.app.query_one(ToolCallBlock)
+        block.remove_class("collapsed")
+        block._redraw()
+        assert block._body is not None
+        plain = block._body.plain
+        assert "+one" in plain
+        assert "+two" in plain
+        assert "\n-" not in plain
+
+
+async def test_tool_call_block_diff_survives_reredraw() -> None:
+    """The diff body is cached like the JSON one: a collapse/expand cycle
+    (history re-render path) shows the same diff without recomputation."""
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield ToolCallBlock(
+                'edit_file({"old_string": "foo", "new_string": "bar"})'
+            )
+
+    async with _Host().run_test() as pilot:
+        block = pilot.app.query_one(ToolCallBlock)
+        block.remove_class("collapsed")
+        block._redraw()
+        body = block._body
+        assert body is not None and "+bar" in body.plain
+        # Collapse and re-expand: same cached body object.
+        block.add_class("collapsed")
+        block._redraw()
+        block.remove_class("collapsed")
+        block._redraw()
+        assert block._body is body
+
+
+async def test_tool_call_block_tester_prefix_diff_body() -> None:
+    """A role-prefixed call line ("tester: edit_file(...)") renders the
+    diff body just like the bare one."""
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield ToolCallBlock(
+                'tester: edit_file({"old_string": "foo", "new_string": "bar"})'
+            )
+
+    async with _Host().run_test() as pilot:
+        block = pilot.app.query_one(ToolCallBlock)
+        block.remove_class("collapsed")
+        block._redraw()
+        assert block._body is not None
+        assert "+bar" in block._body.plain
+        assert "-foo" in block._body.plain
+
+
+async def test_tool_call_block_diff_falls_back_to_json() -> None:
+    """Non-edit tools, unparsable args and missing keys keep the
+    highlighted-JSON body (or plain text)."""
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield ToolCallBlock('run_bash({"command": "ls"})')
+            yield ToolCallBlock("edit_file({truncated)")
+            yield ToolCallBlock('edit_file({"path": "a.py"})')
+
+    async with _Host().run_test() as pilot:
+        blocks = list(pilot.app.query(ToolCallBlock))
+        for block in blocks:
+            block.remove_class("collapsed")
+            block._redraw()
+        run_block, truncated_block, missing_block = blocks
+        assert run_block._body is not None
+        assert run_block._body.plain == '{\n  "command": "ls"\n}'
+        # Unparsable args: plain-text fallback, no diff markers.
+        assert truncated_block._body is not None
+        assert truncated_block._body.plain == "{truncated"
+        # Parsed but missing old_string/new_string: JSON body.
+        assert missing_block._body is not None
+        assert '"path"' in missing_block._body.plain
 
 
 async def test_tool_call_block_body_is_full_json() -> None:

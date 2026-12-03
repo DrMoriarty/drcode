@@ -24,6 +24,9 @@ from ..core.blocks import (
     append_stamp as _append_stamp,
 )
 from ..core.blocks import (
+    diff_text as _diff_text,
+)
+from ..core.blocks import (
     json_text as _json_text,
 )
 from ..core.blocks import (
@@ -381,7 +384,11 @@ class ToolCallBlock(Static):
     Header shows the tool name plus the value of its primary argument
     ("⚙ edit_file src/drcode/agent.py") in gray; expanding reveals the
     full arguments as syntax-highlighted JSON (keys, strings, numbers and
-    punctuation in their own colors; unparsable arguments stay plain).
+    punctuation in their own colors; unparsable arguments stay plain) —
+    except for the file-edit tools, which render as a colored unified
+    diff computed from the call arguments (edit_file: old_string →
+    new_string; write_file: the whole content as added lines), falling
+    back to the JSON body when the args don't carry the expected keys.
     """
 
     # Which parameter carries the "main" value when a tool takes several
@@ -497,6 +504,41 @@ class ToolCallBlock(Static):
             return f" · {total // 60}m{total % 60:02d}s"
         return f" · {total}s"
 
+    @staticmethod
+    def _tool_name(header: str) -> str:
+        """Bare tool name from the header: role-prefixed call lines
+        ("tester: edit_file(...)") carry the name after the prefix."""
+        if ": " in header:
+            return header.rsplit(": ", 1)[-1]
+        return header
+
+    @classmethod
+    def _diff_body(cls, tool: str, args: str) -> Text | None:
+        """Diff body for file-edit tools (edit_file: old_string →
+        new_string; write_file: the whole content as added lines),
+        computed STRICTLY from the call arguments — the file on disk may
+        have changed since the call and must never be consulted. None
+        when the args don't parse, lack the expected string keys, or
+        would render an empty diff (caller falls back to JSON)."""
+        try:
+            parsed = json.loads(args) if args else None
+        except ValueError:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        if tool == "edit_file":
+            old = parsed.get("old_string")
+            new = parsed.get("new_string")
+            if not isinstance(old, str) or not isinstance(new, str) or old == new:
+                return None
+            return _diff_text(old, new)
+        if tool == "write_file":
+            content = parsed.get("content")
+            if not isinstance(content, str) or not content:
+                return None
+            return _diff_text("", content)
+        return None
+
     def _redraw(self) -> None:
         # Plain Text, not a markup string — tool arguments are model JSON and
         # may contain bracket sequences Textual's markup parser takes for tags.
@@ -526,6 +568,9 @@ class ToolCallBlock(Static):
         _append_stamp(text, stamp, width)
         if not self.has_class("collapsed") and self._args:
             if self._body is None:
-                self._body = _json_text(self._args)
+                self._body = (
+                    self._diff_body(self._tool_name(self._header), self._args)
+                    or _json_text(self._args)
+                )
             text.append("\n").append(self._body)
         self.update(text)

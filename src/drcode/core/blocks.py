@@ -8,6 +8,7 @@ Textual widget classes that USE these builders stay in `drcode.tui.blocks`.
 
 from __future__ import annotations
 
+import difflib
 import io
 import json
 import os
@@ -239,6 +240,35 @@ def streamable_markdown(text: str, width: int) -> Text:
 # line (the widget soft-wraps instead), so the highlighted Text is
 # width-independent and can be cached for the block's lifetime.
 JSON_RENDER_WIDTH = 10_000
+
+
+def diff_text(old: str, new: str) -> Text:
+    """Render a unified diff of two strings (removed lines red, added
+    lines green) via the pygments "diff" lexer — the same detached-Console
+    trick as json_text, so Textual's mouse selection keeps working.
+
+    Display only: the caller supplies both sides (typically from stored
+    tool-call arguments, never from the live file, which may have changed
+    since). Rendered at JSON_RENDER_WIDTH so pygments never hard-wraps a
+    line — the widget soft-wraps instead and the result stays
+    width-independent and cacheable.
+    """
+    diff = "\n".join(
+        difflib.unified_diff(
+            old.splitlines(),
+            new.splitlines(),
+            lineterm="",
+            n=2,
+        )
+    )
+    console = Console(width=JSON_RENDER_WIDTH, legacy_windows=False, file=io.StringIO())
+    options = console.options.update(width=JSON_RENDER_WIDTH)
+    result = Text()
+    for segment in console.render(Syntax(diff, "diff", theme="ansi_dark"), options):
+        result.append(segment.text, segment.style)
+    if result.plain.endswith("\n"):
+        result.right_crop(1)
+    return result
 
 
 def json_text(text: str) -> Text:

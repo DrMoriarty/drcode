@@ -826,10 +826,18 @@ def build_agent(
     @agent.tool(
         sequential=True,
         description=(
-            "Replace an exact unique substring in a file. old_string must "
-            "match exactly once unless replace_all is true (then every "
-            "occurrence is replaced); on a multi-match error the message "
-            "lists the line numbers of each occurrence. Only the project "
+            "Replace exact unique substrings in a file. Either pass a single "
+            "old_string/new_string pair (old_string must match exactly once "
+            "unless replace_all is true — then every occurrence is replaced), "
+            "or pass `edits`: a list of {old_string, new_string, replace_all?} "
+            "objects applied SEQUENTIALLY in one call — each pair sees the "
+            "result of the previous ones. Batch edits are atomic: if any pair "
+            "fails (its old_string not found, or several matches with "
+            "replace_all absent), the file is NOT changed and the error names "
+            "the failing pair's number and the line numbers of its "
+            "occurrences. Passing both old_string and edits is an error. On a "
+            "multi-match error the message lists the line numbers of each "
+            "occurrence. Only the project "
             "root (with all "
             "subdirectories) and your scratch directory "
             f"{scratch} are writable; use the scratch directory to test "
@@ -839,9 +847,10 @@ def build_agent(
     async def edit_file(
         ctx: RunContext[AgentDeps],
         path: str,
-        old_string: str,
-        new_string: str,
+        old_string: str | None = None,
+        new_string: str | None = None,
         replace_all: bool = False,
+        edits: list[dict[str, str | bool]] | None = None,
     ) -> str:
         result = await _run_tool_logged(
             ctx.deps,
@@ -853,6 +862,7 @@ def build_agent(
             new_string,
             extra_writable=ctx.deps.scratch,
             replace_all=replace_all,
+            edits=edits,
         )
         _track_edited_file(
             ctx.deps,
@@ -2092,10 +2102,18 @@ def build_resolver_agent(
     @agent.tool(
         sequential=True,
         description=(
-            "Replace an exact unique substring in a file. old_string must "
-            "match exactly once unless replace_all is true (then every "
-            "occurrence is replaced); on a multi-match error the message "
-            "lists the line numbers of each occurrence. Only the resolved "
+            "Replace exact unique substrings in a file. Either pass a single "
+            "old_string/new_string pair (old_string must match exactly once "
+            "unless replace_all is true — then every occurrence is replaced), "
+            "or pass `edits`: a list of {old_string, new_string, replace_all?} "
+            "objects applied SEQUENTIALLY in one call — each pair sees the "
+            "result of the previous ones. Batch edits are atomic: if any pair "
+            "fails (its old_string not found, or several matches with "
+            "replace_all absent), the file is NOT changed and the error names "
+            "the failing pair's number and the line numbers of its "
+            "occurrences. Passing both old_string and edits is an error. On a "
+            "multi-match error the message lists the line numbers of each "
+            "occurrence. Only the resolved "
             "worktree (with all "
             f"subdirectories) and your scratch directory {scratch} are "
             "writable; use the scratch directory to test hypotheses."
@@ -2104,9 +2122,10 @@ def build_resolver_agent(
     async def edit_file(
         ctx: RunContext[ResolverDeps],
         path: str,
-        old_string: str,
-        new_string: str,
+        old_string: str | None = None,
+        new_string: str | None = None,
         replace_all: bool = False,
+        edits: list[dict[str, str | bool]] | None = None,
     ) -> str:
         return await _run_tool_logged(
             ctx.deps,
@@ -2118,6 +2137,7 @@ def build_resolver_agent(
             new_string,
             extra_writable=ctx.deps.scratch,
             replace_all=replace_all,
+            edits=edits,
         )
 
     @agent.tool(

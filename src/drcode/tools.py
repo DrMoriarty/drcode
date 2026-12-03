@@ -468,37 +468,101 @@ def _occurrence_line_numbers(text: str, needle: str) -> list[int]:
     return lines
 
 
-def edit_file(
-    root: Path,
-    path: str,
-    old_string: str,
-    new_string: str,
-    *,
-    extra_writable: Path,
-    replace_all: bool = False,
+def _apply_edit_pair(
+    text: str, old_string: str, new_string: str, replace_all: bool, label: str
 ) -> str:
-    p = resolve_edit_path(root, path, "edit", extra_writable=extra_writable)
-    text = p.read_text(errors="replace")
+    """Apply one old→new replacement to `text` and return the new text.
+
+    `label` prefixes error messages ("edit 2: " for batch edits, "" for the
+    single-edit call, whose messages stay byte-identical to the historical
+    ones). The multi-match error reports the 1-based line numbers of every
+    occurrence in the CURRENT text.
+    """
     count = text.count(old_string)
     if count == 0:
-        raise ValueError("old_string not found in file")
+        raise ValueError(f"{label}old_string not found in file")
     if count > 1 and not replace_all:
         line_nums = ", ".join(
             str(n) for n in _occurrence_line_numbers(text, old_string)
         )
         raise ValueError(
-            f"old_string matches {count} locations: lines {line_nums} — "
+            f"{label}old_string matches {count} locations: lines {line_nums} — "
             "provide more context or use replace_all"
         )
-    replaced = (
+    return (
         text.replace(old_string, new_string)
         if replace_all
         else text.replace(old_string, new_string, 1)
     )
-    p.write_text(replaced)
+
+
+def _normalize_edit_pair(item: Any, index: int) -> tuple[str, str, bool]:
+    """Validate one `edits` list entry ({old_string, new_string, replace_all?})."""
+    label = f"edit {index + 1}: "
+    if not isinstance(item, dict):
+        # ValueError, not TypeError: tool_runtime turns ValueError into
+        # ModelRetry so the model can fix the malformed entry.
+        raise ValueError(  # noqa: TRY004
+            f"{label}each entry must be an object with old_string/new_string"
+        )
+    old = item.get("old_string")
+    new = item.get("new_string")
+    if not isinstance(old, str) or not isinstance(new, str):
+        raise ValueError(  # noqa: TRY004
+            f"{label}'old_string' and 'new_string' must be strings"
+        )
+    replace_all = item.get("replace_all", False)
+    if not isinstance(replace_all, bool):
+        raise ValueError(  # noqa: TRY004
+            f"{label}'replace_all' must be a boolean"
+        )
+    return old, new, replace_all
+
+
+def edit_file(
+    root: Path,
+    path: str,
+    old_string: str | None = None,
+    new_string: str | None = None,
+    *,
+    extra_writable: Path,
+    replace_all: bool = False,
+    edits: list[dict[str, Any]] | None = None,
+) -> str:
+    p = resolve_edit_path(root, path, "edit", extra_writable=extra_writable)
+    if edits is not None and old_string is not None:
+        raise ValueError(
+            "pass either old_string/new_string or edits — not both"
+        )
+    if edits is None:
+        if old_string is None or new_string is None:
+            raise ValueError("edit_file requires old_string/new_string (or edits)")
+        text = p.read_text(errors="replace")
+        replaced = _apply_edit_pair(text, old_string, new_string, replace_all, "")
+        p.write_text(replaced)
+        _stamp_owner_if_scratch(extra_writable, p)
+        n = text.count(old_string) if replace_all else 1
+        return f"edited {path}" + (f" ({n} occurrences replaced)" if n > 1 else "")
+
+    # Batch mode: a list of {old_string, new_string, replace_all?} pairs applied
+    # SEQUENTIALLY to one file. Atomic: every pair is validated against the
+    # in-memory result of the previous ones and the file is written only after
+    # the whole list succeeds — a failing pair leaves the file byte-identical.
+    if not edits:
+        raise ValueError("edits must be a non-empty list")
+    text = p.read_text(errors="replace")
+    report: list[str] = []
+    for i, item in enumerate(edits):
+        old, new, pair_replace_all = _normalize_edit_pair(item, i)
+        before = text
+        text = _apply_edit_pair(text, old, new, pair_replace_all, f"edit {i + 1}: ")
+        n = before.count(old) if pair_replace_all else 1
+        report.append(
+            f"  {i + 1}: {n} occurrence{'s' if n != 1 else ''} replaced"
+        )
+    p.write_text(text)
     _stamp_owner_if_scratch(extra_writable, p)
-    n = count if replace_all else 1
-    return f"edited {path}" + (f" ({n} occurrences replaced)" if n > 1 else "")
+    return f"edited {path} ({len(edits)} edits applied):\n" + "\n".join(report)
 
 
 def glob_files(root: Path, pattern: str) -> list[str]:

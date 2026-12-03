@@ -484,6 +484,133 @@ def test_edit_file_outside_refused(project_root: Path, scratch_root: Path) -> No
         )
 
 
+# -- edit_file batch mode (edits=) ------------------------------------------------
+
+
+def test_edit_file_batch_applies_sequentially(
+    project_root: Path, scratch_root: Path
+) -> None:
+    original = "alpha beta gamma\nalpha again\n"
+    (project_root / "f.txt").write_text(original)
+    msg = edit_file(
+        project_root,
+        "f.txt",
+        extra_writable=tools.scratch_dir("t"),
+        edits=[
+            {"old_string": "alpha", "new_string": "one", "replace_all": True},
+            {"old_string": "one beta", "new_string": "ONE BETA"},
+            {"old_string": "gamma\none", "new_string": "GAMMA\nONE"},
+        ],
+    )
+    # Pair 2 sees the result of pair 1 ("alpha" already became "one");
+    # pair 3's match spans the newline and rewrites "one" on both lines.
+    assert (
+        (project_root / "f.txt").read_text() == "ONE BETA GAMMA\nONE again\n"
+    )
+    assert "3 edits applied" in msg
+    assert "  1:" in msg and "  2:" in msg and "  3:" in msg
+
+
+def test_edit_file_batch_atomic_rollback_on_missing(
+    project_root: Path, scratch_root: Path
+) -> None:
+    original = "first line\nsecond line\n"
+    (project_root / "f.txt").write_text(original)
+    with pytest.raises(ValueError, match=r"edit 2:.*not found"):
+        edit_file(
+            project_root,
+            "f.txt",
+            extra_writable=tools.scratch_dir("t"),
+            edits=[
+                {"old_string": "first", "new_string": "FIRST"},
+                {"old_string": "absent", "new_string": "x"},
+            ],
+        )
+    # Nothing was written: the file is byte-identical to the original.
+    assert (project_root / "f.txt").read_bytes() == original.encode()
+
+
+def test_edit_file_batch_atomic_rollback_on_multi_match(
+    project_root: Path, scratch_root: Path
+) -> None:
+    original = "hit\nhit\nhit\n"
+    (project_root / "f.txt").write_text(original)
+    with pytest.raises(ValueError) as exc_info:
+        edit_file(
+            project_root,
+            "f.txt",
+            extra_writable=tools.scratch_dir("t"),
+            edits=[
+                {"old_string": "hit\n", "new_string": "X\n", "replace_all": True},
+                {"old_string": "X", "new_string": "Y"},
+            ],
+        )
+    msg = str(exc_info.value)
+    # The failing pair is named, with the line numbers of its occurrences in
+    # the text AS LEFT BY the previous pairs.
+    assert "edit 2" in msg
+    assert "matches 3 locations: lines 1, 2, 3" in msg
+    assert "replace_all" in msg
+    assert (project_root / "f.txt").read_bytes() == original.encode()
+
+
+def test_edit_file_batch_both_params_refused(
+    project_root: Path, scratch_root: Path
+) -> None:
+    (project_root / "f.txt").write_text("hello")
+    with pytest.raises(ValueError, match="not both"):
+        edit_file(
+            project_root,
+            "f.txt",
+            "hello",
+            "bye",
+            extra_writable=tools.scratch_dir("t"),
+            edits=[{"old_string": "hello", "new_string": "bye"}],
+        )
+    assert (project_root / "f.txt").read_text() == "hello"
+
+
+def test_edit_file_batch_empty_and_bad_entries(
+    project_root: Path, scratch_root: Path
+) -> None:
+    (project_root / "f.txt").write_text("hello")
+    with pytest.raises(ValueError, match="non-empty"):
+        edit_file(
+            project_root, "f.txt", extra_writable=tools.scratch_dir("t"), edits=[]
+        )
+    with pytest.raises(ValueError, match=r"edit 1:.*must be strings"):
+        edit_file(
+            project_root,
+            "f.txt",
+            extra_writable=tools.scratch_dir("t"),
+            edits=[{"old_string": "hello"}],
+        )
+    assert (project_root / "f.txt").read_text() == "hello"
+
+
+def test_edit_file_single_call_unchanged(
+    project_root: Path, scratch_root: Path
+) -> None:
+    # The historical single-edit invocation keeps its exact behavior.
+    (project_root / "f.txt").write_text("hello world")
+    msg = edit_file(
+        project_root, "f.txt", "world", "there", extra_writable=tools.scratch_dir("t")
+    )
+    assert (project_root / "f.txt").read_text() == "hello there"
+    assert msg == "edited f.txt"
+    (project_root / "g.txt").write_text("hit\nhit\nhit\n")
+    msg = edit_file(
+        project_root,
+        "g.txt",
+        "hit",
+        "X",
+        extra_writable=tools.scratch_dir("t"),
+        replace_all=True,
+    )
+    assert (project_root / "g.txt").read_text() == "X\nX\nX\n"
+    assert "3 occurrences replaced" in msg
+
+
 # -- glob_files / grep_search ------------------------------------------------------
 
 

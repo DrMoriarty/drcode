@@ -13,17 +13,19 @@
   a filter input over the candidate goals plus a "Make top-level" entry.
 - ``GoalAssignPicker`` — the same pattern minus "Make top-level": the
   task statusbar's "+ assign" link assigns a goal to the viewed task.
-- ``GoalScreen`` — the full-screen roadmap view: milestone → sub-goal
-  tree with n/m progress counters, a status filter and the keyboard
-  action set (N/R/T/M/A/D/Ctrl+Up/Down/Esc). Enter on a goal row opens
-  the edit dialog (the old E); a CLICK on a goal row (or → / Right)
-  toggles the details — description/notes preview plus EVERY linked
-  task (all statuses) under the goal's whole subtree; Enter or a click
-  on a task row opens that task and closes the screen. The tree itself
-  is collapsible: → (a button and the Right key) toggles the cursor
-  goal's sub-goals and detail rows together, ← (a button and the Left
-  key) lifts the cursor to the parent goal. The screen is a viewer +
-  decision pad:
+- ``GoalScreen`` — the full-screen roadmap view: a 50/50 vertical
+  split. LEFT: milestone → sub-goal tree with n/m progress counters,
+  a status filter and the keyboard action set
+  (N/R/T/M/A/D/Ctrl+Up/Down/Esc); RIGHT: the content of the goal under
+  the cursor (fixed title line, description/notes TextAreas, a Save
+  button). Moving the cursor re-renders the right panel; Enter on a
+  goal row loads it into the panel and moves the focus there; →
+  (Right / a click) toggles the cursor goal's sub-goals and linked
+  tasks and also shows the goal in the panel; Enter on a task row
+  opens that task and closes the screen. Tab cycles the focus
+  list → description → notes. Save is enabled only while the text
+  differs from the loaded goal; Esc closes without saving. The screen
+  is a viewer + decision pad:
   every mutation goes through the app's goal actions layer
   (``tui.actions_goals``), which owns persistence and sidebar refresh.
 """
@@ -597,29 +599,34 @@ class GoalAssignPicker(ModalScreen[str | None]):
 
 class GoalScreen(ModalScreen[None]):
     """The full-screen roadmap view (opened from the sidebar's GOALS
-    section, a goal row included): a status filter line on top, the
-    milestone → sub-goal tree in the middle and a key-hint footer.
-    Enter on a goal row (or on its detail rows) opens the edit dialog;
-    a CLICK on a goal row toggles its detail section — description/
-    notes preview right under the row plus, below the goal's WHOLE
-    sub-tree, one row per linked task (every status: draft, hold,
-    completed, …); Enter or a click on a task row opens that task and
-    closes the screen. Local bindings shadow the app's globals (the
-    merge-screen pattern): N new (sub-)goal · R research task for the
-    goal · T task from the goal (the standard Ctrl+N form with the link
-    preset) · Enter edit description/notes · M reparent (picker or Make
-    top-level) · A archive/unarchive · D done/undone (toggle
-    GoalStatus.DONE) · Ctrl+Up/Down reorder among siblings · F cycle
-    the status filter · → expand/collapse the cursor goal's sub-goals
-    AND its detail rows together ·
-    ← lift the cursor to the parent goal · Esc close."""
+    section, a goal row included): a 50/50 vertical split — the goal
+    tree on the left, the cursor goal's content on the right.
+    LEFT: a status filter line on top and the milestone → sub-goal
+    tree; moving the cursor updates the right panel, → (Right / a
+    click) toggles the cursor goal's sub-goals and linked-task rows
+    together, ← lifts the cursor to the parent goal. RIGHT: the goal's
+    fixed title, description/notes TextAreas and a Save button that is
+    enabled only while the text differs from the loaded goal; Enter on
+    a goal row loads it into the panel and focuses the description,
+    Enter on a task row opens that task and closes the screen; Tab
+    cycles the focus list → description → notes. Esc closes without
+    saving. Local bindings shadow the app's globals (the merge-screen
+    pattern): N new (sub-)goal · R research task for the goal · T task
+    from the goal (the standard Ctrl+N form with the link preset) ·
+    M reparent (picker or Make top-level) · A archive/unarchive ·
+    D done/undone (toggle GoalStatus.DONE) · Ctrl+Up/Down reorder among
+    siblings · F cycle the status filter · Esc close."""
 
     BINDINGS: ClassVar = [
         Binding("escape", "close", "Close", priority=True),
         # Priority: must win over ListView's own Enter (= Selected), so
-        # the key can open the edit dialog / the task while a click
-        # stays on the Selected handler (details toggle / task open).
+        # the key can drive the right panel / the task while a click
+        # stays on the Selected handler (subtree toggle / task open).
+        # When the focus sits in a panel TextArea the action replicates
+        # the newline insertion the key would have performed there.
         Binding("enter", "tree_enter", "Edit", priority=True, show=False),
+        Binding("tab", "next_field", "Next field", priority=True, show=False),
+        Binding("shift+tab", "previous_field", "Previous field", priority=True, show=False),
         Binding("right", "toggle_subtree", "Subtree", show=False),
         Binding("left", "cursor_parent", "Up hierarchy", show=False),
         Binding("f", "cycle_filter", "Filter"),
@@ -669,12 +676,49 @@ class GoalScreen(ModalScreen[None]):
         padding: 0;
         margin-left: 1;
     }
+    #goal-screen-body {
+        height: 1fr;
+    }
+    #goal-tree-pane {
+        width: 1fr;
+        height: 1fr;
+    }
+    #goal-detail-pane {
+        width: 1fr;
+        height: 1fr;
+        padding: 0 1 0 1;
+    }
     #goal-tree {
         height: 1fr;
         background: $surface;
     }
     #goal-tree > ListItem { padding: 0 1; }
     #goal-tree ListItem Label { width: 1fr; }
+    #goal-detail-title {
+        height: auto;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+    #goal-detail-desc-label, #goal-detail-notes-label {
+        height: auto;
+        color: $text-muted;
+    }
+    #goal-detail-desc {
+        height: 6;
+        border: solid $primary;
+    }
+    #goal-detail-notes {
+        height: 1fr;
+        min-height: 4;
+        border: solid $primary;
+    }
+    /* Docked to the pane's bottom edge: stays visible on a small
+    terminal while the TextAreas above squeeze. */
+    #goal-detail-save {
+        dock: bottom;
+        width: auto;
+        margin-top: 1;
+    }
     #goal-screen-footer {
         dock: bottom;
         height: auto;
@@ -686,11 +730,11 @@ class GoalScreen(ModalScreen[None]):
     def __init__(self, focus_goal_id: str | None = None) -> None:
         super().__init__()
         self._filter = "active"
-        # Goal ids whose description/notes detail rows are expanded
-        # (Enter toggles; session state, not persisted).
+        # Goal ids whose linked-task rows are expanded (→ / a click
+        # toggles; session state, not persisted).
         self._expanded: set[str] = set()
         # Goal ids whose sub-goal subtrees are hidden (the → button /
-        # Right key folds it together with the detail rows; session
+        # Right key folds it together with the task rows; session
         # state, not persisted). A collapsed goal still shows its own
         # row, its descendants don't render.
         self._collapsed: set[str] = set()
@@ -705,6 +749,13 @@ class GoalScreen(ModalScreen[None]):
         # dismissal callback — the cursor may have moved by then).
         self._pending_parent: str | None = None
         self._pending_parent_label: str | None = None
+        # The goal currently loaded into the right panel and the
+        # (description, notes) it was loaded with — the dirty baseline
+        # of the Save button. A re-load of the SAME goal is a no-op, so
+        # unsaved edits survive the cursor-restore round-trips of a
+        # rebuild.
+        self._panel_goal_id: str | None = None
+        self._panel_original: tuple[str, str] | None = None
 
     # -- helpers ------------------------------------------------------------
 
@@ -784,7 +835,7 @@ class GoalScreen(ModalScreen[None]):
                     id="goal-tree-expand",
                     tooltip=(
                         "expand/collapse the cursor goal's sub-goals and "
-                        "details (Right)"
+                        "linked tasks (Right)"
                     ),
                 )
                 yield Button(
@@ -792,12 +843,35 @@ class GoalScreen(ModalScreen[None]):
                     id="goal-tree-parent",
                     tooltip="move the cursor to the parent goal (Left)",
                 )
-            yield ListView(id="goal-tree")
+            with Horizontal(id="goal-screen-body"):
+                with Vertical(id="goal-tree-pane"):
+                    yield ListView(id="goal-tree")
+                with Vertical(id="goal-detail-pane"):
+                    yield Static("", id="goal-detail-title", markup=False)
+                    yield Static(
+                        "description — one short paragraph; it rides along in the "
+                        "research agent's prompt injection",
+                        id="goal-detail-desc-label",
+                    )
+                    yield TextArea("", id="goal-detail-desc")
+                    yield Static(
+                        "notes — free-form markdown; the agent reads it only via "
+                        "read_goal on demand (never injected into the prompt)",
+                        id="goal-detail-notes-label",
+                    )
+                    yield TextArea("", id="goal-detail-notes")
+                    yield Button(
+                        "Save",
+                        variant="primary",
+                        id="goal-detail-save",
+                        disabled=True,
+                        tooltip="enabled while the text differs from the loaded goal",
+                    )
             yield Static(
-                "n new · r research task · t task · enter edit goal · "
-                "click goal = details · m move · "
+                "n new · r research task · t task · enter goal = edit in panel · "
+                "enter on task = open · click goal = subtree · m move · "
                 "a archive/unarchive · d done/undone · f filter · "
-                "ctrl+↑/↓ reorder · enter on task = open · ←/→ tree · esc close",
+                "ctrl+↑/↓ reorder · tab list↔fields · ←/→ tree · esc close",
                 id="goal-screen-footer",
             )
 
@@ -840,38 +914,6 @@ class GoalScreen(ModalScreen[None]):
             # (the same ◆ the sidebar paints next to the task).
             line += f" [magenta]◆[/]#{viewed.id}"
         return line
-
-    def _detail_rows(self, goal: Goal, depth: int) -> list[TaskItem]:
-        """The Enter-expanded rows right under a goal line: description
-        (short), a notes preview and the meta line. The notes preview is
-        UI-only — the full text stays behind the agent's read_goal."""
-        indent = "  " * (depth + 1)
-        rows: list[TaskItem] = []
-        description = " ".join(goal.description.split())
-        if len(description) > 120:
-            description = description[:119] + "…"
-        rows.append(
-            TaskItem(
-                f"{indent}[italic]{escape(description) if description else '[dim]no description — E to edit[/]'}[/]",
-                None,
-                goal_id=goal.id,
-            )
-        )
-        notes_first = next(
-            (ln.strip() for ln in goal.notes.splitlines() if ln.strip()), ""
-        )
-        if len(notes_first) > 120:
-            notes_first = notes_first[:119] + "…"
-        if notes_first:
-            rows.append(TaskItem(f"{indent}[dim]notes: {escape(notes_first)}[/]", None))
-        rows.append(
-            TaskItem(
-                f"{indent}[dim]#{goal.id} · {goal.type.value} · "
-                f"created {goal.created_at:%Y-%m-%d}[/]",
-                None,
-            )
-        )
-        return rows
 
     _TASK_STATUS_MARKERS: ClassVar[dict[str, str]] = {
         "queued": "◷",
@@ -963,12 +1005,12 @@ class GoalScreen(ModalScreen[None]):
         # user sees an empty list for that whole gap.
         rows = self._visible_rows()
         items: list[TaskItem] = []
-        # Expanded goals whose sub-tree is currently open (a row at depth
-        # d closes every open sub-tree of depth >= d). The linked-task
-        # rows sit BELOW the whole sub-tree, so they are emitted when the
-        # sub-tree closes — innermost first; a collapsed goal's sub-tree
-        # is not walked at all, so its tasks land right under its detail
-        # rows.
+        # Expanded goals whose linked-task rows are currently open (a row
+        # at depth d closes every open sub-tree of depth >= d). The
+        # linked-task rows sit BELOW the whole sub-tree, so they are
+        # emitted when the sub-tree closes — innermost first; a collapsed
+        # goal's sub-tree is not walked at all, so its tasks land right
+        # under its row.
         open_expanded: list[tuple[Goal, int]] = []
         for goal, depth in rows:
             while open_expanded and open_expanded[-1][1] >= depth:
@@ -978,7 +1020,6 @@ class GoalScreen(ModalScreen[None]):
                 TaskItem(self._row_text(goal, depth, app), None, goal_id=goal.id)
             )
             if goal.id in self._expanded:
-                items.extend(self._detail_rows(goal, depth))
                 open_expanded.append((goal, depth))
         while open_expanded:
             closed, closed_depth = open_expanded.pop()
@@ -1000,7 +1041,7 @@ class GoalScreen(ModalScreen[None]):
                     return True
             return False
 
-        # The task row first (its position shifts with every detail row);
+        # The task row first (its position shifts with the sibling rows);
         # when it is gone (the details were collapsed), fall back to the
         # goal hint, then to the plain goal cursor.
         if not (
@@ -1030,12 +1071,23 @@ class GoalScreen(ModalScreen[None]):
 
     # -- events ----------------------------------------------------------------
 
+    @on(ListView.Highlighted, "#goal-tree")
+    def _tree_highlighted(self, event: ListView.Highlighted) -> None:
+        """Cursor movement over the tree re-renders the right panel with
+        the goal under the cursor — the content can be read just by
+        moving. A task row leaves the panel alone (it belongs to the
+        goal above it)."""
+        item = event.item
+        if isinstance(item, TaskItem) and item.goal_id:
+            self._load_goal_panel(item.goal_id)
+
     @on(ListView.Selected, "#goal-tree")
     def _goal_selected(self, event: ListView.Selected) -> None:
         """A CLICK on a row (Enter is intercepted by the screen's
         priority ``enter`` binding and never reaches the ListView, so
         Selected here means a mouse click): on a goal row it toggles the
-        detail section, on a task row it opens the task."""
+        sub-goals/linked-task rows (the → behaviour) and shows the goal
+        in the right panel, on a task row it opens the task."""
         item = event.item
         if not isinstance(item, TaskItem):
             return
@@ -1044,27 +1096,127 @@ class GoalScreen(ModalScreen[None]):
             self._open_task(item.task_id)
             return
         if item.goal_id:
-            if item.goal_id in self._expanded:
-                self._expanded.discard(item.goal_id)
-            else:
-                self._expanded.add(item.goal_id)
             event.stop()
-            self._rebuild()
+            self.action_toggle_subtree()
 
     def action_tree_enter(self) -> None:
         """Enter (the priority binding): on a task row — open the task
-        and close the screen; on a goal or detail row — the edit dialog
-        (the old ``e``). A no-op when the tree does not hold the focus,
-        so a focused →/← button keeps its own Enter."""
+        and close the screen; on a goal row — load it into the right
+        panel and move the focus to the description field. When the
+        focus sits in a panel TextArea the binding owns the key (it is
+        priority), so the newline the TextArea would have inserted is
+        replicated here. A no-op for any other focused widget, so a
+        focused →/← button keeps its own Enter."""
         listing = self.query_one("#goal-tree", ListView)
         if self.focused is not listing:
+            if isinstance(self.focused, TextArea):
+                self.focused.insert("\n")
             return
         item = listing.highlighted_child
         if isinstance(item, TaskItem):
             if item.task_id:
                 self._open_task(item.task_id)
             elif item.goal_id:
-                self.action_edit_goal()
+                self._load_goal_panel(item.goal_id)
+                self.query_one("#goal-detail-desc", TextArea).focus()
+
+    # -- the right detail panel --------------------------------------------------
+
+    def _load_goal_panel(self, goal_id: str) -> None:
+        """Render `goal_id` into the right panel: the fixed title line,
+        description and notes. A re-load of the goal ALREADY showing is
+        a no-op — the cursor-restore round-trips of a rebuild must not
+        clobber the unsaved edits of the goal under the cursor."""
+        if goal_id == self._panel_goal_id:
+            return
+        self._panel_goal_id = goal_id
+        goals = self._app().manager.goals
+        goal = goals.get(goal_id) if goal_id in goals else None
+        title = self.query_one("#goal-detail-title", Static)
+        desc = self.query_one("#goal-detail-desc", TextArea)
+        notes = self.query_one("#goal-detail-notes", TextArea)
+        if goal is None:
+            self._panel_original = None
+            title.update("")
+            desc.load_text("")
+            notes.load_text("")
+        else:
+            self._panel_original = (goal.description, goal.notes)
+            title.update(
+                f"#{goal.id} — {escape(goal.title_display)}"
+                f" · {goal.type.value} · created {goal.created_at:%Y-%m-%d}"
+            )
+            desc.load_text(goal.description)
+            notes.load_text(goal.notes)
+        self._update_save_enabled()
+
+    def _panel_dirty(self) -> bool:
+        """True while the panel text differs from the loaded baseline —
+        ANY difference counts (a space added and removed again is two
+        different texts), the comparison is against the loaded goal, not
+        against the typing events."""
+        if self._panel_goal_id is None or self._panel_original is None:
+            return False
+        desc = self.query_one("#goal-detail-desc", TextArea).text
+        notes = self.query_one("#goal-detail-notes", TextArea).text
+        return (desc, notes) != self._panel_original
+
+    def _update_save_enabled(self) -> None:
+        if not self.is_mounted or not self.query("#goal-detail-save"):
+            return
+        self.query_one("#goal-detail-save", Button).disabled = not self._panel_dirty()
+
+    @on(TextArea.Changed, "#goal-detail-desc")
+    def _desc_changed(self, event: TextArea.Changed) -> None:
+        self._update_save_enabled()
+
+    @on(TextArea.Changed, "#goal-detail-notes")
+    def _notes_changed(self, event: TextArea.Changed) -> None:
+        self._update_save_enabled()
+
+    @on(Button.Pressed, "#goal-detail-save")
+    def _save_panel_pressed(self) -> None:
+        self._save_panel()
+
+    def _save_panel(self) -> None:
+        """Persist the panel text through the goals store (the only save
+        path — Esc closes without saving; the button is disabled while
+        the text equals the loaded baseline)."""
+        goal_id = self._panel_goal_id
+        if goal_id is None or not self._panel_dirty():
+            return
+        desc = self.query_one("#goal-detail-desc", TextArea).text
+        notes = self.query_one("#goal-detail-notes", TextArea).text
+        app = self._app()
+        try:
+            app.manager.goals.update(goal_id, description=desc, notes=notes)
+        except KeyError:
+            self.notify("The goal was deleted", title="Goals", severity="warning")
+            return
+        self._panel_original = (desc, notes)
+        self._update_save_enabled()
+        self._refresh_all()
+
+    def _focus_cycle(self, step: int) -> None:
+        """Tab/Shift+Tab: the focus ring list → description → notes →
+        list (a focused widget outside the ring lands back on the
+        list)."""
+        ring = [
+            self.query_one("#goal-tree", ListView),
+            self.query_one("#goal-detail-desc", TextArea),
+            self.query_one("#goal-detail-notes", TextArea),
+        ]
+        try:
+            index = ring.index(self.focused)
+        except ValueError:
+            index = 0
+        ring[(index + step) % len(ring)].focus()
+
+    def action_next_field(self) -> None:
+        self._focus_cycle(1)
+
+    def action_previous_field(self) -> None:
+        self._focus_cycle(-1)
 
     def _open_task(self, task_id: str) -> None:
         """Dismiss the screen and open the task — the SearchDialog flow
@@ -1101,26 +1253,28 @@ class GoalScreen(ModalScreen[None]):
         self._rebuild()
 
     def action_toggle_subtree(self) -> None:
-        """→ (the button / Right key): toggle the cursor goal's whole
-        expansion in one move — sub-goals AND the Enter-style detail
-        rows together. When anything is showing (the subtree is open or
-        the details are expanded) both are hidden; otherwise both are
-        expanded back."""
+        """→ (the button / Right key / a click): toggle the cursor
+        goal's whole expansion in one move — sub-goals AND the
+        linked-task rows together. When anything is showing (the subtree
+        is open or the task rows are expanded) both are hidden;
+        otherwise both are expanded back. The goal's content is ALSO
+        shown in the right panel."""
         goal = self._cursor_goal()
         if goal is None:
             return
         has_children = bool(self._app().manager.goals.children(goal.id))
         showing_children = has_children and goal.id not in self._collapsed
         if showing_children or goal.id in self._expanded:
-            # Hide both: fold the subtree and the detail rows.
+            # Hide both: fold the subtree and the task rows.
             self._expanded.discard(goal.id)
             if has_children:
                 self._collapsed.add(goal.id)
         else:
-            # Show both: open the subtree and the detail rows.
+            # Show both: open the subtree and the task rows.
             if has_children:
                 self._collapsed.discard(goal.id)
             self._expanded.add(goal.id)
+        self._load_goal_panel(goal.id)
         self._rebuild()
 
     def action_cursor_parent(self) -> None:
@@ -1194,31 +1348,6 @@ class GoalScreen(ModalScreen[None]):
             return
         self.dismiss(None)
         self._app().start_goal_task(goal.id)
-
-    def action_edit_goal(self) -> None:
-        """Enter (formerly ``e``): edit the cursor goal's description/
-        notes."""
-        goal = self._require_cursor()
-        if goal is None:
-            return
-        self.app.push_screen(GoalEditScreen(goal), self._edited)
-
-    def _edited(self, result: GoalCaptureResult | tuple[str, str] | None) -> None:
-        # The edit mode dismisses (description, notes); a capture result
-        # or None (ESC/Cancel) is not an edit.
-        if result is None or isinstance(result, GoalCaptureResult):
-            return
-        goal_id = self._cursor_goal_id()
-        if goal_id is None:
-            return
-        description, notes = result
-        app = self._app()
-        try:
-            app.manager.goals.update(goal_id, description=description, notes=notes)
-        except KeyError:
-            self.notify("The goal was deleted", title="Goals", severity="warning")
-            return
-        self._refresh_all()
 
     def action_reparent(self) -> None:
         """M: move the cursor goal under another goal (the picker lists

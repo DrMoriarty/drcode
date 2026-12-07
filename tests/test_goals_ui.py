@@ -191,13 +191,15 @@ def _screen_ready(app: DrCodeApp, screen_type, selector: str) -> bool:
     return isinstance(screen, screen_type) and bool(screen.query(selector))
 
 
-async def test_goal_screen_tree_and_details(app: DrCodeApp) -> None:
+async def test_goal_screen_tree_and_panel_sync(app: DrCodeApp) -> None:
     async with app.run_test() as pilot:
         await _started(app, pilot)
         parent = app.manager.goals.create(
             "Release 1.0", description="the release umbrella"
         )
-        child = app.manager.goals.create("Async core", parent_id=parent.id)
+        child = app.manager.goals.create(
+            "Async core", parent_id=parent.id, description="async direction"
+        )
         app.manager.goals.update(
             parent.id,
             notes="deep context the agent reads via read_goal only",
@@ -207,38 +209,140 @@ async def test_goal_screen_tree_and_details(app: DrCodeApp) -> None:
         )
         app.view_task(task.id)
         screen = _open_screen(app)
-        await pilot.pause()
+        await pilot.pause()  # compose lands a frame after the push
         listing = screen.query_one("#goal-tree", ListView)
+        # The first render rides call_after_refresh — wait for the cursor.
+        await wait_until(lambda: _tree_cursor_landed(screen), pilot, what="tree rows")
         texts = [w.text for w in listing.children if isinstance(w, TaskItem)]
         # The tree shows both goals with counters and the viewed task's link.
         joined = "\n".join(texts)
         assert "Release 1.0" in joined and "Async core" in joined
         assert f"#{task.id}" in joined and "◆" in joined
-        # Nothing expanded yet: the notes stay out of the rendered rows.
+        # The inline detail rows are gone: the full description/notes live
+        # in the right panel, never as preview rows under the goal line.
+        assert "notes:" not in joined
         assert "read_goal" not in joined
-        # Enter on the first row (the parent) opens the EDIT dialog now
-        # (the old `e`); ESC backs out without changing anything.
-        listing.index = 0
-        await pilot.press("enter")
-        # The dialog push is an async round-trip — poll instead of
-        # asserting after a bare pause().
+        assert not any("no description" in t for t in texts)
+        # The right panel shows the content of the goal under the cursor
+        # (row 0: the parent).
+        desc = screen.query_one("#goal-detail-desc", TextArea)
+        notes = screen.query_one("#goal-detail-notes", TextArea)
+        assert desc.text == "the release umbrella"
+        assert notes.text == "deep context the agent reads via read_goal only"
+        # Cursor down to the child: the panel follows the cursor.
+        await pilot.press("down")
         await wait_until(
-            lambda: _screen_ready(app, GoalEditScreen, "#goal-edit-dialog"),
+            lambda: desc.text == "async direction",
             pilot,
-            what="GoalEditScreen pushed",
+            what="panel follows the cursor",
         )
-        assert isinstance(app.screen, GoalEditScreen)
+        assert screen.focused is listing  # reading never steals the focus
+
+
+async def test_goal_screen_enter_loads_panel_and_focuses_it(app: DrCodeApp) -> None:
+    """Enter on a goal row shows the goal in the right panel and moves
+    the focus into its first field; Esc then closes the screen WITHOUT
+    saving."""
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        parent = app.manager.goals.create("Release 1.0", description="umbrella")
+        child = app.manager.goals.create(
+            "Async core", parent_id=parent.id, description="child text"
+        )
+        screen = _open_screen(app)
+        await pilot.pause()  # compose lands a frame after the push
+        listing = screen.query_one("#goal-tree", ListView)
+        await wait_until(lambda: _tree_cursor_landed(screen), pilot, what="tree rows")
+        listing.index = next(
+            i
+            for i, w in enumerate(listing.children)
+            if isinstance(w, TaskItem) and w.goal_id == child.id
+        )
+        await pilot.pause()
+        await pilot.press("enter")
+        desc = screen.query_one("#goal-detail-desc", TextArea)
+        await wait_until(
+            lambda: screen.focused is desc,
+            pilot,
+            what="focus moved into the panel",
+        )
+        assert desc.text == "child text"
+        # Esc closes the screen; nothing was written back.
         await pilot.press("escape")
+        await wait_until(
+            lambda: not isinstance(app.screen, GoalScreen),
+            pilot,
+            what="GoalScreen closed",
+        )
+        assert app.manager.goals.get(child.id).description == "child text"
+
+
+async def test_goal_screen_tab_cycles_focus(app: DrCodeApp) -> None:
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        app.manager.goals.create("Async core", description="d")
+        screen = _open_screen(app)
+        await pilot.pause()  # compose lands a frame after the push
+        listing = screen.query_one("#goal-tree", ListView)
+        await wait_until(lambda: _tree_cursor_landed(screen), pilot, what="tree rows")
+        desc = screen.query_one("#goal-detail-desc", TextArea)
+        notes = screen.query_one("#goal-detail-notes", TextArea)
+        # Tab cycles list → description → notes → list.
+        assert screen.focused is listing
+        await pilot.press("tab")
         await pilot.pause()
-        assert isinstance(app.screen, GoalScreen)
-        # A CLICK on the goal row toggles the detail section.
-        await pilot.click(listing.children[0])
+        assert screen.focused is desc
+        await pilot.press("tab")
         await pilot.pause()
-        texts = [w.text for w in listing.children if isinstance(w, TaskItem)]
-        joined = "\n".join(texts)
-        assert "the release umbrella" in joined
-        # The notes preview is UI-only and rendered expanded.
-        assert any("notes:" in t for t in texts)
+        assert screen.focused is notes
+        await pilot.press("tab")
+        await pilot.pause()
+        assert screen.focused is listing
+        # Shift+Tab walks the ring backwards.
+        await pilot.press("shift+tab")
+        await pilot.pause()
+        assert screen.focused is notes
+        await pilot.press("shift+tab")
+        await pilot.pause()
+        assert screen.focused is desc
+
+
+async def test_goal_panel_save_dirty_tracking_and_persist(app: DrCodeApp) -> None:
+    """Save stays disabled until the text differs from the loaded goal —
+    ANY difference counts, including a space added and removed again —
+    and after saving it disables again with the changes in the store."""
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        goal = app.manager.goals.create("Async core", description="old desc")
+        app.manager.goals.update(goal.id, notes="old notes")
+        screen = _open_screen(app)
+        await wait_until(lambda: _tree_cursor_landed(screen), pilot, what="tree rows")
+        save = screen.query_one("#goal-detail-save", Button)
+        desc = screen.query_one("#goal-detail-desc", TextArea)
+        notes = screen.query_one("#goal-detail-notes", TextArea)
+        assert save.disabled is True  # nothing changed yet
+        # Adding a space makes it dirty; removing it is again identical.
+        desc.text = desc.text + " "
+        await wait_until(lambda: not save.disabled, pilot, what="space marks dirty")
+        desc.text = "old desc"
+        await wait_until(lambda: save.disabled, pilot, what="restored text is clean")
+        # A real change in either field enables the button.
+        notes.text = "changed notes"
+        await wait_until(lambda: not save.disabled, pilot, what="notes change is dirty")
+        notes.text = "old notes"
+        desc.text = "new desc"
+        await wait_until(lambda: not save.disabled, pilot, what="desc change is dirty")
+        # The Save button click persists through the goals store.
+        save.press()
+        await wait_until(
+            lambda: app.manager.goals.get(goal.id).description == "new desc",
+            pilot,
+            what="edited description saved",
+        )
+        stored = app.manager.goals.get(goal.id)
+        assert stored.notes == "old notes"
+        assert save.disabled is True  # back to the clean baseline
+
 
 
 async def test_goal_screen_linked_task_rows(app: DrCodeApp) -> None:
@@ -265,13 +369,14 @@ async def test_goal_screen_linked_task_rows(app: DrCodeApp) -> None:
         # The first render rides call_after_refresh — wait for it.
         await wait_until(lambda: len(listing.children) > 0, pilot, what="tree rows")
         # Expand the parent via the Right key: the first press folds the
-        # (already folded) subtree, the second opens it AND the details.
+        # (already open) subtree, the second opens it again — now with
+        # the linked-task rows.
         listing.index = 0
         await pilot.press("right")
         await pilot.press("right")
         await pilot.pause()
         await pilot.pause()
-        # Expand the sub-goal too (a leaf: one press opens its details).
+        # Expand the sub-goal too (a leaf: one press opens its tasks).
         listing.index = next(
             i
             for i, w in enumerate(listing.children)
@@ -292,7 +397,8 @@ async def test_goal_screen_linked_task_rows(app: DrCodeApp) -> None:
         # indent than the sub-goal rows.
         order = [w.task_id for w in items if w.task_id]
         child_row_pos = next(i for i, w in enumerate(items) if w.goal_id == child.id)
-        # The sub-goal's tasks open its block (after its detail rows).
+        # The sub-goal's tasks open its block (right under its row — the
+        # inline detail rows are gone).
         assert order[:2] and set(order[:2]) == {held.id, done.id}
         assert all(items.index(by_task[t]) > child_row_pos for t in (held.id, done.id))
         # The parent's tasks close the block — after ALL sub-goal rows.
@@ -319,7 +425,7 @@ async def test_goal_screen_task_row_navigation(app: DrCodeApp) -> None:
         listing = screen.query_one("#goal-tree", ListView)
         await wait_until(lambda: len(listing.children) > 0, pilot, what="tree rows")
         listing.index = 0
-        await pilot.press("right")  # a leaf goal: one press opens details
+        await pilot.press("right")  # a leaf goal: one press opens its task rows
         await pilot.pause()
         await pilot.pause()
         items = [w for w in listing.children if isinstance(w, TaskItem)]
@@ -371,7 +477,7 @@ async def test_goal_screen_task_row_cursor_survives_rebuild(app: DrCodeApp) -> N
         listing = screen.query_one("#goal-tree", ListView)
         await wait_until(lambda: len(listing.children) > 0, pilot, what="tree rows")
         listing.index = 0
-        await pilot.press("right")  # a leaf goal: one press opens details
+        await pilot.press("right")  # a leaf goal: one press opens its task rows
         await pilot.pause()
         await pilot.pause()
         task_item = next(
@@ -461,10 +567,10 @@ async def test_goal_screen_filter_cycle(app: DrCodeApp) -> None:
 async def test_goal_screen_subtree_toggle(app: DrCodeApp) -> None:
     async with app.run_test() as pilot:
         await _started(app, pilot)
-        parent = app.manager.goals.create("Release 1.0")
+        parent = app.manager.goals.create("Release 1.0", description="umbrella text")
         child = app.manager.goals.create("Async core", parent_id=parent.id)
         grandchild = app.manager.goals.create("Transport", parent_id=child.id)
-        leaf = app.manager.goals.create("loose idea")
+        leaf = app.manager.goals.create("loose idea", description="a loose one")
         screen = _open_screen(app)
         await pilot.pause()
         listing = screen.query_one("#goal-tree", ListView)
@@ -492,7 +598,9 @@ async def test_goal_screen_subtree_toggle(app: DrCodeApp) -> None:
         def row_count() -> int:
             return len(listing.children)
 
-        # A leaf goal toggles its detail rows only (no sub-goals).
+        # A leaf goal with no linked tasks: → toggles only the (invisible)
+        # task-row expansion — the tree rows don't change, but the right
+        # panel now shows the leaf's content.
         listing.index = next(
             i
             for i, w in enumerate(listing.children)
@@ -502,19 +610,34 @@ async def test_goal_screen_subtree_toggle(app: DrCodeApp) -> None:
         await pilot.press("right")
         await pilot.pause()
         assert leaf.id in screen._expanded
-        assert row_count() > before
-        # Right hides the leaf's details again.
+        assert row_count() == before
+        assert screen.query_one("#goal-detail-desc", TextArea).text == "a loose one"
+        # Right hides the leaf's task rows again (nothing visible changes).
         await pilot.press("right")
         await pilot.pause()
         assert leaf.id not in screen._expanded
         assert row_count() == before
         # The → button does the same as the key.
         listing.index = 0
+        await pilot.pause()
+        # The panel already shows the parent: the toggle must not clobber
+        # its (possibly unsaved) text — the same-goal reload is a no-op.
+        screen.query_one("#goal-detail-desc", TextArea).text = "unsaved edit"
+        await pilot.pause()
         screen.query_one("#goal-tree-expand", Button).press()
+        await pilot.pause()
         await pilot.pause()
         assert shown() == {parent.id, leaf.id}
         # Focus (and thus the arrow keys) returns to the tree.
         assert app.focused is listing
+        assert (
+            screen.query_one("#goal-detail-desc", TextArea).text == "unsaved edit"
+        )
+        # A CLICK on a goal row toggles the subtree too (the → behaviour).
+        await pilot.click(listing.children[0])
+        await pilot.pause()
+        await pilot.pause()
+        assert shown() == {parent.id, child.id, grandchild.id, leaf.id}
 
 
 async def test_goal_screen_cursor_parent(app: DrCodeApp) -> None:
@@ -1000,51 +1123,6 @@ async def test_goal_screen_subgoal_capture(app: DrCodeApp) -> None:
         assert child.parent_id == parent.id
 
 
-async def test_goal_edit_dialog_description_and_notes(app: DrCodeApp) -> None:
-    async with app.run_test() as pilot:
-        await _started(app, pilot)
-        goal = app.manager.goals.create("Async core", description="old desc")
-        app.manager.goals.update(goal.id, notes="old notes")
-        screen = _open_screen(app)
-        # The first render rides call_after_refresh — without the tree
-        # the cursor is None and Enter (edit) is a silent no-op. Wait
-        # for the cursor before opening the edit dialog.
-        await wait_until(
-            lambda: _tree_cursor_landed(screen),
-            pilot,
-            what="goal tree cursor",
-        )
-        screen.action_edit_goal()
-        # The dialog push is an async round-trip — poll instead of
-        # asserting after a bare pause().
-        await wait_until(
-            lambda: _screen_ready(app, GoalEditScreen, "#goal-edit-dialog"),
-            pilot,
-            what="GoalEditScreen pushed",
-        )
-        dialog = app.screen
-        assert isinstance(dialog, GoalEditScreen)
-        # Edit mode: the title is a fixed line — no title input, no
-        # type line, no link checkbox.
-        assert not dialog.query("#goal-title")
-        assert not dialog.query("#goal-type-line")
-        assert not dialog.query("#goal-link-task")
-        dialog.query_one("#goal-edit-desc", TextArea).text = "new desc"
-        dialog.query_one("#goal-edit-notes", TextArea).text = "new notes"
-        dialog._save()
-        # The save dismisses the dialog and the update lands in the
-        # dismiss callback — poll instead of a bare pause().
-        await wait_until(
-            lambda: app.manager.goals.get(goal.id).description == "new desc",
-            pilot,
-            what="edited description saved",
-        )
-        refreshed = app.manager.goals.get(goal.id)
-        assert refreshed.title == "Async core"
-        assert refreshed.description == "new desc"
-        assert refreshed.notes == "new notes"
-
-
 # -- the dialog fits the terminal (regression: clipped buttons) --------------------
 
 
@@ -1083,42 +1161,6 @@ async def test_goal_create_dialog_buttons_visible_on_small_terminal(
         screen._save()
         await pilot.pause()
         assert _find_goal(app, "Fits") is not None
-
-
-async def test_goal_edit_dialog_buttons_visible_on_small_terminal(
-    app: DrCodeApp,
-) -> None:
-    """Same regression for the edit mode (shorter, but still clipped on
-    a small terminal before the scrollable field area)."""
-    async with app.run_test(size=(100, 30)) as pilot:
-        await _started(app, pilot)
-        app.manager.goals.create("Async core", description="d")
-        screen = _open_screen(app)
-        # The first render rides call_after_refresh — without the tree
-        # the cursor is None and Enter (edit) is a silent no-op. Wait
-        # for the cursor before opening the edit dialog.
-        await wait_until(
-            lambda: _tree_cursor_landed(screen),
-            pilot,
-            what="goal tree cursor",
-        )
-        screen.action_edit_goal()
-        # The dialog push is an async round-trip — poll instead of
-        # asserting after bare pauses.
-        await wait_until(
-            lambda: _screen_ready(app, GoalEditScreen, "#goal-edit-dialog"),
-            pilot,
-            what="GoalEditScreen pushed",
-        )
-        dialog = app.screen
-        assert isinstance(dialog, GoalEditScreen)
-        dlg = dialog.query_one("#goal-edit-dialog").region
-        buttons = dialog.query_one("#goal-edit-buttons").region
-        hint = dialog.query_one("#goal-edit-hint").region
-        assert buttons.y + buttons.height <= 30
-        assert hint.y + hint.height <= 30
-        assert buttons.y + buttons.height <= dlg.y + dlg.height
-        assert hint.y + hint.height <= dlg.y + dlg.height
 
 
 # -- GoalStore ordering (the GoalScreen's Ctrl+Up/Down and M) ---------------------

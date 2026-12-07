@@ -1274,12 +1274,16 @@ async def test_giant_prompt_split_even_map_reduce(
     project_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The compaction_split_giant_prompt setting ON: a single-shot
-    summarizer prompt past 256k tokens is cut into ~EQUAL slices (n =
-    ceil(total / 256k), each ~total/n) even though it still fits the
-    window — the slice budget comes from the even-split rule, not from the
-    model's window. Three ~95k-token turns → 285k total → n = 2, budget
-    142.5k → one slice per turn (3 map calls) + the reduce call."""
+    """The compaction_split_giant_prompt setting ON: a history past 256k
+    tokens is PRE-COMPACTED into glosses even though a single-shot prompt
+    would still fit the window. The original user prompt(s) stay verbatim;
+    the glossable rest (the later turns) is chunked and each chunk is
+    compressed by its own call on the precompact system prompt (no anchor,
+    no output template); the final call then runs the regular compaction
+    prompt (compaction template + anchor) over the glossed copy. Three
+    ~95k-token turns → turn 0 preserved (≈95k) + rest ≈190k → ONE gloss
+    call + the final call, and the final prompt is under the giant
+    threshold."""
     _giant_compaction_window(monkeypatch)
     net_app_small_ctx.settings.compaction_split_giant_prompt = True
     bodies: list[dict[str, Any]] = []
@@ -1298,16 +1302,49 @@ async def test_giant_prompt_split_even_map_reduce(
         await pilot.pause()
 
     texts = event_texts(task)
-    assert any("splitting it into" in t and "equal slice(s)" in t for t in texts)
+    assert any(
+        "Summarizer prompt is huge" in t and "glosses" in t for t in texts
+    )
     assert not any("compaction failed" in t for t in texts)
-    # 3 map calls + the reduce call; no single request carries the whole
-    # giant history (the even split, not 256k + the remainder).
-    assert len(bodies) == 4
-    map_bodies = bodies[:-1]
+    # 1 gloss call + the final call; no single request carries the whole
+    # giant history any more.
+    assert len(bodies) == 2
     assert all(
         len(json.dumps(body["messages"], ensure_ascii=False)) < 1_000_000
-        for body in map_bodies
+        for body in bodies
     )
+
+    def system_of(body: dict[str, Any]) -> str:
+        return "\n".join(
+            m.get("content", "")
+            for m in body["messages"]
+            if m.get("role") == "system"
+        )
+
+    def user_of(body: dict[str, Any]) -> str:
+        return "\n".join(
+            m.get("content", "")
+            for m in body["messages"]
+            if m.get("role") == "user"
+        )
+
+    gloss_body, final_body = bodies
+    # The gloss call: precompact system prompt, anchor-free slice user
+    # prompt, no output template, and only the NON-original content in it.
+    assert "pre-compaction glosser" in system_of(gloss_body)
+    assert "<conversation-slice>" in user_of(gloss_body)
+    assert "Produce the updated summary" not in user_of(gloss_body)
+    assert "<previous-summary>" not in user_of(gloss_body)
+    assert "turn 0:" not in user_of(gloss_body)
+    assert "turn 1:" in user_of(gloss_body)
+    # The final call: the real compaction template over the glossed copy,
+    # with the original prompt(s) verbatim and the glosses in the history.
+    assert "anchored context summarizer" in system_of(final_body)
+    final_user = user_of(final_body)
+    assert "Produce the updated summary" in final_user
+    assert "## Goal" in final_user
+    assert "turn 0:" in final_user
+    assert "[gloss of earlier history]" in final_user
     assert any("Context compacted" in t for t in texts)
     assert "THE SUMMARY BODY" in json.dumps(task.messages)
 

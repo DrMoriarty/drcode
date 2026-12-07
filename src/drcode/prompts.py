@@ -383,6 +383,18 @@ def load_compaction_prompts(tester: bool = False) -> tuple[str, str]:
     return system, template
 
 
+def load_precompact_prompt(project_root: Path | None = None) -> str:
+    """Bundled system prompt of the pre-compaction gloss pass
+    (`precompact.txt`): the pass that shrinks a giant history to under
+    GIANT_PROMPT_TOKENS with independent chronological glosses before the
+    final summarizer call (see drcode.core.pipeline_compaction). A project
+    may override it with ``<root>/.drcode/prompts/precompact.txt``.
+    """
+    return _project_prompt_override(project_root, "precompact.txt") or (
+        _PROMPTS_DIR / "precompact.txt"
+    ).read_text(encoding="utf-8")
+
+
 def load_title_prompt() -> str:
     """System prompt of the task-title generator (see drcode.title_gen).
 

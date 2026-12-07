@@ -84,6 +84,7 @@ def _estimate_tokens(text: str) -> int:
 def build_compaction_agent(
     config: Config,
     announce_wait: Callable[[int, int], None] | None = None,
+    system_prompt: str | None = None,
 ) -> Agent[None, str]:
     """Tool-less summarizer agent used to compact a task's history.
 
@@ -91,6 +92,10 @@ def build_compaction_agent(
     / compaction.md templates; the conversation itself is passed as a
     plain-text user prompt (see build_compaction_prompt). No tools, no deps:
     the agent only reads the rendered transcript and returns the summary.
+
+    `system_prompt` overrides the bundled compaction.txt — the pre-compaction
+    gloss pass runs the same tool-less streaming agent with the precompact
+    system prompt instead (see drcode.core.pipeline_compaction).
 
     `announce_wait` (the pipeline's per-task slot-wait announcer) is
     forwarded to `agent_model.build_model`, so a summarizer call queued
@@ -106,7 +111,8 @@ def build_compaction_agent(
     from pydantic_ai import Agent
 
     config = utility_effort_config(config)
-    system_prompt, _ = load_compaction_prompts()
+    if system_prompt is None:
+        system_prompt, _ = load_compaction_prompts()
     return Agent(
         agent_model.build_model(config, announce_wait),
         instructions=system_prompt,
@@ -195,7 +201,7 @@ def _without_summary_parts(msg: dict[str, Any]) -> dict[str, Any] | None:
         if not (
             isinstance(p, dict)
             and p.get("part_kind") == "user-prompt"
-            and (_is_summary_part(p) or _is_resume_part(p))
+            and (_is_summary_part(p) or _is_resume_part(p) or _is_gloss_part(p))
         )
     ]
     if len(parts) == len(msg.get("parts", [])):
@@ -277,7 +283,10 @@ def split_original_prompts(
         parts = _user_prompt_parts(msg) if _is_request(msg) else []
         if not parts:
             break
-        if any(_is_summary_part(p) or _is_resume_part(p) for p in parts):
+        if any(
+            _is_summary_part(p) or _is_resume_part(p) or _is_gloss_part(p)
+            for p in parts
+        ):
             trimmed = _without_summary_parts(msg)
             if trimmed is not None:
                 preserved.append(trimmed)
@@ -478,7 +487,16 @@ def render_history_blocks(messages: list[dict[str, Any]]) -> list[tuple[str, str
             kind = part.get("part_kind")
             if kind == "user-prompt":
                 content = part.get("content")
-                if (
+                if isinstance(content, str) and content.startswith(
+                    PRECOMPACT_GLOSS_PREFIX
+                ):
+                    # A pre-compaction gloss: rendered as its own block kind
+                    # (not a user prompt — it is compaction machinery), so
+                    # the final summarizer call reads it as history.
+                    body = content[len(PRECOMPACT_GLOSS_PREFIX) :].strip()
+                    if body:
+                        blocks.append(("gloss", f"[gloss of earlier history]\n{body}"))
+                elif (
                     isinstance(content, str)
                     and content
                     and not content.startswith(COMPACTION_SUMMARY_PREFIX)
@@ -859,6 +877,94 @@ def chunk_history_for_summary(
     if current:
         slices.append(join_groups(current))
     return slices
+
+
+# -- pre-compaction glosses (giant-prompt split) -------------------------------
+
+
+# Marker prefix of a synthetic user-prompt part carrying one pre-compaction
+# gloss. Glosses exist ONLY inside the summarizer's working copy of the
+# history (the live transcript is rewritten solely by compacted_messages,
+# which never carries them); inside the copy they render as history blocks
+# and are treated as compaction machinery — never preserved verbatim, never
+# counted as user prompts.
+PRECOMPACT_GLOSS_PREFIX = "PRECOMPACT GLOSS of an earlier history slice"
+
+
+def _is_gloss_part(part: dict[str, Any]) -> bool:
+    content = part.get("content")
+    return isinstance(content, str) and content.startswith(PRECOMPACT_GLOSS_PREFIX)
+
+
+def gloss_messages(glosses: list[str]) -> list[dict[str, Any]]:
+    """Serialize the glosses of one pre-compaction pass as synthetic requests
+    (one user-prompt part per gloss, PRECOMPACT_GLOSS_PREFIX-marked)."""
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+    return serialize_messages(
+        [
+            ModelRequest(
+                parts=[
+                    UserPromptPart(
+                        content=f"{PRECOMPACT_GLOSS_PREFIX}\n\n{gloss.strip()}"
+                    )
+                ]
+            )
+            for gloss in glosses
+            if gloss.strip()
+        ]
+    )
+
+
+def build_precompact_prompt(slice_text: str) -> str:
+    """User prompt of one pre-compaction gloss call: the rendered slice plus
+    the pointer to the system prompt's rules. Deliberately ANCHOR-FREE — a
+    gloss is an independent chronological retelling of its slice, never an
+    update of the neighbouring gloss (the final summary call does the
+    merging, with the real compaction template)."""
+    return f"""Below is one slice of the conversation history of a long coding session, cut at conversation boundaries.
+
+<conversation-slice>
+{slice_text}
+</conversation-slice>
+
+Compress this slice as your system prompt instructs."""
+
+
+def trim_precompacted_messages(
+    messages: list[dict[str, Any]], token_budget: int
+) -> list[dict[str, Any]]:
+    """Mechanical floor of the pre-compaction loop (the style of
+    mechanical_compaction_messages): the original user prompts verbatim and
+    as many of the LAST glosses as fit `token_budget` — a bounded history
+    beats an unbounded one when the depth cap is exhausted.
+
+    A pre-compacted transcript is `preserved + gloss requests` only, so the
+    trim never cuts a tool call from its result; the original prompts are
+    never trimmed (they ARE the task assignment). When glosses were
+    actually dropped, a marker gloss at the cut point tells the final
+    summarizer call what happened."""
+    preserved, rest = split_original_prompts(messages)
+    used = sum(_message_tokens(m) for m in preserved)
+    cut = len(rest)
+    while cut > 0:
+        tokens = _message_tokens(rest[cut - 1])
+        if used + tokens > token_budget:
+            break
+        cut -= 1
+        used += tokens
+    if cut == 0:
+        return sanitized_messages(preserved + rest)
+    note = gloss_messages(
+        [
+            (
+                "[The glosses of the older history were dropped mechanically to "
+                "fit the context window; everything before the preserved user "
+                "prompt(s) below is gone without summarization.]"
+            )
+        ]
+    )
+    return sanitized_messages(preserved + note + rest[cut:])
 
 
 # Threshold (tokens, chars/4) of the "giant single-shot prompt" split: when

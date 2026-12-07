@@ -675,6 +675,67 @@ def test_split_original_prompts_original_summary_and_note_merged() -> None:
     assert rest == merged
 
 
+def test_gloss_roundtrip_split_and_render() -> None:
+    """A pre-compacted transcript (original prompts + gloss requests): the
+    glosses are compaction machinery — never preserved verbatim by
+    split_original_prompts — and render as dedicated [gloss] history blocks
+    for the final summarizer call."""
+    from drcode.agent import (
+        PRECOMPACT_GLOSS_PREFIX,
+        build_precompact_prompt,
+        gloss_messages,
+    )
+
+    original = serialize_messages([user_msg("task one"), user_msg("task two")])
+    glossed = original + gloss_messages(["did some work", "did more work"])
+    preserved, rest = split_original_prompts(glossed)
+    assert preserved == original
+    assert [PRECOMPACT_GLOSS_PREFIX in m["parts"][0]["content"] for m in rest] == [
+        True,
+        True,
+    ]
+    history = render_history_for_summary(glossed)
+    assert "[gloss of earlier history]\ndid some work" in history
+    assert "[gloss of earlier history]\ndid more work" in history
+    assert PRECOMPACT_GLOSS_PREFIX not in history
+    # The gloss call prompt is anchor-free and template-free.
+    prompt = build_precompact_prompt("[user]\nslice")
+    assert "<conversation-slice>" in prompt
+    assert "Produce the updated summary" not in prompt
+    assert "<previous-summary>" not in prompt
+
+
+def test_trim_precompacted_messages() -> None:
+    """The mechanical floor of the pre-compaction loop: original prompts
+    verbatim plus the LAST glosses that fit the budget; dropped glosses
+    leave a marker gloss at the cut point."""
+    from drcode.agent import (
+        PRECOMPACT_GLOSS_PREFIX,
+        gloss_messages,
+        trim_precompacted_messages,
+    )
+    from drcode.compaction import _message_tokens
+
+    original = serialize_messages([user_msg("task one"), user_msg("task two")])
+    glosses = gloss_messages([f"gloss {i}: " + "y" * 5_000 for i in range(5)])
+    trimmed = trim_precompacted_messages(original + glosses, token_budget=4_000)
+    joined = json.dumps(trimmed, ensure_ascii=False)
+    # Original prompts always survive verbatim.
+    assert "task one" in joined and "task two" in joined
+    kept = sum(
+        1
+        for g in trimmed
+        if g["parts"][0]["content"].startswith(PRECOMPACT_GLOSS_PREFIX)
+    )
+    assert 0 < kept < 5
+    assert "dropped mechanically" in joined
+    # Everything kept fits the budget (chars/4 accounting is conservative).
+    assert sum(_message_tokens(m) for m in trimmed) <= 5_000
+    # A budget that fits everything trims nothing.
+    whole = trim_precompacted_messages(original + glosses, token_budget=10**9)
+    assert whole == sanitized_messages(original + glosses)
+
+
 def test_render_history_includes_resume_note() -> None:
     """The resume note is summarized with the rest of the history (only the
     COMPACTION_SUMMARY_PREFIX parts are skipped as the separate anchor)."""

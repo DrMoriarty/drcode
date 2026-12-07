@@ -16,12 +16,14 @@ from typing import Any
 
 from ..compaction import (
     _MAX_REDUCE_DEPTH,
+    _MIN_SLICE_BUDGET,
     CHARS_PER_TOKEN,
     GIANT_PROMPT_TOKENS,
     MECHANICAL_HEADROOM_TOKENS,
     background_compaction_mark,
     build_compaction_agent,
     build_compaction_prompt,
+    build_precompact_prompt,
     build_reduce_prompt,
     chunk_history_for_summary,
     compacted_messages,
@@ -29,6 +31,7 @@ from ..compaction import (
     even_slice_budget,
     extract_previous_summary,
     find_background_mark,
+    gloss_messages,
     is_summary_message,
     mechanical_compaction_messages,
     prompt_fits_context,
@@ -38,6 +41,7 @@ from ..compaction import (
     split_at_background_mark,
     split_original_prompts,
     tester_verdict_issued,
+    trim_precompacted_messages,
     unwrap_summary_envelope,
 )
 from ..config import Config
@@ -58,7 +62,11 @@ from ..eviction import (
     marked_tokens,
 )
 from ..models import Task, TaskKind, render_todos
-from ..prompts import load_compaction_prompts, load_resolver_prompt
+from ..prompts import (
+    load_compaction_prompts,
+    load_precompact_prompt,
+    load_resolver_prompt,
+)
 from ..providers import AgentRole
 from ..settings import WebFetchMode
 from ..transcript import (
@@ -93,6 +101,13 @@ _HARD_LIMIT_PCT = 97
 # further) and compacting again can only burn the API budget: the gate is
 # disabled for the task and the diagnostic event tells the user what to fix.
 _HARD_LIMIT_COMPACTION_LIMIT = 3
+
+# Depth cap of the pre-compaction gloss loop (the giant-prompt split): each
+# pass re-glosses the previous pass's glosses, so it converges long before
+# this; past the cap the working copy is mechanically trimmed to the
+# GIANT_PROMPT_TOKENS floor (the guaranteed floor — see
+# compaction.trim_precompacted_messages).
+_MAX_PRECOMPACT_DEPTH = 3
 
 # Threshold-level livelock guard: the maximum number of CONSECUTIVE
 # threshold-level compactions (no reset in between — every resumed segment
@@ -818,6 +833,7 @@ class PipelineCompactionLayer(CoreState):
         prompt: str,
         task_id: str | None = None,
         role: AgentRole = AgentRole.COMPACTION,
+        system_prompt: str | None = None,
     ) -> str:
         """One compaction model call: run the tool-less summarizer and
         record its usage into the session totals and the persistent
@@ -825,6 +841,10 @@ class PipelineCompactionLayer(CoreState):
         COMPACTION role — the summarizer always runs on the compaction
         model, whatever transcript it shrinks). Raises on failure — the
         callers turn that into a non-fatal compaction-failed event.
+
+        `system_prompt` overrides the bundled compaction.txt — the
+        pre-compaction gloss pass runs the same streaming agent on the
+        precompact system prompt.
 
         The single funnel for every summarizer call (map, reduce and plain
         rounds alike), so the format normalization happens exactly once:
@@ -845,6 +865,7 @@ class PipelineCompactionLayer(CoreState):
         agent = build_compaction_agent(
             self.resolved_config(AgentRole.COMPACTION),
             announce_wait=self._wait_announcer(task_id, role),
+            system_prompt=system_prompt,
         )
         # Streaming on purpose: the OpenAI SDK read-timeout (default 600s)
         # measures time-to-full-response on a non-streaming call — prefill
@@ -1003,12 +1024,24 @@ class PipelineCompactionLayer(CoreState):
         apply the mechanical floor instead of calling the model.
 
         The project setting `compaction_split_giant_prompt` forces the
-        map-reduce route for a prompt that would still fit the window but
-        exceeds `GIANT_PROMPT_TOKENS` (256k, chars/4), with the slice
-        budget taken from the EVEN-split rule (`even_slice_budget`: n =
-        ceil(total / 256k) parts of ~total/n tokens) instead of the window
-        budget, capped by the window budget when the window is the tighter
-        of the two.
+        pre-compaction route for a history past `GIANT_PROMPT_TOKENS`
+        (256k, chars/4), even when the single-shot prompt would still fit
+        the window: the history's working copy (never the live transcript)
+        is reduced with independent chronological glosses — the non-user
+        content is chunked (chunk_history_for_summary) and each slice is
+        compressed by its own call on the precompact system prompt
+        (prompts/precompact.txt, no anchor to the neighbouring slices,
+        target ≤40% of the slice's volume) — and the loop repeats on the
+        glossed copy until it fits under GIANT_PROMPT_TOKENS (depth-capped;
+        past the cap a mechanical trim keeps the original prompts verbatim
+        and as many of the last glosses as fit). The ORIGINAL user prompts
+        (split_original_prompts) are never glossed: they ride every
+        iteration and the final call verbatim, and the checklist and
+        <task-facts> are likewise fed to the FINAL call only. The final
+        summary is then built by the UNCHANGED existing mechanism —
+        build_compaction_prompt with the current compaction.md /
+        compaction_tester.md template, single-shot when it fits the
+        window, else the regular map-reduce over the pre-compacted copy.
 
         Every model call's usage is recorded via _record_session_usage, so
         total extra calls stay visible exactly like the single-shot path.
@@ -1028,19 +1061,34 @@ class PipelineCompactionLayer(CoreState):
             facts=facts,
         )
         compaction_cfg = self.resolved_config(AgentRole.COMPACTION)
-        # Giant-prompt split (project setting, off by default): a
-        # single-shot prompt past GIANT_PROMPT_TOKENS is chunked even when
-        # it would still fit the window — a multi-hundred-k prefill is a
-        # prefill-and-pray call, and an EVEN split (n = ceil(total / 256k)
-        # slices of ~total/n tokens, never 256k + the remainder) makes
-        # every map call equally sized.
+        # Giant-prompt split (project setting, off by default): a history
+        # past GIANT_PROMPT_TOKENS is pre-compacted into glosses before the
+        # final summary call — a multi-hundred-k prefill is a
+        # prefill-and-pray call, and the gloss loop shrinks it to a
+        # fraction with bounded, equally sized calls.
         giant_split = (
             self.settings.compaction_split_giant_prompt
             and history_tokens > GIANT_PROMPT_TOKENS
         )
-        if not giant_split and prompt_fits_context(
-            prompt, system_prompt, compaction_cfg
-        ):
+        if giant_split:
+            messages = await self._precompact_giant_history(
+                task, messages, checklist=checklist, facts=facts
+            )
+            # The glossed working copy: re-render it for the final call —
+            # the anchor (the real previous summary) stays the one
+            # extracted from the ORIGINAL transcript above, since the
+            # summary part is skipped by the history renderer and the
+            # gloss pass must not swallow it.
+            history = render_history_for_summary(messages)
+            history_tokens = estimate_tokens(history)
+            prompt = build_compaction_prompt(
+                anchor,
+                history,
+                template,
+                checklist=checklist,
+                facts=facts,
+            )
+        if prompt_fits_context(prompt, system_prompt, compaction_cfg):
             return await self._run_summarizer(prompt, task.id, self._task_role(task))
         window_budget = slice_budget_tokens(
             compaction_cfg,
@@ -1051,11 +1099,6 @@ class PipelineCompactionLayer(CoreState):
             facts=facts,
         )
         budget = window_budget
-        if giant_split:
-            # Equal slices from the even-split rule, but never wider than
-            # what the serving window can actually take: the window budget
-            # is a physical limit, so it wins when it is the smaller one.
-            budget = min(even_slice_budget(history_tokens), window_budget)
         if budget > compaction_cfg.max_context_tokens:
             raise _ChunkingImpossible(
                 f"the {compaction_cfg.max_context_tokens}-token window is "
@@ -1064,19 +1107,11 @@ class PipelineCompactionLayer(CoreState):
         slices = chunk_history_for_summary(messages, budget)
         if not slices:
             raise _ChunkingImpossible("no summarizable slices")
-        if giant_split:
-            self._show_event(
-                task,
-                f"Summarizer prompt is huge (≈{history_tokens} tokens) — "
-                f"splitting it into {len(slices)} equal slice(s) of "
-                f"≈{budget} tokens each…",
-            )
-        else:
-            self._show_event(
-                task,
-                f"History too large for one summarizer call — map-reduce "
-                f"over {len(slices)} slice(s)…",
-            )
+        self._show_event(
+            task,
+            f"History too large for one summarizer call — map-reduce "
+            f"over {len(slices)} slice(s)…",
+        )
         partials: list[str] = []
         for chunk in slices:
             running = "\n\n".join(partials) if partials else anchor
@@ -1097,6 +1132,83 @@ class PipelineCompactionLayer(CoreState):
             task_id=task.id,
             role=self._task_role(task),
         )
+
+    async def _precompact_giant_history(
+        self,
+        task: Task,
+        messages: list[dict[str, Any]],
+        *,
+        checklist: str | None,
+        facts: str | None,
+    ) -> list[dict[str, Any]]:
+        """Reduce a giant history's WORKING COPY to under GIANT_PROMPT_TOKENS
+        with independent glosses, before the final summary call.
+
+        Each pass: the original user prompts (split_original_prompts) are
+        set aside verbatim — they are never glossed; the rest is rendered,
+        chunked at conversation boundaries (chunk_history_for_summary, even
+        split capped by the gloss-fitting window budget) and each chunk is
+        compressed by its own streaming summarizer call on the precompact
+        system prompt (no anchor, checklist/facts withheld — they belong to
+        the final call). The glosses replace the chunks in a fresh synthetic
+        transcript (preserved prompts + PRECOMPACT_GLOSS_PREFIX requests)
+        and the pass repeats while the copy stays over the threshold.
+
+        Depth-capped (_MAX_PRECOMPACT_DEPTH); past the cap — or when
+        nothing glossable remains — the mechanical floor
+        (trim_precompacted_messages) keeps the original prompts verbatim
+        and as many of the last glosses as fit. Every call's usage rides
+        _record_session_usage under the COMPACTION role (see
+        _run_summarizer); any failure propagates to _compact_transcript —
+        compaction must not kill the run."""
+        compaction_cfg = self.resolved_config(AgentRole.COMPACTION)
+        role = self._task_role(task)
+        precompact_system = load_precompact_prompt(self.project_root)
+        # A gloss may legitimately take up to ~40% of its slice's volume,
+        # so the slice budget is the window budget shrunk to 2/3 — input
+        # plus a 40% output then still fits the window.
+        budget_cap = max(
+            slice_budget_tokens(
+                compaction_cfg, system_prompt=precompact_system, template=""
+            )
+            * 2
+            // 3,
+            _MIN_SLICE_BUDGET,
+        )
+        announced = False
+        depth = 0
+        while True:
+            preserved, rest = split_original_prompts(messages)
+            preserved_tokens = estimate_tokens(render_history_for_summary(preserved))
+            rest_tokens = estimate_tokens(render_history_for_summary(rest))
+            total = preserved_tokens + rest_tokens
+            if total <= GIANT_PROMPT_TOKENS:
+                return messages
+            if depth >= _MAX_PRECOMPACT_DEPTH or rest_tokens <= 0:
+                return trim_precompacted_messages(messages, GIANT_PROMPT_TOKENS)
+            if not announced:
+                announced = True
+                self._show_event(
+                    task,
+                    f"Summarizer prompt is huge (≈{total} tokens) — "
+                    f"pre-compacting the history into glosses "
+                    f"(original prompt(s) kept verbatim)…",
+                )
+            depth += 1
+            budget = min(even_slice_budget(rest_tokens), budget_cap)
+            slices = chunk_history_for_summary(rest, budget)
+            if not slices:
+                return trim_precompacted_messages(messages, GIANT_PROMPT_TOKENS)
+            glosses = [
+                await self._run_summarizer(
+                    build_precompact_prompt(slice_text),
+                    task.id,
+                    role,
+                    system_prompt=precompact_system,
+                )
+                for slice_text in slices
+            ]
+            messages = preserved + gloss_messages(glosses)
 
     def _auto_eviction_ids(self, task: Task) -> set[str]:
         """The tool-call ids the AUTOMATIC clearing (tool result clearing,

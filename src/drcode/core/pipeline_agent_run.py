@@ -1024,6 +1024,12 @@ class PipelineAgentRunLayer(CoreState):
             # longer than agent_model.THROTTLE_WAIT_ANNOUNCE_SECONDS says so
             # in the task's chat instead of looking like a hung run.
             announce_wait=self._wait_announcer(task_id, role),
+            # The accepted-principles digest (project setting
+            # principles_mode): None = not injected at all (mode off or
+            # no active principles — the model never sees the block).
+            # Built at activation from the MAIN checkout's registry, so a
+            # registry/status change reaches the next run of each task.
+            principles_digest=self._principles_digest(task, tester=False),
             # External MCP servers (docs/mcp-client-design.md §2): read at
             # activation from the user + project mcp-servers.json layers,
             # gated by the roles matrix (empty = none, the safe default).

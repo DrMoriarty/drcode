@@ -967,7 +967,9 @@ _PRINCIPLE_STATUS_RULE = (
 )
 
 
-def _list_principles(deps: AgentDeps, include_deprecated: bool = False) -> str:
+def _list_principles(
+    deps: AgentDeps | TesterDeps, include_deprecated: bool = False
+) -> str:
     """Compact listing of the architecture-principle registry for the
     research agent: one `summary_line` per principle (id / status /
     title), creation order. Deprecated ones only on explicit request.
@@ -992,12 +994,13 @@ def _list_principles(deps: AgentDeps, include_deprecated: bool = False) -> str:
     return text + "\n\n" + _PRINCIPLE_STATUS_RULE
 
 
-def _read_principle(deps: AgentDeps, principle_id: str) -> str:
-    """Full principle details for the research agent: status, dates and
-    the complete body text (markdown — the rule, its rationale, the
-    exceptions). Raises ValueError (→ ModelRetry via _run_tool) on an
-    unknown id; a hand-deleted file has already dropped out of the store
-    at load, so it reads here as an unknown id, never a crash."""
+def _read_principle(deps: AgentDeps | TesterDeps, principle_id: str) -> str:
+    """Full principle details for a run agent (research / coding / tester):
+    status, dates and the complete body text (markdown — the rule, its
+    rationale, the exceptions). Raises ValueError (→ ModelRetry via
+    _run_tool) on an unknown id; a hand-deleted file has already dropped
+    out of the store at load, so it reads here as an unknown id, never a
+    crash."""
     store = deps.manager.principles
     try:
         principle = store.get(principle_id.strip())
@@ -1720,7 +1723,9 @@ def eviction_dynamic_instructions(
     return text
 
 
-def _retry_failed_here(deps: TesterDeps, report: str) -> str:
+def _retry_failed_here(
+    deps: TesterDeps, report: str, violated_principle: str = ""
+) -> str:
     """Apply the tester's `retry_here` failure verdict (set_verification with
     success=False, retry_here=True): requeue the task into development with
     the failure report as its next input — unless the fix-round cap
@@ -1731,7 +1736,16 @@ def _retry_failed_here(deps: TesterDeps, report: str) -> str:
     changes nothing and is reported as ignored. The applied outcomes are
     logged into the task's service-event history by the manager
     (requeue_failed_fix); returns the tool-result text telling the
-    model which path was taken."""
+    model which path was taken.
+
+    `violated_principle` (the tester's principles-digest check, stage 2):
+    when the failure IS a violation of an accepted architecture principle,
+    the verdict carries its id and a searchable service event
+    "principle violation: <id> <title>" is recorded on the task — the
+    machine-readable fact the violation-collection stage builds on. The
+    report itself is persisted nowhere beyond the verdict mechanics (the
+    queued input). An unknown id still records the event with the raw
+    id — a principle deleted mid-session must not lose the violation."""
     task = deps.manager.get(deps.task_id)
     if task.status is not TaskStatus.TESTING:
         return (
@@ -1739,9 +1753,23 @@ def _retry_failed_here(deps: TesterDeps, report: str) -> str:
             "tested (it already returned to development) — do NOT call "
             "create_bug_report."
         )
+    violation_text = ""
+    if violated_principle.strip():
+        pid = violated_principle.strip()
+        title = ""
+        try:
+            title = deps.manager.principles.get(pid).title
+        except KeyError:
+            title = "(unknown principle)"
+        violation_text = f"principle violation: {pid} {title}".rstrip()
     rounds_done = task.fix_rounds + 1
     max_rounds = max(1, deps.max_dev_rounds)
     deps.manager.requeue_failed_fix(deps.task_id, report, max_rounds=max_rounds)
+    if violation_text:
+        # The verdict applied (the TESTING check above passed): the
+        # violation is a fact even when requeue_failed_fix completed the
+        # task instead (the fix-round cap was reached).
+        log_service_event(deps, "principle", violation_text)
     task = deps.manager.get(deps.task_id)
     if task.status is TaskStatus.QUEUED and task.fix_rounds == rounds_done:
         return (

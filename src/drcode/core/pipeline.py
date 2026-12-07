@@ -133,6 +133,43 @@ class PipelineCoreLayer(CoreState):
 
         return todo_instructions(self.manager.get(task_id))
 
+    def _principles_digest(self, task: Task, *, tester: bool) -> str | None:
+        """The accepted-principles digest block handed to
+        `build_agent`/`build_tester_agent(principles_digest=...)` at
+        activation (stage 2 of the principles feature — see
+        `drcode.principles_digest`).
+
+        Gated by the project's `principles_mode`: auto (the default) is
+        off while the registry holds no principle files and on as soon as
+        it does; explicit on/off override it. The digest is built from the
+        ACCEPTED + UNDER_REVIEW principles only; no active principles —
+        nothing is injected (an empty rules block would be pure noise).
+        The tester flag swaps in the enforcement preamble (a violation is
+        a retry_here failure carrying `violated_principle`).
+
+        An overflow (the digest exceeded its size cap and whole principles
+        were omitted) is surfaced to the user as a service event — a
+        silently unenforced accepted principle is the exact failure this
+        feature exists to prevent. Read at activation, so a settings
+        toggle and every registry change reach the next run/round.
+        """
+        from ..principles_digest import build_principles_digest, digest_block
+
+        mode = self.settings.principles_mode
+        if not mode.effective(bool(self.manager.principles.principles)):
+            return None
+        build = build_principles_digest(self.manager.principles)
+        if build is None:
+            return None
+        if build.omitted:
+            self._show_event(
+                task,
+                f"Principles digest truncated: {build.omitted} of "
+                f"{build.active} accepted principle(s) omitted (digest "
+                "size cap) — they are still readable via read_principle.",
+            )
+        return digest_block(build, tester=tester)
+
     def _wait_announcer(
         self, task_id: str | None, role: AgentRole
     ) -> Callable[[int, int], None] | None:

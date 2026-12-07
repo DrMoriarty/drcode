@@ -29,6 +29,8 @@ from ..settings import (
     CompletedRetention,
     EscAbort,
     GitPolicy,
+    PrinciplesMode,
+    PrinciplesRegistrySummary,
     ProjectSettings,
     StallNudge,
     SubagentUsageSummary,
@@ -54,6 +56,7 @@ from .command_providers import (
     GitTesterOptionsProvider,
     IsolationOptionsProvider,
     ParallelTasksOptionsProvider,
+    PrinciplesModeOptionsProvider,
     RetentionOptionsProvider,
     SettingsPalette,
     StallNudgeOptionsProvider,
@@ -197,7 +200,9 @@ class SettingsLayer(DrCodeState):
 
         self.push_screen(
             AgentRuntimeDialog(
-                self.settings, subagent_usage=self._subagent_usage_summary()
+                self.settings,
+                subagent_usage=self._subagent_usage_summary(),
+                principles_registry=self._principles_registry_summary(),
             ),
             self._task_settings_done,
         )
@@ -384,6 +389,51 @@ class SettingsLayer(DrCodeState):
         if isinstance(self.screen, CommandPalette):
             return
         self.action_open_agent_runtime()
+
+    def action_set_principles_mode(self, mode: PrinciplesMode) -> None:
+        """Settings command: whether the accepted architecture-principles
+        digest is injected next to AGENTS.md (auto / on / off). Persisted
+        per project (.drcode/settings.json); agents are built per
+        activation, so a change reaches the next run/round of each task,
+        never the in-flight one."""
+        self.settings.principles_mode = mode
+        self.settings_store.save(self.settings)
+        self.notify(
+            f"Principles digest: {mode.label}",
+            title="Project settings",
+            timeout=4,
+        )
+
+    def action_change_principles_mode(self) -> None:
+        """Principles-digest-mode picker, opened from the "Principles
+        digest" Settings entry. Same UX as the retention picker: the
+        narrowed SettingsPalette with the three modes; picking one applies
+        it, Escape dismisses without changing anything."""
+        if isinstance(self.screen, CommandPalette):
+            return
+        self.push_screen(
+            SettingsPalette(
+                id="--principles-mode-palette",
+                providers=[PrinciplesModeOptionsProvider],
+                placeholder="Search for options…",
+            )
+        )
+
+    def _principles_registry_summary(self) -> PrinciplesRegistrySummary:
+        """Per-status counts of the live principle registry for the
+        Agent-runtime dialog's principles hints (a read-only view of
+        `manager.principles`)."""
+        from ..models import PrincipleStatus
+
+        counts = dict.fromkeys(PrincipleStatus, 0)
+        for principle in self.manager.principles.principles.values():
+            counts[principle.status] += 1
+        return PrinciplesRegistrySummary(
+            proposed=counts[PrincipleStatus.PROPOSED],
+            accepted=counts[PrincipleStatus.ACCEPTED],
+            under_review=counts[PrincipleStatus.UNDER_REVIEW],
+            deprecated=counts[PrincipleStatus.DEPRECATED],
+        )
 
     def action_set_git_tester(self, policy: GitPolicy) -> None:
         """Settings command: what the tester may do to git after a passed

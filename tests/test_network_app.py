@@ -214,6 +214,7 @@ async def test_research_task_builds_agent_with_research_role_config(
         announce_wait: Any = None,
         mcp_toolsets: Any = None,
         request_turns: Any = None,
+        principles_digest: Any = None,
     ):
         seen.append((kind.value, config.model, config.base_url))
         kwargs = {"kind": kind, "root": root}
@@ -237,6 +238,8 @@ async def test_research_task_builds_agent_with_research_role_config(
             kwargs["network_unrestricted"] = network_unrestricted
         if announce_wait is not None:
             kwargs["announce_wait"] = announce_wait
+        if principles_digest is not None:
+            kwargs["principles_digest"] = principles_digest
         return real_build_agent(config, **kwargs)
 
     monkeypatch.setattr(pipeline_agent_run, "build_agent", spy_build_agent)
@@ -1302,9 +1305,7 @@ async def test_giant_prompt_split_even_map_reduce(
         await pilot.pause()
 
     texts = event_texts(task)
-    assert any(
-        "Summarizer prompt is huge" in t and "glosses" in t for t in texts
-    )
+    assert any("Summarizer prompt is huge" in t and "glosses" in t for t in texts)
     assert not any("compaction failed" in t for t in texts)
     # 1 gloss call + the final call; no single request carries the whole
     # giant history any more.
@@ -1316,16 +1317,12 @@ async def test_giant_prompt_split_even_map_reduce(
 
     def system_of(body: dict[str, Any]) -> str:
         return "\n".join(
-            m.get("content", "")
-            for m in body["messages"]
-            if m.get("role") == "system"
+            m.get("content", "") for m in body["messages"] if m.get("role") == "system"
         )
 
     def user_of(body: dict[str, Any]) -> str:
         return "\n".join(
-            m.get("content", "")
-            for m in body["messages"]
-            if m.get("role") == "user"
+            m.get("content", "") for m in body["messages"] if m.get("role") == "user"
         )
 
     gloss_body, final_body = bodies

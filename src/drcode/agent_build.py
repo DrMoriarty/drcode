@@ -483,6 +483,7 @@ def build_agent(
     announce_wait: agent_model.WaitAnnouncer | None = None,
     mcp_toolsets: Sequence[AbstractToolset] | None = None,
     request_turns: Callable[[], int] | None = None,
+    principles_digest: str | None = None,
 ) -> Agent[AgentDeps, str]:
     """Build the coding agent. Every task kind gets a dedicated system prompt:
     bug tasks instruct minimal changes, feature tasks encourage refactoring and
@@ -593,6 +594,15 @@ def build_agent(
     every re-entry into the run of the same task continues the window.
     Without it a local closure counter is used (build sites without a
     task).
+
+    `principles_digest` (the accepted-principles digest text, built by the
+    pipeline at activation from `.drcode/architecture/` — see
+    `drcode.principles_digest`): when not None, the digest block is
+    injected into the instructions right after AGENTS.md (a static block
+    — prefix-cache-friendly like AGENTS.md itself) and the run agent gets
+    the `read_principle` tool for the full text of one principle (the
+    research agent has it from stage 1 anyway — the tool is registered
+    here only for bug/feature kinds, research keeps its own).
     """
     scratch = _scratch_desc(task_id)
     model = agent_model.build_model(config, announce_wait)
@@ -671,6 +681,8 @@ def build_agent(
             instructions = (
                 f"{instructions}\n\n# Project instructions (AGENTS.md)\n\n{agents_md}"
             )
+    if principles_digest:
+        instructions = f"{instructions}\n\n{principles_digest}"
     agent = Agent(
         model,
         instructions=instructions,
@@ -977,6 +989,26 @@ def build_agent(
             the full detail lives in `notes`. A coding agent cannot browse the
             rest of the goal registry — only this one goal."""
             return await _run_tool(_read_linked_goal, ctx.deps, goal_id)
+
+    # Architecture-principles digest (stage 2): the coding agent (bug/
+    # feature) gets the full-text reader exactly when the pipeline
+    # injected the digest — the digest block itself points at the tool.
+    # The research agent's read_principle (stage 1) is registered in its
+    # own block below — no duplicate here.
+    if principles_digest and kind in (TaskKind.BUG, TaskKind.FEATURE):
+
+        @agent.tool
+        async def read_principle(ctx: RunContext[AgentDeps], principle_id: str) -> str:
+            """Read ONE architecture principle in full: its status and the
+            complete body text (the rule, its rationale, the exceptions).
+            `principle_id` is the short id from the accepted-principles
+            digest in your instructions. Use it before relying on a
+            principle's details — the digest carries the rule, this
+            serves the whole record.
+            IMPORTANT — status rule: a principle's status changes ONLY as
+            a verbatim transcription of the user's explicit answer; never
+            on your own initiative."""
+            return await _run_tool(_read_principle, ctx.deps, principle_id)
 
     # Task-creation tools exist only for the research agent: coding
     # agents (feature/bug) work on their own task and must not spawn more;
@@ -1403,9 +1435,7 @@ def build_agent(
             return await _run_tool(_list_principles, ctx.deps, include_deprecated)
 
         @agent.tool
-        async def read_principle(
-            ctx: RunContext[AgentDeps], principle_id: str
-        ) -> str:
+        async def read_principle(ctx: RunContext[AgentDeps], principle_id: str) -> str:
             """Read ONE architecture principle in full: its status and the
             complete body text (the rule, its rationale, the exceptions).
             `principle_id` is the short id from list_principles. Use it
@@ -1616,6 +1646,7 @@ def build_tester_agent(
     network_unrestricted: bool = False,
     announce_wait: agent_model.WaitAnnouncer | None = None,
     mcp_toolsets: Sequence[AbstractToolset] | None = None,
+    principles_digest: str | None = None,
 ) -> Agent[TesterDeps, str]:
     """Build the QA tester agent.
 
@@ -1650,6 +1681,13 @@ def build_tester_agent(
     `build_agent`).
 
     `announce_wait` — see `build_agent`: the provider slot-wait announcer.
+
+    `principles_digest` — see `build_agent`: when not None, the
+    accepted-principles digest block is injected next to AGENTS.md (with
+    the tester's enforcement preamble: a violation of an accepted
+    principle is a retry_here failure carrying `violated_principle`) and
+    the tester gets the `read_principle` tool for the full text of one
+    principle.
     """
     scratch = _scratch_desc(task_id)
     model = agent_model.build_model(config, announce_wait)
@@ -1662,6 +1700,8 @@ def build_tester_agent(
             instructions = (
                 f"{instructions}\n\n# Project instructions (AGENTS.md)\n\n{agents_md}"
             )
+    if principles_digest:
+        instructions = f"{instructions}\n\n{principles_digest}"
     agent = Agent(
         model,
         instructions=instructions,
@@ -1909,12 +1949,33 @@ def build_tester_agent(
                 set_verification(success=True) afterwards."""
                 return await _tester_git_commit(ctx, message)
 
+    # Architecture-principles digest (stage 2): the tester is the
+    # ENFORCEMENT point of the accepted principles — registered exactly
+    # when the digest block was injected (the block carries the verdict
+    # instruction), so with no digest the tester sees neither the rules
+    # nor the tool.
+    if principles_digest:
+
+        @agent.tool
+        async def read_principle(ctx: RunContext[TesterDeps], principle_id: str) -> str:
+            """Read ONE architecture principle in full: its status and the
+            complete body text (the rule, its rationale, the exceptions).
+            `principle_id` is the short id from the accepted-principles
+            digest in your instructions. Use it when a digest entry alone
+            does not tell you whether the task's behaviour violates the
+            principle — the full body carries the exceptions.
+            IMPORTANT — status rule: a principle's status changes ONLY as
+            a verbatim transcription of the user's explicit answer; never
+            on your own initiative."""
+            return await _run_tool(_read_principle, ctx.deps, principle_id)
+
     @agent.tool
     def set_verification(
         ctx: RunContext[TesterDeps],
         success: bool,
         retry_here: bool = True,
         report: str = "",
+        violated_principle: str = "",
     ) -> str:
         """Set the verification label on the verified task (passed or failed).
 
@@ -1922,12 +1983,17 @@ def build_tester_agent(
         task, first decide who owns the bug:
         - retry_here=True: the failure is caused by THIS task's own changes
           (broken behaviour, tests this change should have kept green,
-          regressions of previously working functionality). The task returns
-          to development in its own worktree and `report` (what failed: the
-          exact command and the error output) becomes its next input — do
-          NOT call create_bug_report in this case. A retry_here=True verdict
-          requires a NON-EMPTY report — it is the only thing the fix round
-          sees of this failure.
+          regressions of previously working functionality, a violation of
+          an accepted architecture principle from your instructions'
+          digest). The task returns to development in its own worktree and
+          `report` (what failed: the exact command and the error output,
+          or the violated principle and how) becomes its next input — do
+          NOT call create_bug_report in this case. A retry_here=True
+          verdict requires a NON-EMPTY report — it is the only thing the
+          fix round sees of this failure. When the failure is a principle
+          violation, pass its id in `violated_principle` (from the digest,
+          e.g. "a1b2c3d4") — the violation is then recorded as a
+          searchable service event.
         - retry_here=False: THIS task's own deliverable does not work and
           cannot be accepted, and another development round is pointless
           (the task built the wrong thing, its result is fundamentally
@@ -1969,7 +2035,9 @@ def build_tester_agent(
             # ignored there and reported as such — the model must never
             # read "task completed" when nothing happened (incident
             # 490d5652: a stale verdict produced a false bug report).
-            return _retry_failed_here(deps, report)
+            return _retry_failed_here(
+                deps, report, violated_principle=violated_principle
+            )
         deps.manager.set_verification(
             deps.task_id, success, review_gate=deps.review_gate
         )

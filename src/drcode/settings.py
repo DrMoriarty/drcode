@@ -365,6 +365,101 @@ TASK_SIZER_OPTIONS: tuple[TaskSizerMode, ...] = (
 )
 
 
+class PrinciplesMode(str, enum.Enum):
+    """Whether the accepted architecture-principles digest is injected
+    into the agents' prompts (project setting, stage 2 of the principles
+    feature — see `drcode.principles`).
+
+    The digest is a static prompt block rendered next to AGENTS.md for
+    the coding agent, the tester and the research agent; it lists the
+    ACCEPTED and UNDER_REVIEW principles of the team's registry
+    (`.drcode/architecture/`) so the agents follow the rules without
+    re-reading the registry. `read_principle` serves the full text of
+    one principle on demand.
+
+    AUTO (the default): effectively OFF while the registry is empty, and
+    effectively ON as soon as `.drcode/architecture/` already holds
+    principle files — a team that adopted the registry gets the digest
+    without a settings edit, an untouched project pays nothing. ON/OFF
+    are the explicit overrides: OFF keeps the digest out of every prompt
+    even with accepted principles in the registry (they simply do not
+    act), ON injects it even into an empty registry (which renders an
+    empty-digest note instead of rules).
+    """
+
+    AUTO = "auto"
+    ON = "on"
+    OFF = "off"
+
+    @property
+    def label(self) -> str:
+        """Human-readable option label for the settings UI."""
+        if self is PrinciplesMode.AUTO:
+            return "auto"
+        if self is PrinciplesMode.ON:
+            return "on"
+        return "off"
+
+    @property
+    def description(self) -> str:
+        """One-line explanation shown in the Settings palette."""
+        if self is PrinciplesMode.AUTO:
+            return (
+                "The accepted-principles digest is injected next to "
+                "AGENTS.md as soon as the registry "
+                "(.drcode/architecture/) holds principles; until then "
+                "nothing is injected."
+            )
+        if self is PrinciplesMode.ON:
+            return (
+                "The accepted-principles digest is always injected next "
+                "to AGENTS.md (coding / tester / research), even while "
+                "the registry is still empty."
+            )
+        return (
+            "No principles digest in any prompt — registry principles "
+            "do not act on the agents."
+        )
+
+    def effective(self, registry_nonempty: bool) -> bool:
+        """Whether the digest is injected for this mode, given whether the
+        registry currently holds any principle files (any status)."""
+        if self is PrinciplesMode.ON:
+            return True
+        if self is PrinciplesMode.OFF:
+            return False
+        return registry_nonempty
+
+
+PRINCIPLES_MODE_OPTIONS: tuple[PrinciplesMode, ...] = (
+    PrinciplesMode.AUTO,
+    PrinciplesMode.ON,
+    PrinciplesMode.OFF,
+)
+
+
+@dataclass(frozen=True)
+class PrinciplesRegistrySummary:
+    """Per-status counts of the architecture-principle registry, fed into
+    :func:`task_settings_hints` (None = the caller has no registry handy —
+    no principles hint is produced). Built from the live
+    `TaskManager.principles` store, never from settings.json."""
+
+    proposed: int = 0
+    accepted: int = 0
+    under_review: int = 0
+    deprecated: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.proposed + self.accepted + self.under_review + self.deprecated
+
+    @property
+    def active(self) -> int:
+        """The principles the digest is built from (accepted + under_review)."""
+        return self.accepted + self.under_review
+
+
 def normalize_host_entry(value: str) -> str:
     """Normalize one host entry of `web_fetch_allow_hosts`/`_block_hosts`.
 
@@ -755,6 +850,19 @@ class ProjectSettings(BaseModel):
     # accept the task as is, a false positive must never block silently).
     # Research tasks and the `delegate_research` subagents are never sized.
     task_sizer: TaskSizerMode = TaskSizerMode.OFF
+    # Architecture-principles digest (see `PrinciplesMode` above and
+    # `drcode.principles_digest`): when effective, a static block with the
+    # ACCEPTED + UNDER_REVIEW principles of the team's registry
+    # (`.drcode/architecture/`) is injected next to AGENTS.md into the
+    # coding agent's, the tester's and the research agent's system prompt,
+    # and the run agents get the `read_principle` tool for the full text.
+    # auto (the default) = off while the registry is empty, on as soon as
+    # it holds principles. Read at activation, so a toggle (and every
+    # registry change) reaches the next run of each task; the tester's
+    # compliance check rides the same injection, so verification=none
+    # keeps the digest for the dev/research roles but loses the
+    # enforcement round.
+    principles_mode: PrinciplesMode = PrinciplesMode.AUTO
     # Context-eviction hint (advisory nudge about mark_unneeded): when on,
     # the coding agent gets a dynamic instruction that, once the live
     # context fill passes ~half the model window, reminds the model of the
@@ -1157,6 +1265,7 @@ def task_settings_hints(
     git_available: bool,
     subagent_usage: SubagentUsageSummary | None = None,
     compaction_model_differs: bool | None = None,
+    principles_registry: PrinciplesRegistrySummary | None = None,
 ) -> list[SettingsHint]:
     """The single source of the coupling rules between the task-management
     settings — every combination the UI/startup warnings must tell the
@@ -1175,6 +1284,12 @@ def task_settings_hints(
     compaction role unresolved — the feature cannot activate). None =
     the caller could not verify the resolution → the hint stays
     (fail-open, the historical behavior).
+
+    `principles_registry` carries the per-status counts of the
+    architecture-principle registry (None = no registry handy — no
+    principles hint is produced): the "digest enabled, registry empty"
+    info and the "mode=off but principles exist — they do not act"
+    dormant hint both need it.
     """
     hints: list[SettingsHint] = []
     isolated = draft.task_isolation is TaskIsolation.WORKTREE
@@ -1316,6 +1431,45 @@ def task_settings_hints(
                 scope="runtime",
             )
         )
+
+    # -- architecture-principles digest ----------------------------------------
+    # Both hints need the live registry counts; without them (a caller
+    # with no manager handy) nothing is claimed either way.
+    if principles_registry is not None:
+        digest_on = draft.principles_mode.effective(principles_registry.total > 0)
+        if digest_on and principles_registry.active == 0:
+            hints.append(
+                SettingsHint(
+                    severity="info",
+                    text=(
+                        "Principles digest: enabled, but the registry "
+                        "holds no accepted/under-review principles — the "
+                        "digest injected next to AGENTS.md is empty "
+                        "(accept a principle or answer a proposal to "
+                        "fill it)."
+                    ),
+                    scope="runtime",
+                )
+            )
+        if draft.principles_mode is PrinciplesMode.OFF and (
+            principles_registry.total > 0
+        ):
+            hints.append(
+                SettingsHint(
+                    severity="dormant",
+                    text=(
+                        "Principles digest: mode=off, but the registry "
+                        f"holds {principles_registry.total} principle(s) "
+                        f"({principles_registry.accepted} accepted, "
+                        f"{principles_registry.under_review} under review, "
+                        f"{principles_registry.proposed} proposed) — they "
+                        "do NOT act on the agents while the digest is off."
+                    ),
+                    fix=lambda s: setattr(s, "principles_mode", PrinciplesMode.AUTO),
+                    fix_label="Switch to auto",
+                    scope="runtime",
+                )
+            )
 
     # -- subagents enabled but never used --------------------------------------
     # Pure observability: subagents_coder/subagents_researcher > 0 with a

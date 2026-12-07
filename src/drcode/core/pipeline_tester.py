@@ -446,6 +446,12 @@ class PipelineTesterLayer(CoreState):
                 # External MCP servers (docs/mcp-client-design.md §2), read
                 # at activation; empty roles matrix = none.
                 mcp_toolsets=self._mcp_toolsets(task, AgentRole.TESTER),
+                # The accepted-principles digest (project setting
+                # principles_mode): None = not injected — with no digest
+                # the tester sees neither the rules nor read_principle,
+                # and no principle violation can be recorded (the
+                # ordinary failure mechanics are untouched).
+                principles_digest=self._principles_digest(task, tester=True),
             )
             deps = TesterDeps(
                 root=root,

@@ -33,9 +33,11 @@ from .agent_tools import (
     _deps_suffix,
     _git_push,
     _list_goals,
+    _list_principles,
     _mark_unneeded,
     _read_goal,
     _read_linked_goal,
+    _read_principle,
     _retry_failed_here,
     _run_project_check,
     _send_task_input,
@@ -1375,6 +1377,44 @@ def build_agent(
                 status=status,
                 parent_id=parent_id,
             )
+
+        # Architecture-principle registry tools (stage 1, read-only): the
+        # research agent sees the team's shared rules — list (id/status/
+        # title, deprecated hidden by default) and read (the full body).
+        # No create/update/delete exists at this stage: a status move is a
+        # HUMAN decision, and the transcription rule (status changes only
+        # as a verbatim transcription of the user's explicit answer) is
+        # baked into both the descriptions and the tool output. Both run
+        # through _run_tool so the unknown-id ValueError becomes a
+        # ModelRetry prompt; a missing/corrupted registry file never
+        # raises here (see PrincipleStore).
+        @agent.tool
+        async def list_principles(
+            ctx: RunContext[AgentDeps], include_deprecated: bool = False
+        ) -> str:
+            """List the architecture-principle registry, one compact line
+            per principle: [id] (status) title. Active rules by default
+            (proposed/accepted/under_review); pass
+            include_deprecated=True to also see the retired ones. The full
+            text of a principle stays behind read_principle.
+            IMPORTANT — status rule: a principle's status changes ONLY as
+            a verbatim transcription of the user's explicit answer; never
+            on your own initiative."""
+            return await _run_tool(_list_principles, ctx.deps, include_deprecated)
+
+        @agent.tool
+        async def read_principle(
+            ctx: RunContext[AgentDeps], principle_id: str
+        ) -> str:
+            """Read ONE architecture principle in full: its status and the
+            complete body text (the rule, its rationale, the exceptions).
+            `principle_id` is the short id from list_principles. Use it
+            before citing or applying a principle in your answer — the
+            listing only carries the title.
+            IMPORTANT — status rule: a principle's status changes ONLY as
+            a verbatim transcription of the user's explicit answer; never
+            on your own initiative."""
+            return await _run_tool(_read_principle, ctx.deps, principle_id)
 
         # Managed web reading (project setting web_fetch_mode): registered
         # ONLY for the research agent and ONLY when the mode is not off —

@@ -25,6 +25,7 @@ from .models import (
     VerificationStatus,
     _now,
 )
+from .principles import PrincipleStore
 from .redact import scrub_jsonl_file, scrub_task
 from .settings import ProjectSettingsStore
 from .stats import StatsStore
@@ -162,6 +163,12 @@ class TaskManager:
         # on the manager so both the agent tools and the TUI reach the same
         # in-memory state through `manager.goals`.
         self.goals = GoalStore(project_root)
+        # Architecture principles (<project>/.drcode/architecture/<id>.json):
+        # the team-shared rules registry the research agent reads via
+        # list_principles/read_principle. Same story as the goals: lives on
+        # the manager so the agent tools and any future UI share one
+        # in-memory state.
+        self.principles = PrincipleStore(project_root)
         # Project statistics (<project>/.drcode/stats.json): the day
         # buckets are folded at event time (creation, a transition into
         # COMPLETED, a finished ACTIVE/TESTING stay) — never recomputed

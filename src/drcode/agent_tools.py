@@ -75,8 +75,10 @@ __all__ = [
     "_deps_suffix",
     "_git_push",
     "_list_goals",
+    "_list_principles",
     "_mark_unneeded",
     "_read_goal",
+    "_read_principle",
     "_retry_failed_here",
     "_run_project_check",
     "_send_task_input",
@@ -950,6 +952,71 @@ def _read_linked_goal(deps: AgentDeps, goal_id: str | None = None) -> str:
             " task's goal (call read_goal with no arguments)."
         )
     return _read_goal(deps, task.goal_id)
+
+
+# The rule every principle tool carries — in the description AND in the tool
+# output, so it survives even when the model never re-reads its schema.
+# Status is a HUMAN decision (see PrincipleStatus/PrincipleStore): an agent
+# never moves a status on its own initiative, only as a verbatim
+# transcription of the user's explicit answer.
+_PRINCIPLE_STATUS_RULE = (
+    "Status rule: a principle's status changes ONLY as a verbatim"
+    " transcription of the user's explicit answer — the user's own words"
+    " and decision. Never propose, choose or apply a status change on your"
+    " own initiative, and never infer one from your own analysis."
+)
+
+
+def _list_principles(deps: AgentDeps, include_deprecated: bool = False) -> str:
+    """Compact listing of the architecture-principle registry for the
+    research agent: one `summary_line` per principle (id / status /
+    title), creation order. Deprecated ones only on explicit request.
+    Raises nothing: an empty registry is a normal answer, a vanished or
+    corrupted file just does not list."""
+    store = deps.manager.principles
+    principles = store.listing(include_deprecated=include_deprecated)
+    if not principles:
+        return "No architecture principles in the registry yet."
+    lines = [p.summary_line() for p in principles]
+    if include_deprecated:
+        text = "All architecture principles:\n" + "\n".join(lines)
+    else:
+        hidden = len(store.principles) - len(principles)
+        suffix = (
+            f"\n(+{hidden} deprecated not shown; call list_principles again"
+            " with include_deprecated=True.)"
+            if hidden
+            else ""
+        )
+        text = "\n".join(lines) + suffix
+    return text + "\n\n" + _PRINCIPLE_STATUS_RULE
+
+
+def _read_principle(deps: AgentDeps, principle_id: str) -> str:
+    """Full principle details for the research agent: status, dates and
+    the complete body text (markdown — the rule, its rationale, the
+    exceptions). Raises ValueError (→ ModelRetry via _run_tool) on an
+    unknown id; a hand-deleted file has already dropped out of the store
+    at load, so it reads here as an unknown id, never a crash."""
+    store = deps.manager.principles
+    try:
+        principle = store.get(principle_id.strip())
+    except KeyError:
+        known = ", ".join(sorted(store.principles)) or "(none)"
+        raise ValueError(
+            f"unknown principle id: {principle_id}. Known principles: {known}"
+        ) from None
+    lines = [
+        f"Principle #{principle.id} ({principle.status.value}): {principle.title}",
+        f"Created {principle.created_at:%Y-%m-%d}, updated {principle.updated_at:%Y-%m-%d}",
+    ]
+    if principle.body.strip():
+        lines += ["", principle.body.strip()]
+    else:
+        lines += ["", "(no body recorded yet — the principle is title-only)"]
+    lines.append("")
+    lines.append(_PRINCIPLE_STATUS_RULE)
+    return "\n".join(lines)
 
 
 _GOAL_TYPES = ", ".join(t.value for t in GoalType)

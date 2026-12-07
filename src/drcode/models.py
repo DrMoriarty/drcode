@@ -914,6 +914,67 @@ class Goal(BaseModel):
         return " ".join(parts)
 
 
+class PrincipleStatus(str, enum.Enum):
+    """Lifecycle of an architecture principle in the registry (see
+    drcode.principles). Deliberately coarse: a principle is proposed, agreed
+    (accepted), being revisited (under_review) or retired-but-kept
+    (deprecated). There are NO automatic transitions anywhere in the
+    pipeline — every move is a human decision, and an agent may apply one
+    only as a VERBATIM transcription of the user's explicit answer."""
+
+    PROPOSED = "proposed"
+    ACCEPTED = "accepted"
+    UNDER_REVIEW = "under_review"
+    DEPRECATED = "deprecated"
+
+
+class Principle(BaseModel):
+    """One architecture principle in the team's registry (stage 1, the
+    passive store — see drcode.principles).
+
+    Persisted as one JSON file per principle under
+    `<project>/.drcode/architecture/` and — unlike the private `.drcode/`
+    state — COMMITTED to the repository, so the registry is shared across
+    the whole team (the gitignore carve-out lives in drcode.gitignore).
+    Plain defaults everywhere keep forward compatibility: a principle file
+    written by a newer build still loads here.
+
+    Like the goals, the file splits by mutability: the tracked `<id>.json`
+    carries the content (title/body), the gitignored `<id>.state.json`
+    sidecar carries the volatile lifecycle state (`status`, `updated_at`)
+    — a status change never dirties a team's checkout (see PrincipleStore).
+
+    Status semantics: a principle starts PROPOSED; ACCEPTED is a rule the
+    team follows; UNDER_REVIEW marks one being reconsidered; DEPRECATED
+    keeps the historical record readable without enforcing anything. There
+    is deliberately no delete: a retired principle becomes DEPRECATED."""
+
+    id: str = Field(default_factory=_short_id)
+    title: str
+    # The full principle text (markdown): the rule, its rationale, the
+    # exceptions. `body` is what read_principle serves in full — it never
+    # enters a system prompt verbatim (the digest/injection is stage 2).
+    body: str = ""
+    status: PrincipleStatus = PrincipleStatus.PROPOSED
+    created_at: datetime = Field(default_factory=_now)
+    updated_at: datetime = Field(default_factory=_now)
+
+    def touch(self) -> None:
+        self.updated_at = _now()
+
+    @property
+    def title_display(self) -> str:
+        title = " ".join(self.title.split())
+        return title if len(title) <= 40 else title[:39] + "…"
+
+    def summary_line(self) -> str:
+        """One compact line for agent-facing listings:
+        `[<id>] (<status>) <title>` — the same context-discipline
+        primitive the goals use: the list stays cheap, the full text stays
+        behind read_principle."""
+        return f"[{self.id}] ({self.status.value}) {self.title_display}"
+
+
 def render_todos(todos: list[TodoItem]) -> str:
     """Plain-text rendering of a checklist ("1. [x] text"), numbered by its
     1-based position — the same numbers todo_update accepts. Shared by the

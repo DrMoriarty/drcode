@@ -4,9 +4,11 @@
 transcripts (`drcode.storage`), the per-project settings with secrets
 (`drcode.settings`) and the GitHub-sync bookkeeping never belong in a
 repository, while the workflow files (`.drcode/git-workflow.md`,
-`.drcode/workflow.py`) and the model selection (`.drcode/drcode.json`) are
-deliberately committable — the team shares its branching/review rules and
-model picks through them.
+`.drcode/workflow.py`), the model selection (`.drcode/drcode.json`) and
+the architecture principles (`.drcode/architecture/*.json`, only their
+`.state.json` sidecars are private) are deliberately committable — the
+team shares its branching/review rules, model picks and architecture
+principles through them.
 
 Whenever the project directory contains a git repository, the project's
 `.gitignore` is therefore made to ignore exactly the private subset
@@ -24,9 +26,13 @@ from pathlib import Path
 # The private subset: per-task transcripts (may contain proprietary code
 # and conversation), settings (tokens), sync bookkeeping (machine state),
 # the task-archive search index (machine state), merge-conflict triage
-# reports, pending push notifications and the goals' volatile lifecycle
-# sidecars (the tracked goal files carry only the roadmap content —
-# auto-transitions must never dirty a team's checkout).
+# reports, pending push notifications and the volatile lifecycle sidecars
+# of the goals and the architecture principles (the tracked
+# `<id>.json` files carry only the content — status changes must never
+# dirty a team's checkout). The principle CONTENT files
+# (`.drcode/architecture/*.json`) are deliberately NOT ignored: the
+# registry is team-shared and committed, only its runtime state sidecar
+# stays private.
 GITIGNORE_ENTRIES: tuple[str, ...] = (
     ".drcode/tasks/",
     ".drcode/settings.json",
@@ -40,6 +46,7 @@ GITIGNORE_ENTRIES: tuple[str, ...] = (
     ".drcode/stats.json",
     ".drcode/pending_notifications.json",
     ".drcode/goals/*.state.json",
+    ".drcode/architecture/*.state.json",
 )
 
 # Spellings of the legacy whole-directory entry older drcode versions

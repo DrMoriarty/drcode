@@ -19,6 +19,8 @@ class TaskItem(ListItem):
         goal_id: str | None = None,
         goal_add: bool = False,
         goal_open: bool = False,
+        principle_id: str | None = None,
+        principles_open: bool = False,
         more_section: str | None = None,
     ) -> None:
         label = Label(text, classes="section-header" if header else "task-item")
@@ -39,6 +41,12 @@ class TaskItem(ListItem):
         self.goal_id = goal_id
         self.goal_add = goal_add
         self.goal_open = goal_open
+        # Principles-section rows (the sidebar's PRINCIPLES block, the
+        # same routing pattern as the goals'): the principle the row
+        # renders and the "→ all principles…" entry flag — a click opens
+        # the PrinciplesScreen focused on that principle / unfocused.
+        self.principle_id = principle_id
+        self.principles_open = principles_open
         # The "… N more — show all" row of a lazily mounted section: the
         # section whose visibility cap the click drops.
         self.more_section = more_section

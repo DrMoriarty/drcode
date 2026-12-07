@@ -9,6 +9,8 @@ mirroring the ``ChatViewLayer`` style):
   first-start model-setup result and the AGENTS.md offer;
 - :mod:`drcode.tui.actions_goals` — goal capture (Ctrl+Y), task↔goal
   linking and the full-screen GoalScreen;
+- :mod:`drcode.tui.actions_principles` — the full-screen principles
+  registry (Ctrl+P, the sidebar's PRINCIPLES section);
 - :mod:`drcode.tui.actions_lifecycle` — user commands over tasks (done,
   cancel, ESC run-stop, nudge, queue ordering, dependencies,
   hold/resume/delete) and submitting user input to a task;
@@ -31,6 +33,7 @@ from .actions_goals import GoalsActionsLayer
 from .actions_lifecycle import TaskLifecycleLayer
 from .actions_merge import MergeActionsLayer
 from .actions_models import ModelSelectionLayer
+from .actions_principles import PrinciplesActionsLayer
 from .actions_settings import SettingsLayer
 from .state import DrCodeState
 
@@ -38,6 +41,7 @@ from .state import DrCodeState
 class ActionsLayer(
     TaskFormLayer,
     GoalsActionsLayer,
+    PrinciplesActionsLayer,
     TaskLifecycleLayer,
     MergeActionsLayer,
     ModelSelectionLayer,

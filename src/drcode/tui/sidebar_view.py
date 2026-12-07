@@ -19,6 +19,8 @@ from ..models import (
     Goal,
     GoalStatus,
     GoalType,
+    Principle,
+    PrincipleStatus,
     Task,
     TaskKind,
     TaskStatus,
@@ -114,7 +116,18 @@ class SidebarLayer(DrCodeState):
         The task count additionally covers the wholesale dict replace of
         the deferred startup load. The GOALS rows stay a real tuple: the
         goal registry is small, and its display is a tree sensitive to
-        order and parent."""
+        order and parent. The PRINCIPLES half mirrors the GOALS tuple
+        plus one directory stat of the principles store: a principle
+        file deleted/rewritten OUTSIDE this session (a hand edit, a git
+        checkout) changes only the directory, so the stat is what makes
+        the sidebar pick external registry changes up; in-process store
+        mutations are caught by the tuple alone.
+        """
+        try:
+            principle_dir = self.manager.principles.principles_dir.stat()
+            principles_dir_fp = (principle_dir.st_mtime_ns, principle_dir.st_size)
+        except OSError:
+            principles_dir_fp = None
         return (
             self.manager.storage.metadata_epoch,
             len(self.manager.tasks),
@@ -138,6 +151,11 @@ class SidebarLayer(DrCodeState):
                 )
                 for g in self.manager.goals.goals.values()
             ),
+            tuple(
+                (p.id, p.status.value, p.title_display)
+                for p in self.manager.principles.principles.values()
+            ),
+            principles_dir_fp,
         )
 
     def _poll_sidebar(self) -> None:
@@ -455,6 +473,8 @@ class SidebarLayer(DrCodeState):
         goal_id: str | None = None,
         goal_add: bool = False,
         goal_open: bool = False,
+        principle_id: str | None = None,
+        principles_open: bool = False,
         more_section: str | None = None,
     ) -> TaskItem:
         """Reuse (or create) the mounted row for *key* and sync it to the
@@ -475,6 +495,8 @@ class SidebarLayer(DrCodeState):
                 goal_id=goal_id,
                 goal_add=goal_add,
                 goal_open=goal_open,
+                principle_id=principle_id,
+                principles_open=principles_open,
                 more_section=more_section,
             )
             if viewed:
@@ -577,6 +599,54 @@ class SidebarLayer(DrCodeState):
         )
         items: list[TaskItem] = []
         keys: set[tuple[str, str]] = set()
+
+        # -- PRINCIPLES section ---------------------------------------------------
+        # Built BEFORE the GOALS block: the principles sit at the very top
+        # of the sidebar, above the goals. Unlike the pipeline sections the
+        # block is folded away entirely while the registry is empty (a
+        # project that never adopted the principles should see no dead
+        # header) — the first principle makes the header appear. Only the
+        # principles IN FORCE are listed: accepted ("активные") and
+        # under_review ("на рассмотрении"), visually distinct; proposed
+        # and deprecated ones live on the PrinciplesScreen only. The
+        # resync from disk first is the never-fatal point: a principle
+        # file deleted or corrupted by hand simply drops out (a corrupted
+        # file is parked as .json.bak by the store) — the sidebar never
+        # crashes on the registry.
+        self.manager.principles.load_all()
+        if self.manager.principles.principles:
+            principles_rows = self._principles_section_rows()
+            keys.add(("header", "PRINCIPLES"))
+            items.append(
+                self._sidebar_row(
+                    ("header", "PRINCIPLES"),
+                    f"{'+' if 'PRINCIPLES' in self._collapsed_sections else '-'} "
+                    f"PRINCIPLES ({len(principles_rows)})",
+                    header=True,
+                    section="PRINCIPLES",
+                )
+            )
+            if "PRINCIPLES" not in self._collapsed_sections:
+                for principle in principles_rows:
+                    keys.add(("principle", principle.id))
+                    items.append(
+                        self._sidebar_row(
+                            ("principle", principle.id),
+                            self._principle_row_text(principle),
+                            principle_id=principle.id,
+                        )
+                    )
+                # The screen entry row (the GOALS "→ all goals…" pattern):
+                # lists EVERY status on the PrinciplesScreen, so it stays
+                # reachable even while nothing is in force.
+                keys.add(("principles-open", ""))
+                items.append(
+                    self._sidebar_row(
+                        ("principles-open", ""),
+                        "[dim]→ all principles…[/]",
+                        principles_open=True,
+                    )
+                )
 
         # -- GOALS section -----------------------------------------------------
         # Built FIRST so the block sits at the very top of the sidebar,
@@ -727,6 +797,29 @@ class SidebarLayer(DrCodeState):
             if isinstance(item, TaskItem) and item.highlighted and item is not cursor:
                 item.highlighted = False
         self._sidebar_snapshot = self._sidebar_fingerprint()
+
+    def _principles_section_rows(self) -> list[Principle]:
+        """The sidebar PRINCIPLES rows: only the principles in force —
+        accepted and under_review, creation order. Proposed ones are not
+        agreed yet and deprecated ones are retired: both live on the
+        PrinciplesScreen only."""
+        return [
+            p
+            for p in self.manager.principles.listing()
+            if p.status in (PrincipleStatus.ACCEPTED, PrincipleStatus.UNDER_REVIEW)
+        ]
+
+    @staticmethod
+    def _principle_row_text(principle: Principle) -> str:
+        """Rendered label of a principle row: "§ <title>" — green for an
+        accepted (in force) principle, yellow with a "· review" suffix
+        for one being reconsidered: the two sidebar-visible states must
+        be visually distinct at a glance."""
+        if principle.status is PrincipleStatus.UNDER_REVIEW:
+            return (
+                f"[yellow]§[/] {escape(principle.title_display)}  [yellow]· review[/]"
+            )
+        return f"[green]§[/] {escape(principle.title_display)}"
 
     def _goal_marker(self, task: Task) -> str:
         """Sidebar suffix of the goal link (by analogy with the dependency

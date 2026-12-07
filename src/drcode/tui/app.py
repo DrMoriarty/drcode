@@ -448,6 +448,9 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         # would otherwise eat it while focused); everywhere else the
         # app-level binding below applies.
         ("ctrl+y", "new_goal", "New goal"),
+        # The principles registry (the sidebar's PRINCIPLES section opens
+        # it too; ctrl+p is free — the print shortcut means nothing here).
+        ("ctrl+p", "open_principles", "Principles"),
         ("ctrl+d", "done_task", "Done"),
         Binding("ctrl+x", "cancel_task", "Cancel", tooltip="Cancel task"),
         # Duplicate Tab/Shift+Tab (screen-level tab → app.focus_next/previous,

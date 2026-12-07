@@ -1,0 +1,310 @@
+"""The principles interface layer: the sidebar PRINCIPLES section, the
+full-screen PrinciplesScreen and the app-level entry.
+
+Covers: the PRINCIPLES block sitting ABOVE the GOALS section (only the
+principles in force — accepted and under_review — listed and visually
+distinct, deprecated/proposed hidden), the row-click routing into the
+PrinciplesScreen focused on that principle, the screen's full-status
+list (deprecated included), the view+edit panel (body save through the
+store), the status buttons (accept / under review / deprecated /
+restore-to-proposed) with a service event per mutation into the viewed
+task's chat, and the never-fatal contract: a missing or corrupted
+principle file degrades to a dropped entry, never a crash.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from textual.widgets import Button, ListView, TextArea
+
+from drcode.models import PrincipleStatus, TaskKind
+from drcode.tui.app import DrCodeApp
+from drcode.tui.principles_screen import PrinciplesScreen
+from drcode.tui.sidebar import TaskItem
+from tests.network_mocks import wait_until
+
+
+@pytest.fixture
+def app(project_root: Path) -> DrCodeApp:
+    return DrCodeApp(project_root)
+
+
+async def _started(app: DrCodeApp, pilot) -> None:
+    # Skip the first-start setup dialog (no model configured in tests).
+    await pilot.press("escape")
+    await pilot.pause()
+
+
+def _principle_rows(app: DrCodeApp) -> dict[str, TaskItem]:
+    """Live principle rows of the sidebar by principle id (headers and
+    the open-row excluded)."""
+    return {
+        w.principle_id: w
+        for w in app.sidebar.children
+        if isinstance(w, TaskItem) and w.principle_id
+    }
+
+
+def _headers(app: DrCodeApp) -> dict[str, int]:
+    """Positions of the section headers within the sidebar's live rows."""
+    positions: dict[str, int] = {}
+    for index, w in enumerate(app.sidebar.children):
+        if isinstance(w, TaskItem) and w.section:
+            positions.setdefault(w.section, index)
+    return positions
+
+
+def _open_screen(app: DrCodeApp, principle_id: str | None = None) -> PrinciplesScreen:
+    app.action_open_principles(principle_id)
+    screen = app.screen
+    assert isinstance(screen, PrinciplesScreen)
+    return screen
+
+
+def _screen_ready(app: DrCodeApp) -> bool:
+    """True once the PrinciplesScreen is active AND its list has composed
+    with the cursor on a row (both ride call_after_refresh / a rebuild
+    worker — a bare pause() can lose that race under load)."""
+    screen = app.screen
+    if not isinstance(screen, PrinciplesScreen):
+        return False
+    listing = screen.query("#principles-list")
+    first = listing.first() if listing else None
+    return (
+        isinstance(first, ListView)
+        and bool(first.children)
+        and first.highlighted_child is not None
+    )
+
+
+# -- sidebar PRINCIPLES section ----------------------------------------------------
+
+
+async def test_sidebar_principles_block_above_goals(app: DrCodeApp) -> None:
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        accepted = app.manager.principles.create(
+            "Small PRs", status=PrincipleStatus.ACCEPTED
+        )
+        review = app.manager.principles.create(
+            "Event sourcing", status=PrincipleStatus.UNDER_REVIEW
+        )
+        app.manager.principles.create("Old rule", status=PrincipleStatus.DEPRECATED)
+        app.manager.principles.create("Draft rule")
+        app.manager.goals.create("Release 1.0")
+        app.refresh_sidebar()
+        await pilot.pause()
+
+        positions = _headers(app)
+        # The block exists, sits ABOVE GOALS and above every pipeline section.
+        assert "PRINCIPLES" in positions
+        assert "GOALS" in positions
+        assert positions["PRINCIPLES"] < positions["GOALS"]
+        for section, pos in positions.items():
+            if section not in ("PRINCIPLES", "GOALS"):
+                assert positions["PRINCIPLES"] < pos
+
+        rows = _principle_rows(app)
+        # Only the principles in force are listed...
+        assert set(rows) == {accepted.id, review.id}
+        # ...and they are visually distinct (marker color + review suffix).
+        assert "[green]§[/]" in rows[accepted.id].text
+        assert "[yellow]§[/]" in rows[review.id].text
+        assert "· review" in rows[review.id].text
+        assert "review" not in rows[accepted.id].text
+
+
+async def test_sidebar_principles_block_hidden_when_empty(app: DrCodeApp) -> None:
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        app.refresh_sidebar()
+        await pilot.pause()
+        assert "PRINCIPLES" not in _headers(app)
+        # The first principle makes the block appear — no restart needed.
+        app.manager.principles.create("First rule", status=PrincipleStatus.ACCEPTED)
+        app.refresh_sidebar()
+        await pilot.pause()
+        assert "PRINCIPLES" in _headers(app)
+
+
+async def test_sidebar_principle_click_opens_screen_focused(app: DrCodeApp) -> None:
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        target = app.manager.principles.create(
+            "Small PRs", status=PrincipleStatus.ACCEPTED
+        )
+        app.manager.principles.create(
+            "Event sourcing", status=PrincipleStatus.UNDER_REVIEW
+        )
+        app.refresh_sidebar()
+        await pilot.pause()
+
+        row = _principle_rows(app)[target.id]
+        # The same routing the real click takes (on_list_view_selected).
+        index = app.sidebar.children.index(row)
+        app.on_list_view_selected(ListView.Selected(app.sidebar, row, index))
+        await wait_until(lambda: _screen_ready(app), pilot=pilot)
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, PrinciplesScreen)
+        # The panel loaded the clicked principle, not the first row.
+        assert screen._panel_id == target.id
+
+
+# -- PrinciplesScreen -----------------------------------------------------------------
+
+
+async def test_screen_lists_all_statuses_including_deprecated(app: DrCodeApp) -> None:
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        ids = {
+            p.id
+            for p in (
+                app.manager.principles.create("A", status=PrincipleStatus.ACCEPTED),
+                app.manager.principles.create("B", status=PrincipleStatus.UNDER_REVIEW),
+                app.manager.principles.create("C"),
+                app.manager.principles.create("D", status=PrincipleStatus.DEPRECATED),
+            )
+        }
+        screen = _open_screen(app)
+        await wait_until(lambda: _screen_ready(app), pilot=pilot)
+        await pilot.pause()
+        listing = screen.query_one("#principles-list", ListView)
+        listed = {
+            child.principle_id
+            for child in listing.children
+            if isinstance(child, TaskItem)
+        }
+        # The screen is the full registry: deprecated and proposed included
+        # (the sidebar shows only the first two statuses).
+        assert listed == ids
+
+
+async def test_screen_edit_body_saves_and_logs_event(app: DrCodeApp) -> None:
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        principle = app.manager.principles.create(
+            "Small PRs", body="original body", status=PrincipleStatus.ACCEPTED
+        )
+        task = app.manager.create("viewer", "x", kind=TaskKind.RESEARCH)
+        app.view_task(task.id)
+        screen = _open_screen(app, principle.id)
+        await wait_until(lambda: _screen_ready(app), pilot=pilot)
+        await pilot.pause()
+
+        body = screen.query_one("#principles-detail-body", TextArea)
+        assert body.text == "original body"
+        body.load_text("edited body")
+        await pilot.pause()
+        # Save enabled only while the text differs from the baseline.
+        assert not screen.query_one("#principles-detail-save", Button).disabled
+        screen.query_one("#principles-detail-save", Button).press()
+        await pilot.pause()
+
+        stored = app.manager.principles.get(principle.id)
+        assert stored.body == "edited body"
+        events = [e for e in task.events if e.kind == "principles"]
+        assert len(events) == 1
+        assert "текст обновлён" in events[0].text
+        assert principle.id in events[0].text
+
+
+async def test_screen_status_buttons_mutate_store_and_log_events(
+    app: DrCodeApp,
+) -> None:
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        principle = app.manager.principles.create("Small PRs")
+        task = app.manager.create("viewer", "x", kind=TaskKind.RESEARCH)
+        app.view_task(task.id)
+        screen = _open_screen(app, principle.id)
+        await wait_until(lambda: _screen_ready(app), pilot=pilot)
+        await pilot.pause()
+
+        # proposed: accept/review/deprecate enabled, "Вернуть" is a no-op
+        # on the draft state and therefore disabled.
+        assert not screen.query_one("#principles-status-accept", Button).disabled
+        assert screen.query_one("#principles-status-restore", Button).disabled
+
+        screen.query_one("#principles-status-accept", Button).press()
+        await pilot.pause()
+        assert (
+            app.manager.principles.get(principle.id).status is PrincipleStatus.ACCEPTED
+        )
+        # A status button is disabled while the principle already carries
+        # that status — "accept" goes dark after accepting.
+        assert screen.query_one("#principles-status-accept", Button).disabled
+        assert not screen.query_one("#principles-status-review", Button).disabled
+        assert not screen.query_one("#principles-status-restore", Button).disabled
+
+        screen.query_one("#principles-status-review", Button).press()
+        await pilot.pause()
+        assert (
+            app.manager.principles.get(principle.id).status
+            is PrincipleStatus.UNDER_REVIEW
+        )
+
+        screen.query_one("#principles-status-deprecate", Button).press()
+        await pilot.pause()
+        assert (
+            app.manager.principles.get(principle.id).status
+            is PrincipleStatus.DEPRECATED
+        )
+
+        screen.query_one("#principles-status-restore", Button).press()
+        await pilot.pause()
+        assert (
+            app.manager.principles.get(principle.id).status is PrincipleStatus.PROPOSED
+        )
+
+        events = [e for e in task.events if e.kind == "principles"]
+        assert len(events) == 4
+        assert "→ accepted" in events[0].text
+        assert "→ under_review" in events[1].text
+        assert "→ deprecated" in events[2].text
+        assert "→ proposed" in events[3].text
+        # Status moves are VOLATILE: only the sidecar is rewritten, the
+        # tracked principle file stays byte-identical.
+        assert app.manager.principles._state_path(principle.id).exists()
+
+
+async def test_screen_survives_missing_and_corrupted_files(app: DrCodeApp) -> None:
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        doomed = app.manager.principles.create(
+            "Vanished", status=PrincipleStatus.ACCEPTED
+        )
+        corrupted = app.manager.principles.create(
+            "Broken", status=PrincipleStatus.ACCEPTED
+        )
+        survivor = app.manager.principles.create(
+            "Solid", status=PrincipleStatus.UNDER_REVIEW
+        )
+        # A hand-deleted file and a hand-corrupted one: the store's load
+        # contract (never fatal) must hold through the sidebar AND the screen.
+        (app.project_root / ".drcode" / "architecture" / f"{doomed.id}.json").unlink()
+        (
+            app.project_root / ".drcode" / "architecture" / f"{corrupted.id}.json"
+        ).write_text("{not json")
+
+        app.refresh_sidebar()
+        await pilot.pause()
+        rows = _principle_rows(app)
+        assert set(rows) == {survivor.id}
+
+        screen = _open_screen(app)
+        await wait_until(lambda: _screen_ready(app), pilot=pilot)
+        await pilot.pause()
+        listing = screen.query_one("#principles-list", ListView)
+        listed = {
+            child.principle_id
+            for child in listing.children
+            if isinstance(child, TaskItem)
+        }
+        assert listed == {survivor.id}
+        # The corrupted file is parked as .json.bak, never deleted.
+        assert (
+            app.project_root / ".drcode" / "architecture" / f"{corrupted.id}.json.bak"
+        ).exists()

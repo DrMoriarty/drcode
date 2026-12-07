@@ -661,6 +661,20 @@ class TaskLifecycleLayer(DrCodeState):
                 event.stop()
                 self.open_new_goal_dialog()
                 return
+            if item.principles_open:
+                # The "→ all principles…" entry row: open the
+                # PrinciplesScreen without a focused principle (the entry
+                # lists every status, deprecated included).
+                event.stop()
+                self.action_open_principles()
+                return
+            if item.principle_id:
+                # A principle row of the PRINCIPLES section opens the
+                # registry screen focused on that principle (a header
+                # toggles the collapse like every other section's).
+                event.stop()
+                self.action_open_principles(item.principle_id)
+                return
             if item.goal_open:
                 # The "→ all goals…" entry row: open the GoalScreen without
                 # a focused goal (the entry stays even when no ACTIVE goal

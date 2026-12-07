@@ -174,6 +174,10 @@ class DrCodeState(CoreState, App[None]):
 
     def action_open_goals(self, goal_id: str | None = None) -> None: ...
 
+    # -- principles (implemented in tui.actions_principles) ------------------
+
+    def action_open_principles(self, principle_id: str | None = None) -> None: ...
+
     def open_new_goal_dialog(
         self,
         *,

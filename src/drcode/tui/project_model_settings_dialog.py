@@ -27,24 +27,29 @@ dialog:
   marker gutter; the currently selected model carries no marker at all
   (the Select's own field shows it) — the old " (default)"/" (current)"
   suffixes made the narrow rows wrap;
-- an "max_tokens" Input per role: empty = inherit (the catalog entry's
+- an "max_tokens" Input per role (narrow, on the model row): empty =
+  inherit (the catalog entry's
   cap or the flat-config default — the override key is removed), a
   value = a positive-integer override that beats the more general
   layers (``providers.resolve`` applies it last). The input's
-  placeholder and the "empty = inherit" hint preview the LIVE effective
+  placeholder previews the LIVE effective
   cap of the CURRENT draft selection (``providers.preview_max_tokens``
-  — recomputed on every model switch / custom-model edit / reset), a
-  live hint warns when the value exceeds the role model's context
-  window, and a static note explains the effort-derived default table;
-- a "reasoning effort" Input per role: empty = inherit (the key is
+  — recomputed on every model switch / custom-model edit / reset), and
+  a live hint warns when the value exceeds the role model's context
+  window (the only non-error hint the dialog still shows; a static
+  note explains the effort-derived default table);
+- a "reasoning effort" Input per role (narrow, on the same row as the
+  tokens field): empty = inherit (the key is
   REMOVED from `ProjectSettings.role_reasoning_effort` — never an empty
   string), a value = minimal/low/medium/high/off (tolerantly coerced,
-  case-insensitive; "off" = never send the field). The placeholder and
-  the hint preview the LIVE effective effort of the draft selection
+  case-insensitive; "off" = never send the field). The placeholder
+  previews the LIVE effective effort of the draft selection
   (``providers.preview_reasoning_effort`` — the exact mirror of the
   resolver's chain: the field value on top, then the draft entry's /
   custom model's effort, then the built-in role default
-  `ROLE_DEFAULT_REASONING_EFFORT`);
+  `ROLE_DEFAULT_REASONING_EFFORT`); the hints below the fields appear
+  ONLY for invalid values (no quiet "empty = inherit"/"override"
+  texts — the placeholder already names the effective value);
 - both widgets are tinted orange ("changed") as soon as their draft
   value differs from the persisted one — the same marker the
   Task-settings dialog uses (for the toggle the tint rides the row's
@@ -85,7 +90,6 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, RadioButton, Select, Static
 
 from ..providers import (
-    REASONING_EFFORT_OFF,
     AgentRole,
     CustomModelEntry,
     ModelRef,
@@ -276,7 +280,7 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         height: auto;
     }
     .pms-model-col {
-        width: 2fr;
+        width: 1fr;
         height: auto;
     }
     .pms-model-row {
@@ -288,20 +292,35 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         height: auto;
         margin-right: 1;
     }
+    # The override fields are narrow fixed-width inputs on ONE row with
+    # the model Select (the Select takes the remaining 1fr — more than
+    # the old 2fr-of-3 split, since the fields no longer flex). The app's
+    # global Input style (height 1, padding 0 1) leaves width − 2 content
+    # cells: tokens and effort hold 7 characters (200000 / "minimal"),
+    # the compaction timeout 6.
     .pms-tokens-col {
-        width: 1fr;
+        width: auto;
         height: auto;
         margin-left: 1;
+    }
+    .pms-tokens-col Input {
+        width: 9;
     }
     .pms-effort-col {
-        width: 1fr;
+        width: auto;
         height: auto;
         margin-left: 1;
     }
+    .pms-effort-col Input {
+        width: 9;
+    }
     .pms-timeout-col {
-        width: 1fr;
+        width: auto;
         height: auto;
         margin-left: 1;
+    }
+    .pms-timeout-col Input {
+        width: 8;
     }
     .pms-hint-col {
         width: 1fr;
@@ -592,30 +611,25 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
                                     id=f"pms-model-{role.value}",
                                 )
                         with Vertical(classes="pms-tokens-col"):
-                            yield Label(
-                                "max_tokens (empty = inherit)",
-                                classes="pms-label",
-                            )
+                            yield Label("max_tokens", classes="pms-label")
                             yield Input(
                                 placeholder=self._placeholder(role),
                                 value=self._input_value(role),
                                 id=f"pms-tokens-{role.value}",
                             )
-                    # The effort field lives on its OWN row below the
-                    # model/tokens row: a third column would shrink the
-                    # model Select (2fr of 4 instead of 2fr of 3) far
-                    # enough for the middle-truncation of long catalog
-                    # names to kick in on an 80-column terminal.
-                    with (
-                        Horizontal(classes="pms-row"),
-                        Vertical(classes="pms-effort-col"),
-                    ):
-                        yield Label("effort (empty = inherit)", classes="pms-label")
-                        yield Input(
-                            placeholder=self._effort_placeholder(role),
-                            value=self._effort_value(role),
-                            id=f"pms-effort-{role.value}",
-                        )
+                        # The effort field shares the model/tokens row: the
+                        # tokens and effort inputs are narrow fixed-width
+                        # fields (13 cells), so the model Select keeps MORE
+                        # space than under the old 2fr-of-3 split — the
+                        # middle-truncation of long catalog names stays off
+                        # an 80-column terminal.
+                        with Vertical(classes="pms-effort-col"):
+                            yield Label("effort", classes="pms-label")
+                            yield Input(
+                                placeholder=self._effort_placeholder(role),
+                                value=self._effort_value(role),
+                                id=f"pms-effort-{role.value}",
+                            )
                     if role is AgentRole.COMPACTION:
                         # Compaction-only extras (see the module
                         # docstring): the request-timeout override and the
@@ -623,10 +637,7 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
                         # ProjectSettings, not in the model catalog.
                         with Horizontal(classes="pms-row"):
                             with Vertical(classes="pms-timeout-col"):
-                                yield Label(
-                                    "request timeout, s (empty = SDK default 600)",
-                                    classes="pms-label",
-                                )
+                                yield Label("request timeout, s", classes="pms-label")
                                 yield Input(
                                     placeholder="600",
                                     value=self._timeout_value(role),
@@ -854,39 +865,32 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         )
 
     def _render_effort_hint(self, role: AgentRole) -> None:
-        """The live hint of the role's reasoning-effort input (the same
-        error/override shape as the max_tokens hints). The "empty =
-        inherit" text previews the DRAFT chain's effective effort: the
-        built-in role default when nothing else is set, the entry's /
-        custom model's effort when it carries one — the field value, once
-        typed, sits on top of both."""
+        """The live hint of the role's reasoning-effort input: only the
+        ERROR state is shown (junk in the field) — the quiet/override
+        states stay silent, the field's placeholder already names the
+        LIVE effective effort of the draft chain."""
         text = self._effort_input(role).value.strip()
         value = self._efforts[role]
         hint = self._effort_hint(role)
         if not text:
             hint.remove_class("warning", "error")
-            effective = self._effort_placeholder(role)
-            if effective:
-                hint.update(f"empty = inherit ({effective} — the effective effort)")
-            else:
-                # No built-in default for this role (compaction /
-                # subagent) and nothing set on any layer above it.
-                hint.update("empty = inherit (no default for this role)")
+            hint.update("")
+            hint.display = False
         elif value is None:
             hint.add_class("error")
             hint.remove_class("warning")
-            hint.update("effort must be minimal/low/medium/high/off (empty = inherit)")
+            hint.display = True
+            hint.update("effort must be minimal/low/medium/high/off")
         else:
             hint.remove_class("warning", "error")
-            if value == REASONING_EFFORT_OFF:
-                hint.update("override: off (the field is never sent to the model)")
-            else:
-                hint.update(
-                    f"override: {value} (beats the catalog entry and the "
-                    "built-in role default)"
-                )
+            hint.update("")
+            hint.display = False
 
     def _render_hint(self, role: AgentRole) -> None:
+        """The live hint of the role's max_tokens input: only the ERROR
+        (junk in the field) and WARNING (over the context window) states
+        are shown — the quiet/override states stay silent, the field's
+        placeholder already names the LIVE effective value."""
         text = self._tokens_input(role).value.strip()
         value = self._max_tokens[role]
         resolved = self._resolved.get(role)
@@ -894,27 +898,25 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         hint = self._hint(role)
         if not text:
             hint.remove_class("warning", "error")
-            effective = self._placeholder(role)
-            if effective:
-                hint.update(f"empty = inherit ({effective} — the effective value)")
-            else:
-                # "model not set": nothing selected anywhere for the role
-                # (nor via the coding fallback / inheritance).
-                hint.update("empty = inherit (no effective model selected)")
+            hint.update("")
+            hint.display = False
         elif value is None:
             hint.add_class("error")
             hint.remove_class("warning")
+            hint.display = True
             hint.update("max_tokens must be a positive integer")
         elif value > context:
             hint.add_class("warning")
             hint.remove_class("error")
+            hint.display = True
             hint.update(
                 f"{value} exceeds the model's context window ({context}) "
                 "— requests will likely be rejected"
             )
         else:
             hint.remove_class("warning", "error")
-            hint.update(f"override: {value} (beats the catalog entry and the default)")
+            hint.update("")
+            hint.display = False
 
     # -- widgets -> draft ----------------------------------------------------------------
 
@@ -1043,27 +1045,26 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
             self._render_timeout_hint()
 
     def _render_timeout_hint(self) -> None:
-        """The live hint of the compaction request-timeout input (the
-        same error/warning shape as the max_tokens hints)."""
+        """The live hint of the compaction request-timeout input: only
+        the ERROR state is shown (junk in the field) — the quiet/override
+        states stay silent, the field's own value/placeholder already
+        names the timeout."""
         text = self._timeout_input(AgentRole.COMPACTION).value.strip()
         value = self._timeouts[AgentRole.COMPACTION]
         hint = self.query_one("#pms-timeout-hint", Static)
         if not text:
             hint.remove_class("warning", "error")
-            hint.update(
-                "empty = the OpenAI SDK default (600 s read/write) — "
-                "set it higher when a big summarizer prefill dies at 600 s"
-            )
+            hint.update("")
+            hint.display = False
         elif value is None:
             hint.add_class("error")
             hint.remove_class("warning")
+            hint.display = True
             hint.update("request timeout must be a positive integer (seconds)")
         else:
             hint.remove_class("warning", "error")
-            hint.update(
-                f"override: {value} s (the compaction client's read/write "
-                "timeout; other roles keep the SDK default)"
-            )
+            hint.update("")
+            hint.display = False
 
     @on(RadioButton.Changed, "#pms-split-giant")
     def _split_giant_changed(self, event: RadioButton.Changed) -> None:
@@ -1096,7 +1097,7 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
             self.notify(
                 f"{invalid} is invalid (max_tokens/seconds must be a "
                 "positive integer, effort one of minimal/low/medium/"
-                "high/off; empty = inherit)",
+                "high/off)",
                 title="Project model settings",
                 severity="error",
                 timeout=6,

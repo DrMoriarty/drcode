@@ -1096,7 +1096,7 @@ def preview_max_tokens(
     the exact mirror of the tail of `resolve()` (`_apply_role_overrides`
     + `_apply_default_max_tokens`) applied to a slot that exists only in
     memory. The project-model-settings dialog recomputes the max_tokens
-    placeholder and the "empty = inherit" hint on every model change
+    placeholder on every model change
     without persisting anything; feeding the draft through this helper
     keeps the preview and the real resolution from drifting apart.
 
@@ -1199,7 +1199,7 @@ def preview_reasoning_effort(
     overrides` applied to a slot that exists only in memory (the same
     relationship to `resolve()` as `preview_max_tokens` has, one layer
     earlier in the tail). The project-model-settings dialog recomputes
-    the effort field's placeholder and the "empty = inherit" hint on
+    the effort field's placeholder on
     every model change / keystroke without persisting anything; feeding
     the draft through this helper keeps the preview and the real
     resolution from drifting apart.

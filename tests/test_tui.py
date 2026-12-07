@@ -3851,14 +3851,13 @@ async def test_project_model_settings_dialog_effort_placeholders_mirror_chain(
         assert _pms_effort_placeholder(dialog, AgentRole.SUBAGENT) == "high"
         assert _pms_effort_placeholder(dialog, AgentRole.COMPACTION) == ""
 
-        # The "empty = inherit" hint names the effective effort; the
-        # default-less role says so explicitly.
+        # The quiet state carries NO hint text anymore — the field's
+        # placeholder names the effective effort ("high"); the
+        # default-less role shows an empty placeholder instead.
         coding_hint = dialog.query_one("#pms-effort-hint-coding")
-        assert "empty = inherit (high — the effective effort)" in str(
-            coding_hint.render()
-        )
+        assert not str(coding_hint.render()).strip()
         compaction_hint = dialog.query_one("#pms-effort-hint-compaction")
-        assert "no default for this role" in str(compaction_hint.render())
+        assert not str(compaction_hint.render()).strip()
 
         # Switching the coding draft to an entry WITH an effort re-prices
         # the coding placeholder AND the inheriting roles' placeholders.
@@ -3878,7 +3877,7 @@ async def test_project_model_settings_dialog_effort_placeholders_mirror_chain(
 
         # Typing an override drafts the TOP layer: the placeholder follows
         # the DRAFT chain (the field is part of it — same rule as the
-        # max_tokens field), the hint flips to the override text, and the
+        # max_tokens field), the hint stays quiet, and the
         # tester's DERIVED max_tokens placeholder re-prices (high → 32768,
         # minimal → 8192).
         tester_effort = _pms_effort_input(dialog, AgentRole.TESTER)
@@ -3886,7 +3885,7 @@ async def test_project_model_settings_dialog_effort_placeholders_mirror_chain(
         await pilot.pause()
         assert _pms_effort_placeholder(dialog, AgentRole.TESTER) == "minimal"
         tester_hint = dialog.query_one("#pms-effort-hint-tester")
-        assert "override: minimal" in str(tester_hint.render())
+        assert not str(tester_hint.render()).strip()
         assert _pms_placeholder(dialog, AgentRole.TESTER) == "8192"
         tester_effort.value = ""
         await pilot.pause()
@@ -3933,11 +3932,12 @@ async def test_project_model_settings_dialog_effort_invalid_and_none_coercion(
         assert isinstance(app.screen, ProjectModelSettingsDialog)
         assert store.load().role_reasoning_effort == {}
 
-        # "none" coerces to the off sentinel and persists as "off".
+        # "none" coerces to the off sentinel and persists as "off"; the
+        # hint returns to its quiet (empty) state.
         _pms_effort_input(dialog, AgentRole.RESOLVER).value = "NONE"
         await pilot.pause()
         assert not hint.has_class("error")
-        assert "override: off" in str(hint.render())
+        assert not str(hint.render()).strip()
         dialog.query_one("#pms-apply", Button).press()
         await pilot.pause()
         assert store.load().role_reasoning_effort == {"resolver": "off"}
@@ -4092,9 +4092,10 @@ async def test_project_model_dialog_preview_follows_draft_model_effort(
         await pilot.pause()
         assert _pms_placeholder(dialog, AgentRole.CODING) == "32768"
         assert _pms_placeholder(dialog, AgentRole.SUBAGENT) == "32768"
-        # The inherit hint names the live effective value too.
+        # The quiet hint carries nothing — the placeholder names the
+        # live effective value.
         hint = dialog.query_one("#pms-hint-coding", Static)
-        assert "32768" in str(hint.render())
+        assert not str(hint.render()).strip()
 
         select.value = "local-swap/plain"
         await pilot.pause()

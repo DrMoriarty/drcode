@@ -43,6 +43,7 @@ from .models import (
     GoalStatus,
     GoalType,
     PendingInput,
+    PrincipleStatus,
     Task,
     TaskEvent,
     TaskKind,
@@ -87,6 +88,7 @@ __all__ = [
     "_todo_update",
     "_track_edited_file",
     "_update_goal",
+    "_update_principle",
     "eviction_dynamic_instructions",
     "goals_dynamic_instructions",
     "goals_instructions",
@@ -1020,6 +1022,115 @@ def _read_principle(deps: AgentDeps | TesterDeps, principle_id: str) -> str:
     lines.append("")
     lines.append(_PRINCIPLE_STATUS_RULE)
     return "\n".join(lines)
+
+
+def _parse_principle_status(value: str) -> PrincipleStatus:
+    """Parse a principle status coming from the model; a bad value raises
+    ValueError (→ ModelRetry via _run_tool) naming the valid ones — the
+    same fixable-mistake contract as the goal-status parser above."""
+    normalized = value.strip().lower()
+    try:
+        return PrincipleStatus(normalized)
+    except ValueError:
+        valid = ", ".join(s.value for s in PrincipleStatus)
+        raise ValueError(
+            f"invalid principle status: {value!r} — expected one of: {valid}"
+        ) from None
+
+
+#: The refusal _update_principle returns (as ValueError → ModelRetry) when
+#: the call carries no verbatim user answer: a status/wording move is a
+#: HUMAN decision (see PrincipleStatus / PrincipleStore.update_status) —
+#: the agent proposes (via ask_clarifying_question), the user decides, the
+#: agent transcribes. Never the other way round.
+_PRINCIPLE_TRANSCRIPTION_REFUSAL = (
+    "update_principle refused: a principle's status or wording changes"
+    " ONLY as a verbatim transcription of the user's explicit answer."
+    " First ask the user via ask_clarifying_question (or act on their"
+    " direct instruction), then call update_principle again with their"
+    " answer — their own words and decision — in `user_answer`."
+    " Your own analysis, proposal or recommendation never justifies a"
+    " change."
+)
+
+
+def _update_principle(
+    deps: AgentDeps,
+    principle_id: str,
+    *,
+    user_answer: str,
+    status: str | None = None,
+    title: str | None = None,
+    body: str | None = None,
+) -> str:
+    """Agent-side change of ONE principle's lifecycle state and/or wording
+    (research role only, stage 3 of the principles feature — the review
+    cycle).
+
+    The TRANSCRIPTION RULE is structural here, not just prose: `user_answer`
+    (the verbatim user answer to the agent's ask_clarifying_question or the
+    user's direct instruction) is REQUIRED and must be non-empty — an
+    otherwise-valid call without it is refused (ValueError → ModelRetry),
+    so the agent can never move a status on its own initiative. The
+    intended moves are proposed→accepted (the user confirms a proposal),
+    accepted→under_review (the user opens a revision) and →deprecated (the
+    user retires the rule); any explicit user decision is transcribed as
+    given — the store itself never second-guesses.
+
+    `status`/`title`/`body` are optional; a blank `title` is treated as
+    absent (the same no-op guard as _update_goal). Raises ValueError (→
+    ModelRetry via _run_tool) for an unknown id, a bad status, a missing
+    user answer and a no-op call. Content goes through PrincipleStore.update
+    (the tracked file), status through update_status (the gitignored
+    sidecar) — a status move never dirties a team's checkout. Every change
+    is logged as a service event with the user's answer excerpt — the user
+    sees every agent-made principle change, never silently."""
+    answer = (user_answer or "").strip()
+    if not answer:
+        raise ValueError(_PRINCIPLE_TRANSCRIPTION_REFUSAL)
+    store = deps.manager.principles
+    principle_id = principle_id.strip()
+    try:
+        store.get(principle_id)
+    except KeyError:
+        known = ", ".join(sorted(store.principles)) or "(none)"
+        raise ValueError(
+            f"unknown principle id: {principle_id}. Known principles: {known}"
+        ) from None
+    parsed_status = _parse_principle_status(status) if status is not None else None
+    new_title = title.strip() if isinstance(title, str) and title.strip() else None
+    new_body = body if isinstance(body, str) and body.strip() else None
+    if parsed_status is None and new_title is None and new_body is None:
+        raise ValueError(
+            "update_principle: nothing to change — pass a status and/or"
+            " title/body, plus the user's verbatim answer in `user_answer`."
+        )
+    changes: list[str] = []
+    if new_title is not None or new_body is not None:
+        fields: dict[str, object] = {}
+        if new_title is not None:
+            fields["title"] = new_title
+            changes.append("формулировка")
+        if new_body is not None:
+            fields["body"] = new_body
+            changes.append("текст")
+        store.update(principle_id, **fields)
+    if parsed_status is not None:
+        store.update_status(principle_id, parsed_status)
+        changes.append(f"статус → {parsed_status.value}")
+    principle = store.get(principle_id)
+    excerpt = answer if len(answer) <= 120 else answer[:119] + "…"
+    log_service_event(
+        deps,
+        "principle",
+        f"принцип [{principle.id}] «{principle.title_display}»: "
+        f"{', '.join(changes)} (по ответу пользователя: «{excerpt}»)",
+    )
+    return (
+        f"Principle [{principle.id}] updated ({', '.join(changes)}); "
+        f"current state: ({principle.status.value}) {principle.title_display}."
+        f" Transcribed from the user's answer: «{excerpt}»"
+    )
 
 
 _GOAL_TYPES = ", ".join(t.value for t in GoalType)

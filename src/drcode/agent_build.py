@@ -46,6 +46,7 @@ from .agent_tools import (
     _todo_update,
     _track_edited_file,
     _update_goal,
+    _update_principle,
     eviction_dynamic_instructions,
     goals_dynamic_instructions,
     load_agents_md,
@@ -1445,6 +1446,48 @@ def build_agent(
             a verbatim transcription of the user's explicit answer; never
             on your own initiative."""
             return await _run_tool(_read_principle, ctx.deps, principle_id)
+
+        # The review-cycle mutation (stage 3): the ONLY write tool of the
+        # principles registry, research-only. The transcription rule is
+        # STRUCTURAL — the tool body refuses (ModelRetry) any call without
+        # the user's verbatim answer, so an agent initiative can never move
+        # a status; both the description and the system prompt say so too.
+        @agent.tool
+        async def update_principle(
+            ctx: RunContext[AgentDeps],
+            principle_id: str,
+            user_answer: str,
+            status: str | None = None,
+            title: str | None = None,
+            body: str | None = None,
+        ) -> str:
+            """Change ONE architecture principle — its lifecycle status
+            and/or its wording (`title`/`body`). `principle_id` is the
+            short id from list_principles; `status` is one of
+            proposed/accepted/under_review/deprecated (the intended moves:
+            proposed→accepted when the user confirms a proposal,
+            accepted→under_review when they open a revision, →deprecated
+            when they retire the rule). Pass what changes; everything
+            omitted stays as it is.
+            IMPORTANT — transcription rule: call this tool ONLY as a
+            verbatim transcription of the user's explicit decision —
+            `user_answer` MUST carry the user's own answer (their click in
+            the ask_clarifying_question you posed, or their direct
+            instruction), and the tool REFUSES to run without it. Never
+            propose, choose or apply a change on your own initiative, and
+            never infer one from your own analysis: you propose, the user
+            decides, you transcribe. Every change is logged into the
+            chat's service events together with the user's answer — never
+            silent."""
+            return await _run_tool(
+                _update_principle,
+                ctx.deps,
+                principle_id,
+                user_answer=user_answer,
+                status=status,
+                title=title,
+                body=body,
+            )
 
         # Managed web reading (project setting web_fetch_mode): registered
         # ONLY for the research agent and ONLY when the mode is not off —

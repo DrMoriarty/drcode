@@ -1,0 +1,10 @@
+{
+  "id": "e208b8cf",
+  "title": "Этап 1: реестр принципов — стор и инструменты",
+  "description": "Стор .drcode/architecture/ по образцу goals.py: JSON на принцип, статусы proposed/accepted/under_review/deprecated, инструменты list/read для research-агента, тесты.",
+  "notes": "Этап 1 (стор .drcode/architecture/ по образцу goals.py: JSON на принцип, статусы proposed/accepted/under_review/deprecated, инструменты list/read для research-агента, тесты). Утверждённые решения, относящиеся к этому этапу:\n\n- **Файлы принципов коммитятся в репозиторий** (не в .gitignore) — распространение на всех участников. Carve-out в `gitignore.py`: `.drcode/` сейчас игнорируется принудительно, нужно исключение для `.drcode/architecture/*.json`; state-sidecar (runtime-состояние) остаётся gitignored.\n- **Физическое удаление файла принципа из проекта вручную не должно ломать ничего**: missing/corrupted файл → never fatal, по образцу goals (corrupted → .bak, никогда не крашит); UI и инструменты переживают отсутствующий файл.\n- Смена статуса агентом в инструментах — только как дословная транскрипция ответа пользователя (решение 7 родительской цели).",
+  "type": "milestone",
+  "parent_id": "90cf9dec",
+  "order": 0,
+  "created_at": "2026-12-07T10:58:25.528848Z"
+}

@@ -1,0 +1,10 @@
+{
+  "id": "7f434ca3",
+  "title": "Этап 2: инъекция дайджеста и проверка тестером",
+  "description": "Дайджест принятых принципов статичным блоком рядом с AGENTS.md (coding/tester/research), инструмент read_principle, проверка соблюдения тестером с возвратом на доработку через существующую requeue-механику.",
+  "notes": "Этап 2 (дайджест статичным блоком рядом с AGENTS.md для coding/tester/research, read_principle, проверка тестером через requeue). Утверждённые решения, относящиеся к этому этапу:\n\n- **Настройка уровня проекта** (`principles_mode`): default **OFF**; **авто-ON**, если `.drcode/architecture/` уже содержит файлы принципов. Паттерн: enum с label/description + *_OPTIONS в settings.py, пикер в settings-палитре, строка в AgentRuntimeDialog, hints в task_settings_hints («дайджест включён, реестр пуст»; «mode=off, но есть proposed/accepted — они не действуют»).\n- Дайджест строится только из `accepted` + `under_review`.\n- **Тестер фиксирует нарушение принципа в поисковом виде** — не только текстом report: например service event вида «principle violation: <id> <title>» (search_task_history индексирует service events, включая задачи уже исправленные/COMPLETED). Полный вердикт тестера никуда дополнительно не пишется — только эта точечная информация о нарушении. Это данные для этапа 3 (сбор нарушений research-агентом).\n- Обрезка дайджеста при переполнении — с сервисным событием пользователю.",
+  "type": "milestone",
+  "parent_id": "90cf9dec",
+  "order": 1,
+  "created_at": "2026-12-07T10:58:30.333518Z"
+}

@@ -183,6 +183,37 @@ def test_completed_tasks_are_ignored(manager: TaskManager) -> None:
     )
 
 
+def test_hold_tasks_are_ignored(manager: TaskManager) -> None:
+    """A task on hold is parked by the user: it must not appear in the
+    automatic dependency recommendation — the new task would otherwise
+    be chained to work with no scheduled start."""
+    held = manager.create("Parked work", "Touched src/drcode/core/pipeline_resolver.py")
+    held.status = TaskStatus.HOLD
+    assert (
+        find_file_overlaps(
+            manager.tasks,
+            "Fix src/drcode/core/pipeline_resolver.py",
+            exclude_id="nonexistent",
+        )
+        == []
+    )
+
+
+def test_other_unfinished_statuses_still_warn(manager: TaskManager) -> None:
+    """The hold exclusion is narrow: QUEUED/DRAFT/ACTIVE/TESTING tasks
+    keep triggering the recommendation."""
+    queued = manager.create("Queue work", "Touched src/drcode/core/pipeline_resolver.py")
+    queued.status = TaskStatus.QUEUED
+    draft = manager.create("Draft work", "Touched src/drcode/merge_resolver.py")
+    draft.status = TaskStatus.DRAFT
+    overlaps = find_file_overlaps(
+        manager.tasks,
+        "Fix src/drcode/core/pipeline_resolver.py and merge_resolver.py",
+        exclude_id="nonexistent",
+    )
+    assert [o.task_id for o in overlaps] == [queued.id, draft.id]
+
+
 def test_depends_on_tasks_are_excluded(manager: TaskManager) -> None:
     other = manager.create("First feature", "Edit src/drcode/merge_resolver.py")
     overlaps = find_file_overlaps(

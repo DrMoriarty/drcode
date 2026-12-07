@@ -103,6 +103,11 @@ def paths_overlap(a: str, b: str) -> bool:
 MAX_WARNED_TASKS = 3
 MAX_WARNED_FILES = 5
 
+# Task statuses the scan never reports: COMPLETED (the work is merged) and
+# HOLD (parked by the user — a dependency recommendation against a held task
+# would chain the new task to work with no scheduled start).
+_EXCLUDED_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.HOLD})
+
 
 @dataclass
 class TaskFileOverlap:
@@ -135,11 +140,13 @@ def find_file_overlaps(
     depends_on: list[str] | None = None,
     exclude_ids: list[str] | None = None,
 ) -> list[TaskFileOverlap]:
-    """Unfinished tasks (any status but COMPLETED) whose description or
-    tracked `edited_files` share path tokens with `description`.
-
-    The new task never matches itself (`exclude_id`), tasks it already
-    declared as `depends_on` are skipped (a declared dependency is
+    """Tasks whose description or tracked `edited_files` share path
+    tokens with `description`, EXCLUDING the ones that cannot act on the
+    advice: COMPLETED tasks (work already merged) and tasks on hold
+    (parked by the user — a `depends_on` recommendation against them
+    would block the new task on work nobody scheduled). Also skipped
+    are the new task itself (`exclude_id`), tasks it already declared
+    as `depends_on` (a declared dependency is
     exactly the mitigation this scan recommends) — as are the extra
     `exclude_ids` (e.g. the task the creating agent's own run serves:
     a research run filing a report about the files it is studying must
@@ -151,7 +158,7 @@ def find_file_overlaps(
     excluded = {exclude_id, *(depends_on or []), *(exclude_ids or [])}
     overlaps: list[TaskFileOverlap] = []
     for task_id, task in tasks.items():
-        if task_id in excluded or task.status is TaskStatus.COMPLETED:
+        if task_id in excluded or task.status in _EXCLUDED_STATUSES:
             continue
         existing = set(extract_path_tokens(" \n".join(_task_description_texts(task))))
         existing.update(normalize_path_token(p) for p in task.edited_files)

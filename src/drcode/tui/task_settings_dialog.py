@@ -381,6 +381,31 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         assert isinstance(app, DrCodeApp)
         return app
 
+    def _compaction_model_differs(self) -> bool:
+        """The live model-equality verdict of the background-compaction
+        gate (`core/pipeline_compaction._maybe_start_background_compaction`):
+        the feature activates only when the resolved COMPACTION model
+        exists and differs from every serving role's model (coding and
+        research — the only roles serving a main transcript; the research
+        key already falls back to the coding model). False = the gate
+        would refuse to start a background summarization → the runtime
+        hint stays visible."""
+        from ..providers import AgentRole
+
+        app = self._drcode_app()
+        comp_key = app.resolved_model_key(AgentRole.COMPACTION)
+        if not comp_key:
+            return False
+        serve_keys = {
+            app.resolved_model_key(AgentRole.CODING),
+            app.resolved_model_key(AgentRole.RESEARCH),
+        }
+        if "" in serve_keys:
+            # A serving role resolves to nothing — the gate returns early
+            # for its tasks; the condition does not hold.
+            return False
+        return comp_key not in serve_keys
+
     def on_mount(self) -> None:
         if self._git_available is None:
             app = self._drcode_app()
@@ -418,6 +443,7 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
             self._draft,
             git_available=bool(self._git_available),
             subagent_usage=self._subagent_usage,
+            compaction_model_differs=self._compaction_model_differs(),
         )
         panel = self.query_one("#ts-hints", Vertical)
         self._fixes = {}

@@ -1156,6 +1156,7 @@ def task_settings_hints(
     *,
     git_available: bool,
     subagent_usage: SubagentUsageSummary | None = None,
+    compaction_model_differs: bool | None = None,
 ) -> list[SettingsHint]:
     """The single source of the coupling rules between the task-management
     settings — every combination the UI/startup warnings must tell the
@@ -1165,6 +1166,15 @@ def task_settings_hints(
     Pure: reads `draft` (and the git availability of the project plus the
     optional subagent-usage counts), never mutates it; fixes are separate
     callables the user opts into.
+
+    `compaction_model_differs` carries the LIVE model-equality check of
+    the background-compaction gate (the resolved COMPACTION model exists
+    and differs from every serving role's model — coding / research;
+    mirrors `_maybe_start_background_compaction`): the runtime hint is
+    shown ONLY when that condition does NOT hold (same model, or the
+    compaction role unresolved — the feature cannot activate). None =
+    the caller could not verify the resolution → the hint stays
+    (fail-open, the historical behavior).
     """
     hints: list[SettingsHint] = []
     isolated = draft.task_isolation is TaskIsolation.WORKTREE
@@ -1203,11 +1213,11 @@ def task_settings_hints(
 
     # -- background compaction needs a DIFFERENT compaction model -------------
     # The model-equality condition itself is checked live by the pipeline
-    # gate (per task role, against the resolved configs — a static hint
-    # cannot see them); here only the requirement itself is spelled out,
-    # so a user who turns the flag on without a dedicated summarizer
-    # model knows why nothing changes.
-    if draft.background_compaction:
+    # gate (per task role, against the resolved configs); the caller passes
+    # the verdict in as `compaction_model_differs`, so the hint appears
+    # only when the condition does NOT hold — a user whose compaction
+    # model already differs never sees it.
+    if draft.background_compaction and not compaction_model_differs:
         hints.append(
             SettingsHint(
                 severity="info",

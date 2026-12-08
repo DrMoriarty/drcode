@@ -91,28 +91,47 @@ include = ["src/drcode/prompts/**", "src/drcode/mcp/mcp-servers.json.example"]
 
 [dependency-groups]
 dev = [
-    "pyright[nodejs]>=1.1.414",
-    "pytest>=9.1.1",
-    "pytest-asyncio>=1.4.0",
-    "pytest-xdist>=3.8",
-    "ruff>=0.17.1",
+    # Typechecker: the 1.1.x line is continuous; a 1.2 would be the first
+    # untested jump — new diagnostics/rules could fail the gate unread.
+    "pyright[nodejs]>=1.1.414,<1.2",
+    # Test runner: majors historically break plugin/fixture APIs (8.x → 9.x
+    # did); verified at 9.1.1.
+    "pytest>=9.1.1,<10",
+    # asyncio plugin: its majors (0.x → 1.x) rewired the event-loop/fixture
+    # API wholesale; verified at 1.4.0.
+    "pytest-asyncio>=1.4.0,<2",
+    # xdist: majors change worker/communication protocol; verified at 3.8.0.
+    "pytest-xdist>=3.8,<4",
+    # 0.x package: every minor adds/moves lint rules and can flip the
+    # formatting of untouched code; verified at 0.17.1 — capped at the
+    # next minor.
+    "ruff>=0.17.1,<0.18",
     # aiohttp backs the desktop shell's ws/pty bridge (desktop/server.py)
     # AND its tests; it is pure-python and light, so it lives in `dev` —
     # the default `uv sync` (core+dev) must be able to collect the whole
     # test suite, including tests/test_desktop.py. pywebview/PyGObject
     # stay desktop-only (platform-heavy GTK/native stacks).
-    "aiohttp>=3.9",
+    # Verified at 3.14.5; cap before the next major — aiohttp majors are
+    # breaking by design (3.x already dropped whole APIs).
+    "aiohttp>=3.9,<4",
     # Pure-python imports the desktop shell's sources need for TYPE
     # CHECKING (`uv run pyright` is part of the default gate, and it
     # resolves imports against this venv): pywebview (no platform extras
     # here — desktop adds the GTK backend) and Pillow (used only by
     # desktop/packaging.py icon generation). Without them a default-
     # synced env reports unresolved imports in desktop/.
-    "pywebview>=5.4",
-    "Pillow>=10.0",
+    # Major 6 is already on PyPI but the desktop shell was only exercised
+    # on 5.x — capped below 6 until 6.x compatibility is verified by a
+    # dedicated task. Verified at 5.4.
+    "pywebview>=5.4,<6",
+    # Verified at 13.0.0; Pillow majors routinely REMOVE deprecated APIs
+    # (Image constants, mode handling) — capped before the next major.
+    "Pillow>=10.0,<14",
 ]
 build = [
-    "pyinstaller>=6.10",
+    # Verified at 6.22.3; cap before the next major — PyInstaller majors
+    # change bundle layout/spec semantics (drcode.spec depends on both).
+    "pyinstaller>=6.10,<7",
 ]
 # DrCode Desktop shell (pywebview window + aiohttp ws/pty bridge).
 # Dev/build: `uv sync --group desktop --group build`.
@@ -120,8 +139,11 @@ build = [
 # 3.52 so it builds against libgirepository-1.0 (present on every
 # supported runner/dist), not the girepository-2.0 the newer releases need.
 desktop = [
-    "pywebview>=5.4; sys_platform == 'darwin'",
-    "pywebview[gtk]>=5.4; sys_platform == 'linux'",
+    # Major 6 unverified against the shell (see the dev-group note) —
+    # capped below 6 until checked.
+    "pywebview>=5.4,<6; sys_platform == 'darwin'",
+    "pywebview[gtk]>=5.4,<6; sys_platform == 'linux'",
     "PyGObject>=3.42,<3.52; sys_platform == 'linux'",
-    "Pillow>=10.0",
+    # Same Pillow cap as the dev group (majors remove deprecated APIs).
+    "Pillow>=10.0,<14",
 ]

@@ -729,22 +729,22 @@ requires-dist = [
 provides-extras = ["voice"]
 
 [package.metadata.requires-dev]
-build = [{ name = "pyinstaller", specifier = ">=6.10" }]
+build = [{ name = "pyinstaller", specifier = ">=6.10,<7" }]
 desktop = [
-    { name = "pillow", specifier = ">=10.0" },
+    { name = "pillow", specifier = ">=10.0,<14" },
     { name = "pygobject", marker = "sys_platform == 'linux'", specifier = ">=3.42,<3.52" },
-    { name = "pywebview", marker = "sys_platform == 'darwin'", specifier = ">=5.4" },
-    { name = "pywebview", extras = ["gtk"], marker = "sys_platform == 'linux'", specifier = ">=5.4" },
+    { name = "pywebview", marker = "sys_platform == 'darwin'", specifier = ">=5.4,<6" },
+    { name = "pywebview", extras = ["gtk"], marker = "sys_platform == 'linux'", specifier = ">=5.4,<6" },
 ]
 dev = [
-    { name = "aiohttp", specifier = ">=3.9" },
-    { name = "pillow", specifier = ">=10.0" },
-    { name = "pyright", extras = ["nodejs"], specifier = ">=1.1.414" },
-    { name = "pytest", specifier = ">=9.1.1" },
-    { name = "pytest-asyncio", specifier = ">=1.4.0" },
-    { name = "pytest-xdist", specifier = ">=3.8" },
-    { name = "pywebview", specifier = ">=5.4" },
-    { name = "ruff", specifier = ">=0.17.1" },
+    { name = "aiohttp", specifier = ">=3.9,<4" },
+    { name = "pillow", specifier = ">=10.0,<14" },
+    { name = "pyright", extras = ["nodejs"], specifier = ">=1.1.414,<1.2" },
+    { name = "pytest", specifier = ">=9.1.1,<10" },
+    { name = "pytest-asyncio", specifier = ">=1.4.0,<2" },
+    { name = "pytest-xdist", specifier = ">=3.8,<4" },
+    { name = "pywebview", specifier = ">=5.4,<6" },
+    { name = "ruff", specifier = ">=0.17.1,<0.18" },
 ]
 
 [[package]]

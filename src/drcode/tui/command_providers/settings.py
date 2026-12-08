@@ -38,7 +38,6 @@ from ...settings import (
     GIT_POLICY_OPTIONS,
     ISOLATION_OPTIONS,
     PARALLEL_TASKS_OPTIONS,
-    PRINCIPLES_MODE_OPTIONS,
     RETENTION_OPTIONS,
     STALL_NUDGE_OPTIONS,
     SUBAGENTS_OPTIONS,
@@ -231,7 +230,6 @@ class SettingsPalette(CommandPalette):
         "GitHub integration:",
         "Notifications:",
         "Voice:",
-        "Principles digest:",
         "Maximize",
         "Minimize",
         "Screenshot",
@@ -487,14 +485,6 @@ class ProjectSettingsCommandsProvider(CommandListProvider):
                 "Speech recognition (push-to-talk dictation into the "
                 "input fields) and spoken announcements, via an "
                 "OpenAI-compatible audio API (project setting)",
-            ),
-            CommandEntry(
-                f"Principles digest: {app.settings.principles_mode.label}",
-                app.action_change_principles_mode,
-                "Inject the accepted architecture-principles digest "
-                "(.drcode/architecture/) next to AGENTS.md into the "
-                "coding/tester/research agents; the tester enforces it "
-                "(project setting)",
             ),
         ]
 
@@ -754,30 +744,6 @@ class SubagentsResearcherOptionsProvider(CommandListProvider):
             )
             for count in SUBAGENTS_OPTIONS
         ]
-
-
-class PrinciplesModeOptionsProvider(CommandListProvider):
-    """Options of the "Principles digest" setting (auto / on / off).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option
-    to apply it immediately, Escape keeps the current one. The active
-    option is marked with "(current)"; each entry's help text comes from
-    the mode itself (`PrinciplesMode.description`), so the palette and
-    the Agent-runtime dialog explain the modes identically.
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.principles_mode
-        entries: list[CommandEntry] = []
-        for mode in PRINCIPLES_MODE_OPTIONS:
-            marked = _marked_option(
-                mode.label,
-                mode is current,
-                partial(app.action_set_principles_mode, mode),
-            )
-            entries.append(marked._replace(help=mode.description))
-        return entries
 
 
 class WebFetchModeOptionsProvider(CommandListProvider):

@@ -27,6 +27,7 @@ from ..models import (
     VerificationStatus,
 )
 from ..providers import AgentRole
+from ..settings import PrinciplesMode
 from .sidebar import TaskItem
 from .state import DrCodeState
 
@@ -602,19 +603,26 @@ class SidebarLayer(DrCodeState):
 
         # -- PRINCIPLES section ---------------------------------------------------
         # Built BEFORE the GOALS block: the principles sit at the very top
-        # of the sidebar, above the goals. Unlike the pipeline sections the
-        # block is folded away entirely while the registry is empty (a
-        # project that never adopted the principles should see no dead
-        # header) — the first principle makes the header appear. Only the
-        # principles IN FORCE are listed: accepted ("активные") and
-        # under_review ("на рассмотрении"), visually distinct; proposed
-        # and deprecated ones live on the PrinciplesScreen only. The
-        # resync from disk first is the never-fatal point: a principle
-        # file deleted or corrupted by hand simply drops out (a corrupted
-        # file is parked as .json.bak by the store) — the sidebar never
-        # crashes on the registry.
+        # of the sidebar, above the goals. Visibility follows the project's
+        # `principles_mode` (not merely the registry's contents): ON keeps
+        # the block visible ALWAYS — even over an empty registry the
+        # header `PRINCIPLES (0)` plus the `→ all principles…` row render,
+        # so the management screen stays reachable while principles are
+        # enabled (mirroring the never-hidden GOALS block); AUTO is the
+        # historical behaviour — the block appears only once the registry
+        # is non-empty; OFF hides it entirely. Only the principles IN
+        # FORCE are listed: accepted ("активные") and under_review ("на
+        # рассмотрении"), visually distinct; proposed and deprecated ones
+        # live on the PrinciplesScreen only. The resync from disk first is
+        # the never-fatal point: a principle file deleted or corrupted by
+        # hand simply drops out (a corrupted file is parked as .json.bak
+        # by the store) — the sidebar never crashes on the registry.
         self.manager.principles.load_all()
-        if self.manager.principles.principles:
+        mode = self.app.settings.principles_mode
+        show_principles = mode is PrinciplesMode.ON or (
+            mode is PrinciplesMode.AUTO and self.manager.principles.principles
+        )
+        if show_principles:
             principles_rows = self._principles_section_rows()
             keys.add(("header", "PRINCIPLES"))
             items.append(
@@ -627,6 +635,9 @@ class SidebarLayer(DrCodeState):
                 )
             )
             if "PRINCIPLES" not in self._collapsed_sections:
+                # The principle rows come from the registry alone: over an
+                # empty registry (possible in ON mode) only the header and
+                # the open-row render.
                 for principle in principles_rows:
                     keys.add(("principle", principle.id))
                     items.append(

@@ -5,6 +5,7 @@ from typing import ClassVar, cast
 from textual import events
 from textual.binding import Binding
 from textual.geometry import Offset
+from textual.widget import Widget
 from textual.widgets import Label, ListItem, ListView
 
 
@@ -22,12 +23,19 @@ class TaskItem(ListItem):
         principle_id: str | None = None,
         principles_open: bool = False,
         more_section: str | None = None,
+        content: Widget | None = None,
     ) -> None:
-        label = Label(text, classes="section-header" if header else "task-item")
-        super().__init__(label)
+        if content is None:
+            label = Label(text, classes="section-header" if header else "task-item")
+            super().__init__(label)
+            self._label: Label | None = label
+        else:
+            # A pre-composed body (the PrinciplesScreen's title+status
+            # row): mounted as-is, no single label to rewrite in place.
+            super().__init__(content)
+            self._label = None
         self.task_id = task_id
         self.text = text
-        self._label = label
         # For section headers: the collapsible category they belong to
         # (None on task rows). Enter/space/click on a header toggles it.
         self.section = section
@@ -58,7 +66,8 @@ class TaskItem(ListItem):
         mounted rows and rewrites only the changed labels — a full
         clear-and-remount of a few hundred rows costs a visible freeze."""
         self.text = text
-        self._label.update(text)
+        if self._label is not None:
+            self._label.update(text)
 
 
 class Sidebar(ListView):

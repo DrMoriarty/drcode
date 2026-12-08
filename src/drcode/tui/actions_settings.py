@@ -172,17 +172,20 @@ class SettingsLayer(DrCodeState):
     def action_open_project_environment(self) -> None:
         """Open the "Project environment…" dialog: the project
         INFRASTRUCTURE preferences (workflow preset, task isolation,
-        worktrees, retention, git policies, keep-awake) in one modal
-        form with live coupling hints and atomic Apply. Runs as the
-        callback of a palette entry — the palette has already dismissed
-        itself by the time this executes, so pushing the dialog is
-        safe."""
+        worktrees, retention, git policies, keep-awake, the MCP server
+        and the principles digest) in one modal form with live coupling
+        hints and atomic Apply. Runs as the callback of a palette entry —
+        the palette has already dismissed itself by the time this
+        executes, so pushing the dialog is safe."""
         if isinstance(self.screen, CommandPalette):
             return
         from .task_settings_dialog import ProjectEnvironmentDialog
 
         self.push_screen(
-            ProjectEnvironmentDialog(self.settings),
+            ProjectEnvironmentDialog(
+                self.settings,
+                principles_registry=self._principles_registry_summary(),
+            ),
             self._task_settings_done,
         )
 
@@ -201,7 +204,6 @@ class SettingsLayer(DrCodeState):
             AgentRuntimeDialog(
                 self.settings,
                 subagent_usage=self._subagent_usage_summary(),
-                principles_registry=self._principles_registry_summary(),
             ),
             self._task_settings_done,
         )
@@ -405,8 +407,8 @@ class SettingsLayer(DrCodeState):
 
     def _principles_registry_summary(self) -> PrinciplesRegistrySummary:
         """Per-status counts of the live principle registry for the
-        Agent-runtime dialog's principles hints (a read-only view of
-        `manager.principles`)."""
+        Project-environment dialog's principles hints (a read-only view
+        of `manager.principles`)."""
         from ..models import PrincipleStatus
 
         counts = dict.fromkeys(PrincipleStatus, 0)

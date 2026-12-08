@@ -4486,6 +4486,7 @@ async def test_settings_menu_task_settings_entries(app: DrCodeApp) -> None:
             "#ts-retention",
             "#ts-keep-awake",
             "#ts-mcp-enabled",
+            "#ts-principles-mode",
         ):
             assert dialog.query_one(selector)
         assert dialog.query_one("#ts-keep-awake", RadioButton).value is (
@@ -4502,6 +4503,7 @@ async def test_settings_menu_task_settings_entries(app: DrCodeApp) -> None:
             "Workflow preset",
             "Workflow",
             "Git",
+            "Principles digest",
         ]
         await pilot.press("escape")
         await pilot.pause()
@@ -4516,7 +4518,6 @@ async def test_settings_menu_task_settings_entries(app: DrCodeApp) -> None:
             "#ts-subagents-researcher",
             "#ts-web-fetch-mode",
             "#ts-code-index-mode",
-            "#ts-principles-mode",
             "#ts-verification",
             "#ts-dev-rounds",
             "#ts-nudge",
@@ -4539,7 +4540,6 @@ async def test_settings_menu_task_settings_entries(app: DrCodeApp) -> None:
             "Subagents",
             "Research web fetch",
             "Code index",
-            "Principles digest",
             "Context management",
             "Testing",
             "Agent behavior",

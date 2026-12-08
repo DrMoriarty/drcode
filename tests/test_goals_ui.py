@@ -21,6 +21,7 @@ from textual.widgets import Button, Checkbox, Input, ListView, Static, TextArea
 from drcode.models import GoalStatus, GoalType, TaskKind, TaskStatus
 from drcode.tui.app import DrCodeApp
 from drcode.tui.goal_screen import (
+    FILTERS,
     GoalAssignPicker,
     GoalCaptureResult,
     GoalEditScreen,
@@ -181,6 +182,53 @@ def _tree_cursor_landed(screen: GoalScreen) -> bool:
     tree = screen.query("#goal-tree")
     first = tree.first() if tree else None
     return isinstance(first, ListView) and isinstance(first.highlighted_child, TaskItem)
+
+
+_FILTER_COLORS: dict[str, str] = {
+    "active": "green",
+    "ideas": "cyan",
+    "done": "yellow",
+    "archived": "magenta",
+}
+
+
+def _top_label_spans(screen: GoalScreen) -> list:
+    """The style spans of the rendered #goal-screen-top-label content."""
+    from textual.content import Content
+
+    rendered = screen.query_one("#goal-screen-top-label", Static).render()
+    assert isinstance(rendered, Content)
+    return list(rendered.spans)
+
+
+async def test_goal_screen_top_label_filter_markup(app: DrCodeApp) -> None:
+    """The header's filter value is colored per status and never shows
+    literal markup tags: the label is built with markup enabled (the
+    colored value rides rich markup — a markup=False Static would print
+    the [green]…[/] tags verbatim). "all" stays plain."""
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        screen = _open_screen(app)
+        await pilot.pause()
+        assert screen._filter == "active"
+        for _ in range(len(FILTERS)):
+            value = screen._filter
+            plain = screen.query_one(
+                "#goal-screen-top-label", Static
+            ).render().plain  # type: ignore[union-attr]
+            # No markup tag ever leaks as literal text.
+            assert "[" not in plain and "]" not in plain
+            color = _FILTER_COLORS.get(value)
+            spans = _top_label_spans(screen)
+            if color is None:  # "all" — deliberately uncolored
+                assert not spans, f"filter={value!r}: unexpected spans {spans}"
+            else:
+                assert value in plain, f"filter={value!r} missing from {plain!r}"
+                assert any(
+                    s.style == color for s in spans
+                ), f"filter={value!r}: no {color} span in {spans}"
+            await pilot.press("f")
+            await pilot.pause()
 
 
 def _screen_ready(app: DrCodeApp, screen_type, selector: str) -> bool:

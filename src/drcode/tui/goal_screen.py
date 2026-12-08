@@ -829,7 +829,10 @@ class GoalScreen(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="goal-screen-dialog"):
             with Horizontal(id="goal-screen-top"):
-                yield Static("", id="goal-screen-top-label", markup=False)
+                # Markup stays ON: the label carries only the fixed filter
+                # names and counts, no user text — the colored filter value
+                # in _update_top relies on rich markup being parsed.
+                yield Static("", id="goal-screen-top-label")
                 yield Button(
                     "→",
                     id="goal-tree-expand",
@@ -889,11 +892,21 @@ class GoalScreen(ModalScreen[None]):
         self._rebuild()
         self.query_one("#goal-tree", ListView).focus()
 
+    _FILTER_MARKUP: ClassVar[dict[str, str]] = {
+        # The top-line filter value: each status gets its own color so it
+        # separates from the surrounding text; "all" stays plain.
+        "active": "[green]active[/]",
+        "ideas": "[cyan]ideas[/]",
+        "done": "[yellow]done[/]",
+        "archived": "[magenta]archived[/]",
+    }
+
     def _update_top(self) -> None:
         rows = self._visible_rows()
         total = len(self._app().manager.goals.goals)
+        filter_markup = self._FILTER_MARKUP.get(self._filter, self._filter)
         self.query_one("#goal-screen-top-label", Static).update(
-            f"filter: {self._filter} — {len(rows)} shown of {total} goal(s) "
+            f"filter: {filter_markup} — {len(rows)} shown of {total} goal(s) "
             "(f cycles the filter)"
         )
 

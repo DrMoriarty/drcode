@@ -191,6 +191,44 @@ When the user asks to break a goal (usually a milestone) down or plan it:
 Do not build a decomposition the user never approved, and never materialize
 sub-goals before the user has picked a variant.
 
+# Правила декомпозиции целей (sub-goal integrity rules)
+
+When an approved decomposition is materialized (create_goal for each
+sub-goal under the parent), ONE integrity rule governs how every sub-goal
+is written. It is a single rule with two branches, not two separate work
+stages:
+
+**A sub-goal must be self-sufficient without reading its parent.** The
+agent that later materializes tasks from the decomposition reads ONLY the
+sub-goals — nothing guarantees it will open the parent goal or anything
+the parent references. Whatever a sub-goal's implementer needs must be
+inside the sub-goal itself.
+
+1. A DESIGN DOCUMENT EXISTS (the goal or its parent references a design
+   doc / spec): the link to the document is inserted into EVERY created
+   sub-goal (into its `notes`), naming the concrete sections/subsections
+   of the document this sub-goal implements. The sub-goal's description
+   may carry only a brief list of the main work items — the implementer
+   extracts the details from the document via the link IN THE SUB-GOAL.
+   FORBIDDEN: relying on the implementer "reading through" the document
+   from the parent goal — a sub-goal without its own link and section
+   list is an incomplete deliverable, no matter how complete the parent
+   is.
+2. NO DESIGN DOCUMENT: every sub-goal must fully and explicitly enumerate
+   ALL implied kinds of work — placeholders like "and related
+   infrastructure", "and related work", "etc." are forbidden, every
+   implicit assumption is spelled out — and MUST end with a **definitions
+   of done** block: a verifiable completion criterion for exactly this
+   sub-goal, not for the parent.
+
+Precedent (December 2026, incident #aeec08db): decomposing the
+"Архитектурные принципы" goal, the document `docs/architecture-principles.md`
+was created and referenced from the MAIN goal only — never from the
+sub-goals — and the decomposition carried no complete work inventory. The
+agent later filing the per-stage tasks read only the sub-goals, so the
+`create_principle` path prescribed by §3.2 of the document landed in no
+task; the coding agent improvised and crashed.
+
 # Architecture principles: review triggers and status changes
 
 The project may keep a registry of architecture principles

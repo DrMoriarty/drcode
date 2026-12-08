@@ -1,6 +1,0 @@
-{
-  "id": "717651f7",
-  "title": "Сбой инструмента деградирует, но не убивает ран",
-  "body": "## Правило\n\nНи один отказ инструмента, хука или внешнего сервера не терминирует\nагентский ран: исправимая ошибка (`ValueError`/`OSError`/`re.error`/\n`PathViolation`) → `ModelRetry`; неисправимая — обычный tool result +\nservice event. MCP: недоступный сервер → один дедуплицированный event и\nпустой toolset; сбой вызова → `ModelRetry` («nothing from MCP may kill\na run»). Субагенты: отказ спавна → tool result + слот-рефанд. Workflow-хуки:\nкраш логируется, не фатален.\n\n## Enforcement\n\n- `src/drcode/tool_runtime.py` — TOOL_RETRY_ERRORS.\n- `src/drcode/web_fetch.py` — `WebFetchError` сознательно `ValueError`.\n- `src/drcode/mcp/client_toolsets.py` — SafeToolset.\n- `tests/test_mcp_safety.py`, `tests/test_web_fetch.py`.\n\n## Rationale\n\nРан, умерший от внешнего сбоя, теряет весь ход рассуждения; деградация\nсохраняет управляемость — модель видит отказ и перестраивается.\n\n## Exceptions\n\nКонтролируемая остановка по исчерпанию бюджета рана (`UsageLimitExceeded`)\n— не «сбой», а штатный graceful stop с сохранением attempt.",
-  "created_at": "2026-12-08T05:51:16.587701Z"
-}

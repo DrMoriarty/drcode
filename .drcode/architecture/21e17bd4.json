@@ -1,6 +1,0 @@
-{
-  "id": "21e17bd4",
-  "title": "Единый шлюз пайплайна _advance; тестер — одиночный ресурс",
-  "body": "## Правило\n\nВсе переходы состояний пайплайна входят через один шлюз `_advance()`\n(`core/pipeline.py`); ничего не «двигает» задачи в обход него. Тестер —\nодиночный слот (никогда не занимает дев-слот; пока есть задача в TESTING,\nновая разработка не стартует). Резолвер конфликтов — тоже одиночный.\nПараллельная разработка разрешена ТОЛЬКО под worktree-изоляцией\n(`parallel_limit` эффективен лишь при `task_isolation: worktree` в git-репо).\n\n## Enforcement\n\n- `core/pipeline.py` — `_advance` + хвост `_dispatch_promotions`.\n- `core/pipeline_tester.py` — `@work(exclusive=True, group=\"tester\")`.\n- `tests/test_parallel_tasks.py::test_parallel_one_keeps_absolute_testing_priority`,\n  `tests/test_dependency_gate.py`.\n\n## Rationale\n\nВторой несанкционированный путь продвижения задач — классическая причина\nгонок (двойная активация, потерянный pending input). Одиночный тестер —\nинвариант «верификация приоритетнее разработки».\n\n## Exceptions\n\nНет: новые фичи пайплайна обязаны вписаться в `_advance`, а не обходить его.",
-  "created_at": "2026-12-08T05:51:16.587441Z"
-}

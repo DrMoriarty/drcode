@@ -618,7 +618,11 @@ class SidebarLayer(DrCodeState):
         # hand simply drops out (a corrupted file is parked as .json.bak
         # by the store) — the sidebar never crashes on the registry.
         self.manager.principles.load_all()
-        mode = self.app.settings.principles_mode
+        from .app import DrCodeApp  # lazy: mixin→app edge, avoids a cycle
+
+        app = self.app
+        assert isinstance(app, DrCodeApp)
+        mode = app.settings.principles_mode
         show_principles = mode is PrinciplesMode.ON or (
             mode is PrinciplesMode.AUTO and self.manager.principles.principles
         )

@@ -107,6 +107,19 @@ async def test_sidebar_principles_block_above_goals(app: DrCodeApp) -> None:
             if section not in ("PRINCIPLES", "GOALS"):
                 assert positions["PRINCIPLES"] < pos
 
+        # The block starts COLLAPSED: only the "+"-marked header renders.
+        assert "PRINCIPLES" in app._collapsed_sections
+        assert not _principle_rows(app)
+        header = next(
+            w
+            for w in app.sidebar.children
+            if isinstance(w, TaskItem) and w.section == "PRINCIPLES"
+        )
+        assert header.text.lstrip().startswith("+")
+
+        # Expanding (the explicit user toggle) lists the principles.
+        app.toggle_sidebar_section("PRINCIPLES")
+        await pilot.pause()
         rows = _principle_rows(app)
         # Only the principles in force are listed...
         assert set(rows) == {accepted.id, review.id}
@@ -145,12 +158,26 @@ async def test_sidebar_principles_mode_on_visible_when_empty(app: DrCodeApp) -> 
         assert "GOALS" in positions
         assert positions["PRINCIPLES"] < positions["GOALS"]
 
+        # The block starts COLLAPSED: the "+"-marked header renders, no
+        # open-row and no principle rows until the user expands it.
         header = next(
             w
             for w in app.sidebar.children
             if isinstance(w, TaskItem) and w.section == "PRINCIPLES"
         )
         assert "PRINCIPLES (0)" in header.text
+        assert header.text.lstrip().startswith("+")
+        assert not _principle_rows(app)
+        assert not [
+            w
+            for w in app.sidebar.children
+            if isinstance(w, TaskItem) and w.principles_open
+        ]
+
+        # Expanding reveals the `→ all principles…` entry row (the
+        # management screen stays reachable — the GOALS-block analogue).
+        app.toggle_sidebar_section("PRINCIPLES")
+        await pilot.pause()
         open_rows = [
             w
             for w in app.sidebar.children
@@ -193,6 +220,9 @@ async def test_sidebar_principle_click_opens_screen_focused(app: DrCodeApp) -> N
             "Event sourcing", status=PrincipleStatus.UNDER_REVIEW
         )
         app.refresh_sidebar()
+        await pilot.pause()
+        # The block starts collapsed — expand it to reach the rows.
+        app.toggle_sidebar_section("PRINCIPLES")
         await pilot.pause()
 
         row = _principle_rows(app)[target.id]
@@ -344,6 +374,8 @@ async def test_screen_survives_missing_and_corrupted_files(app: DrCodeApp) -> No
         ).write_text("{not json")
 
         app.refresh_sidebar()
+        await pilot.pause()
+        app.toggle_sidebar_section("PRINCIPLES")
         await pilot.pause()
         rows = _principle_rows(app)
         assert set(rows) == {survivor.id}

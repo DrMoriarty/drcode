@@ -35,7 +35,9 @@ dependencies = [
     # frozen bundle prefetches the mainstream set at build time
     # (scripts/build-binary.sh) and ships the cache; a missing grammar
     # degrades to "file not indexed", never a crash.
-    "tree-sitter-language-pack>=1.25",
+    # Pinned below 2: 2.0.0 (PyPI, major) is API-incompatible and breaks
+    # drcode at startup; no code migration was done for it yet.
+    "tree-sitter-language-pack>=1.25,<2",
 ]
 
 [project.optional-dependencies]

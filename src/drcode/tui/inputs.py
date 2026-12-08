@@ -7,6 +7,7 @@ from rich.cells import cell_len
 from textual import events
 from textual.actions import SkipAction
 from textual.binding import Binding
+from textual.strip import Strip
 from textual.widgets import Input, TextArea
 
 from .attachments import load_staged_from_path_text
@@ -64,6 +65,19 @@ class WordNavTextArea(TextArea):
         app = self.app
         assert isinstance(app, DrCodeApp)
         return app
+
+    def render_line(self, y: int) -> Strip:
+        """Render a line, guarding the zero-width degenerate case.
+
+        At very narrow terminals (~30–40 columns) the layout can squeeze
+        the widget down to its border box, collapsing content_size.width
+        to 0; the stock TextArea then wraps its placeholder with rich's
+        chop_cells(width=0) → `range(0, len(text), 0)` → ValueError.
+        A blank strip is the correct render for a zero-width interior.
+        """
+        if self.content_size.width < 1:
+            return Strip.blank(self.size.width)
+        return super().render_line(y)
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         # Editing scrolls the cursor into view while virtual_size is still

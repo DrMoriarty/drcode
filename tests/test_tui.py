@@ -49,6 +49,7 @@ from drcode.tui.command_providers import (
     SettingsPalette,
     role_model_options_provider,
 )
+from drcode.tui.inputs import NewTaskInput
 from drcode.tui.setup_dialog import ModelSetupDialog
 from drcode.tui.sidebar import TaskItem
 from tests.network_mocks import (
@@ -74,6 +75,21 @@ async def test_app_mounts_with_new_task_form(app: DrCodeApp) -> None:
         assert app.query_one("#nt-input")
         assert app.query_one("#chat-input")
         assert app.query_one("#sidebar", ListView) is not None
+
+
+async def test_new_task_input_renders_at_zero_content_width(app: DrCodeApp) -> None:
+    # At very narrow terminals (~30–40 columns) the layout can squeeze
+    # #nt-input down to its border box, collapsing content_size.width to 0;
+    # the stock TextArea placeholder wrapping then crashes in rich's
+    # chop_cells with `range() arg 3 must not be zero`. The render_line
+    # guard degrades to a blank strip instead.
+    async with app.run_test(size=(40, 24)) as pilot:
+        inp = app.query_one("#nt-input", NewTaskInput)
+        assert not inp.text and inp.placeholder  # placeholder path is live
+        for width in (40, 35, 32, 30):
+            await pilot.resize_terminal(width, 24)
+            await pilot.pause()
+            assert inp.render_line(0).cell_length == inp.size.width
 
 
 async def test_app_mounts_sidebar_with_existing_tasks(project_root: Path) -> None:

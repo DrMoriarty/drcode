@@ -20,6 +20,7 @@ import pytest
 from textual.widgets import Button, ListView, TextArea
 
 from drcode.models import PrincipleStatus, TaskKind
+from drcode.settings import PrinciplesMode
 from drcode.tui.app import DrCodeApp
 from drcode.tui.principles_screen import PrinciplesScreen
 from drcode.tui.sidebar import TaskItem
@@ -127,6 +128,59 @@ async def test_sidebar_principles_block_hidden_when_empty(app: DrCodeApp) -> Non
         app.refresh_sidebar()
         await pilot.pause()
         assert "PRINCIPLES" in _headers(app)
+
+
+async def test_sidebar_principles_mode_on_visible_when_empty(app: DrCodeApp) -> None:
+    """ON keeps the block visible over an EMPTY registry: header
+    `PRINCIPLES (0)` plus the `→ all principles…` entry row render, so
+    the management screen stays reachable (the GOALS-block analogue)."""
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        app.settings.principles_mode = PrinciplesMode.ON
+        app.refresh_sidebar()
+        await pilot.pause()
+
+        positions = _headers(app)
+        assert "PRINCIPLES" in positions
+        assert "GOALS" in positions
+        assert positions["PRINCIPLES"] < positions["GOALS"]
+
+        header = next(
+            w
+            for w in app.sidebar.children
+            if isinstance(w, TaskItem) and w.section == "PRINCIPLES"
+        )
+        assert "PRINCIPLES (0)" in header.text
+        open_rows = [
+            w
+            for w in app.sidebar.children
+            if isinstance(w, TaskItem) and w.principles_open
+        ]
+        assert len(open_rows) == 1
+        assert "→ all principles…" in open_rows[0].text
+        # No principle rows: the registry is empty.
+        assert not _principle_rows(app)
+
+
+async def test_sidebar_principles_mode_off_hidden_despite_registry(
+    app: DrCodeApp,
+) -> None:
+    """OFF hides the block entirely, even with principles in the
+    registry (the digest and the screen entry are both off)."""
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        app.manager.principles.create("Small PRs", status=PrincipleStatus.ACCEPTED)
+        app.settings.principles_mode = PrinciplesMode.OFF
+        app.refresh_sidebar()
+        await pilot.pause()
+
+        assert "PRINCIPLES" not in _headers(app)
+        assert not _principle_rows(app)
+        assert not [
+            w
+            for w in app.sidebar.children
+            if isinstance(w, TaskItem) and w.principles_open
+        ]
 
 
 async def test_sidebar_principle_click_opens_screen_focused(app: DrCodeApp) -> None:

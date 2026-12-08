@@ -62,7 +62,7 @@ from textual.widgets import Label, ListItem, ListView, Static
 from .. import merge_engine, merge_resolver
 from ..core.blocks import SPINNER_FRAMES as _SPINNER_FRAMES
 from ..merge_engine import is_fast_forward
-from ..models import TaskKind
+from ..models import Task, TaskKind
 from ..task_env import WorktreeUnavailable
 from .merge.stages import _fmt_seconds
 
@@ -80,6 +80,16 @@ _SPINNER_INTERVAL = 0.15
 _FOOTER_HINT = (
     "enter manual resolve · a auto resolve · m merge/commit · r refresh · esc close"
 )
+
+
+def _full_title(task: Task) -> str:
+    """Whitespace-normalized FULL title — no `title_display` 40-char cap:
+    this dialog is 80% of the terminal wide, the row title has room for
+    the whole subject (the same pattern as the principles screen and the
+    task status bar; `title_display` stays capped for the narrow sidebar
+    listings). Control characters are collapsed so a literal tab can
+    never push the row tail onto a second line."""
+    return " ".join(task.title.split())
 
 
 @dataclass
@@ -339,7 +349,7 @@ class UnmergedListScreen(ModalScreen[None]):
         if task.needs_human or merge_engine.in_progress(wt):
             return _Entry(
                 task_id=task_id,
-                title=task.title_display,
+                title=_full_title(task),
                 branch=branch,
                 kind="conflict",
                 base=base,
@@ -358,7 +368,7 @@ class UnmergedListScreen(ModalScreen[None]):
             kind = "unmerged"
         return _Entry(
             task_id=task_id,
-            title=task.title_display,
+            title=_full_title(task),
             branch=branch,
             kind=kind,
             base=base,

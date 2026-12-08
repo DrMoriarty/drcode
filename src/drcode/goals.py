@@ -37,7 +37,7 @@ from pydantic import ValidationError
 
 from .config import PROJECT_STATE_DIRNAME
 from .gitignore import ensure_drcode_gitignored
-from .models import Goal, GoalStatus, GoalType
+from .models import Goal, GoalStatus, GoalType, ensure_aware
 
 # Suffix of the volatile-state sidecar (gitignored, see GITIGNORE_ENTRIES).
 _STATE_SUFFIX = ".state.json"
@@ -70,10 +70,13 @@ class GoalStore:
         """Apply the sidecar's lifecycle state over the goal freshly
         parsed from the main file (the sidecar wins — it is the write
         target of every status/touch mutation). A missing or corrupted
-        sidecar is silently ignored: the main file's snapshot applies."""
+        sidecar (bad JSON, binary content, an out-of-enum status, an
+        unparseable `updated_at`) is silently ignored: the main file's
+        snapshot applies. A parseable-but-naive `updated_at` is
+        normalized to aware (the #aeec08db contract)."""
         try:
             raw = json.loads(self._state_path(goal.id).read_text())
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             return
         if not isinstance(raw, dict):
             return
@@ -86,7 +89,7 @@ class GoalStore:
         updated = raw.get("updated_at")
         if isinstance(updated, str):
             try:
-                goal.updated_at = datetime.fromisoformat(updated)
+                goal.updated_at = ensure_aware(datetime.fromisoformat(updated))
             except ValueError:
                 pass
 
@@ -105,7 +108,7 @@ class GoalStore:
         try:
             raw = json.loads(path.read_text())
             goal = Goal.model_validate(raw)
-        except (json.JSONDecodeError, ValidationError):
+        except (json.JSONDecodeError, UnicodeDecodeError, ValidationError):
             try:
                 os.replace(path, path.with_suffix(".json.bak"))
             except OSError:
@@ -131,7 +134,8 @@ class GoalStore:
             if not p.name.endswith(_STATE_SUFFIX)
         ]
         goals = [g for g in (self._load_one(p) for p in paths) if g is not None]
-        goals.sort(key=lambda g: g.created_at)
+        # Defensive key — see PrincipleStore.load_all (#aeec08db).
+        goals.sort(key=lambda g: ensure_aware(g.created_at))
         return goals
 
     def _atomic_write(self, path: Path, data: str) -> None:
@@ -229,7 +233,7 @@ class GoalStore:
         (written before the field existed) trail in creation order."""
         if goal.order is not None:
             return (0, float(goal.order), goal.id)
-        return (1, goal.created_at.timestamp(), goal.id)
+        return (1, ensure_aware(goal.created_at).timestamp(), goal.id)
 
     def top_level(self) -> list[Goal]:
         """Goals without a parent, in display order (sidebar tree roots)."""

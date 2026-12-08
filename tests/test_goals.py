@@ -221,7 +221,9 @@ def test_goal_store_migrates_legacy_file_once(project_root: Path) -> None:
     assert goal.status is GoalStatus.DONE
     state = json.loads((goals_dir / "legacy01.state.json").read_text())
     assert state["status"] == "done"
-    assert state["updated_at"] == "2024-06-01T00:00:00"
+    # The legacy naive stamp is normalized to the local timezone at load
+    # (the #aeec08db contract): same wall-clock time, now aware.
+    assert state["updated_at"].startswith("2024-06-01T00:00:00")
     # The one-time rewrite stripped the stale keys — an expected one-off
     # diff the user commits.
     data = json.loads(path.read_text())

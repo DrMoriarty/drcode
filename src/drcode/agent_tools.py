@@ -50,6 +50,7 @@ from .models import (
     TaskStatus,
     TodoItem,
     VerificationStatus,
+    ensure_aware,
     render_todos,
 )
 from .providers import AgentRole
@@ -870,7 +871,9 @@ def _list_goals(deps: AgentDeps, include_done: bool = False) -> str:
     caller usually plans forward, not backward). One line per goal — the
     same summary_line primitive the system prompt uses, so the listing
     stays cheap even when the registry grows."""
-    goals = sorted(deps.manager.goals.goals.values(), key=lambda g: g.created_at)
+    goals = sorted(
+        deps.manager.goals.goals.values(), key=lambda g: ensure_aware(g.created_at)
+    )
     if not include_done:
         goals = [g for g in goals if g.status is GoalStatus.ACTIVE]
     if not goals:
@@ -920,7 +923,7 @@ def _read_goal(deps: AgentDeps, goal_id: str) -> str:
         lines.extend(f"- {c.summary_line()}" for c in children)
     linked = sorted(
         (t for t in deps.manager.tasks.values() if t.goal_id == goal.id),
-        key=lambda t: t.created_at,
+        key=lambda t: ensure_aware(t.created_at),
     )
     if linked:
         lines.append("\nLinked tasks:")

@@ -24,6 +24,7 @@ from .models import (
     TaskStatus,
     VerificationStatus,
     _now,
+    ensure_aware,
 )
 from .principles import PrincipleStore
 from .redact import scrub_jsonl_file, scrub_task
@@ -300,7 +301,7 @@ class TaskManager:
                 default=0,
             ),
         )
-        for t in sorted(self.tasks.values(), key=lambda t: t.created_at):
+        for t in sorted(self.tasks.values(), key=lambda t: ensure_aware(t.created_at)):
             if t.queue_seq is None:
                 t.queue_seq = self._next_queue_seq()
                 self.storage.save(t)

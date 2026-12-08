@@ -39,7 +39,7 @@ from pydantic import ValidationError
 
 from .config import PROJECT_STATE_DIRNAME
 from .gitignore import ensure_drcode_gitignored
-from .models import Principle, PrincipleStatus
+from .models import Principle, PrincipleStatus, ensure_aware
 
 # Suffix of the volatile-state sidecar (gitignored, see GITIGNORE_ENTRIES).
 _STATE_SUFFIX = ".state.json"
@@ -70,10 +70,14 @@ class PrincipleStore:
         """Apply the sidecar's lifecycle state over the principle freshly
         parsed from the main file (the sidecar wins — it is the write
         target of every status/touch mutation). A missing or corrupted
-        sidecar is silently ignored: the main file's snapshot applies."""
+        sidecar (bad JSON, binary content, an out-of-enum status, an
+        unparseable `updated_at`) is silently ignored: the main file's
+        snapshot applies. A parseable-but-naive `updated_at` is
+        normalized to aware (the #aeec08db contract) — a sidecar must not
+        be able to smuggle a value the first date comparison trips on."""
         try:
             raw = json.loads(self._state_path(principle.id).read_text())
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             return
         if not isinstance(raw, dict):
             return
@@ -86,21 +90,21 @@ class PrincipleStore:
         updated = raw.get("updated_at")
         if isinstance(updated, str):
             try:
-                principle.updated_at = datetime.fromisoformat(updated)
+                principle.updated_at = ensure_aware(datetime.fromisoformat(updated))
             except ValueError:
                 pass
 
     def _load_one(self, path: Path) -> Principle | None:
         """Parse a single principle file; None on failure. Same resilience
         contract as Storage.load_one / GoalStore._load_one: a corrupted
-        file is renamed to `.json.bak`, an unreadable/vanished file is
-        silently skipped — startup and the agent tools run on the
-        UI/pipeline hot paths, and a hand-deleted file must break
-        nothing."""
+        file (bad JSON, binary content, a ValidationError) is renamed to
+        `.json.bak`, an unreadable/vanished file is silently skipped —
+        startup and the agent tools run on the UI/pipeline hot paths, and
+        a hand-deleted file must break nothing."""
         try:
             raw = json.loads(path.read_text())
             principle = Principle.model_validate(raw)
-        except (json.JSONDecodeError, ValidationError):
+        except (json.JSONDecodeError, UnicodeDecodeError, ValidationError):
             try:
                 os.replace(path, path.with_suffix(".json.bak"))
             except OSError:
@@ -128,7 +132,12 @@ class PrincipleStore:
         principles = [
             p for p in (self._load_one(path) for path in paths) if p is not None
         ]
-        principles.sort(key=lambda p: p.created_at)
+        # Defensive key: the model-level normalization (see
+        # _NaiveDatetimeNormalization) already guarantees aware stamps,
+        # but a sort is the one place a naive value can still sneak in
+        # (an in-memory mutation bypasses validation) — normalize in the
+        # key so no mix can ever raise here (#aeec08db).
+        principles.sort(key=lambda p: ensure_aware(p.created_at))
         self.principles = {p.id: p for p in principles}
         return principles
 
@@ -206,7 +215,9 @@ class PrincipleStore:
         """Principles in creation order; deprecated ones only on explicit
         request (the caller usually wants the rules in force, not the
         retired ones)."""
-        principles = sorted(self.principles.values(), key=lambda p: p.created_at)
+        principles = sorted(
+            self.principles.values(), key=lambda p: ensure_aware(p.created_at)
+        )
         if not include_deprecated:
             principles = [
                 p for p in principles if p.status is not PrincipleStatus.DEPRECATED

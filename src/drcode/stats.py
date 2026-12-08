@@ -120,7 +120,7 @@ class StatsStore:
             raw = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             self._report(f"stats file unreadable: {e}")
             return {}
         try:

@@ -38,18 +38,19 @@ dialog:
   a live hint warns when the value exceeds the role model's context
   window (the only non-error hint the dialog still shows; a static
   note explains the effort-derived default table);
-- a "reasoning effort" Input per role (narrow, on the same row as the
-  tokens field): empty = inherit (the key is
+- a "reasoning effort" Select per role (compact, on the same row as the
+  tokens field): the fixed option set of the model catalog's effort
+  editor — "auto" (= not set), minimal/low/medium/high, and "off" = never
+  send the field. No selection (the blank row) = inherit (the key is
   REMOVED from `ProjectSettings.role_reasoning_effort` — never an empty
-  string), a value = minimal/low/medium/high/off (tolerantly coerced,
-  case-insensitive; "off" = never send the field). The placeholder
-  previews the LIVE effective effort of the draft selection
+  string); picking "auto" clears the override the same way. The dim
+  placeholder previews the LIVE effective effort of the draft selection
   (``providers.preview_reasoning_effort`` — the exact mirror of the
-  resolver's chain: the field value on top, then the draft entry's /
+  resolver's chain: the draft field value on top, then the draft entry's /
   custom model's effort, then the built-in role default
-  `ROLE_DEFAULT_REASONING_EFFORT`); the hints below the fields appear
-  ONLY for invalid values (no quiet "empty = inherit"/"override"
-  texts — the placeholder already names the effective value);
+  `ROLE_DEFAULT_REASONING_EFFORT`); no hint is needed (a fixed option
+  set has no invalid state — the placeholder already names the effective
+  value);
 - both widgets are tinted orange ("changed") as soon as their draft
   value differs from the persisted one — the same marker the
   Task-settings dialog uses (for the toggle the tint rides the row's
@@ -94,14 +95,18 @@ from ..providers import (
     CustomModelEntry,
     ModelRef,
     UserModelsStore,
-    coerce_reasoning_effort,
     load_project_custom_models,
     load_project_model_slots,
     preview_max_tokens,
     preview_reasoning_effort,
 )
 from ..settings import ProjectSettingsStore
-from .model_setup_app import _FAVORITE_GLYPHS, _truncate_middle
+from .model_setup_app import (
+    _EFFORT_AUTO,
+    _EFFORT_OPTIONS,
+    _FAVORITE_GLYPHS,
+    _truncate_middle,
+)
 from .setup_dialog import ModelSetup, ModelSetupDialog
 from .toggle_row import ToggleRow
 
@@ -152,6 +157,27 @@ class _FittingSelect(Select):
 
     def on_resize(self, event: events.Resize) -> None:
         self.post_message(self.WidthChanged())
+
+
+class _EffortSelect(Select):
+    """The per-role reasoning-effort dropdown: the SAME fixed option set
+    as the model catalog's effort editor (`_EFFORT_OPTIONS` — "auto" =
+    not set, the four `REASONING_EFFORT_LEVELS`, the "off" sentinel). The
+    blank state (no explicit override) shows the role's DRAFT effective
+    effort as the dim placeholder (`set_placeholder`) — the exact mirror
+    of the resolve chain, re-priced on every model switch / effort pick;
+    picking "auto" or the blank row clears the override back to that
+    placeholder."""
+
+    def set_placeholder(self, text: str) -> None:
+        self.prompt = text
+        try:
+            label = self.query_one("#label", Static)
+        except NoMatches:
+            # compose() is still building the widget — the constructor's
+            # prompt already carries the value.
+            return
+        label.update(Text(text, style="dim"))
 
 
 _ROLE_TITLES: dict[AgentRole, str] = {
@@ -292,12 +318,13 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         height: auto;
         margin-right: 1;
     }
-    # The override fields are narrow fixed-width inputs on ONE row with
+    # The override fields are narrow fixed-width widgets on ONE row with
     # the model Select (the Select takes the remaining 1fr — more than
     # the old 2fr-of-3 split, since the fields no longer flex). The app's
     # global Input style (height 1, padding 0 1) leaves width − 2 content
-    # cells: tokens and effort hold 7 characters (200000 / "minimal"),
-    # the compaction timeout 6.
+    # cells: tokens holds 7 characters (200000), the compaction timeout
+    # 6. The effort field is a compact Select (borderless, height 1 —
+    # same geometry the old Input had) at the catalog combobox's width.
     .pms-tokens-col {
         width: auto;
         height: auto;
@@ -311,8 +338,8 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         height: auto;
         margin-left: 1;
     }
-    .pms-effort-col Input {
-        width: 9;
+    .pms-effort-col Select {
+        width: 12;
     }
     .pms-timeout-col {
         width: auto;
@@ -618,16 +645,23 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
                                 id=f"pms-tokens-{role.value}",
                             )
                         # The effort field shares the model/tokens row: the
-                        # tokens and effort inputs are narrow fixed-width
-                        # fields (13 cells), so the model Select keeps MORE
-                        # space than under the old 2fr-of-3 split — the
-                        # middle-truncation of long catalog names stays off
-                        # an 80-column terminal.
+                        # tokens input and the effort Select are narrow
+                        # fixed-width fields, so the model Select keeps
+                        # MORE space than under the old 2fr-of-3 split —
+                        # the middle-truncation of long catalog names
+                        # stays off an 80-column terminal.
                         with Vertical(classes="pms-effort-col"):
                             yield Label("effort", classes="pms-label")
-                            yield Input(
-                                placeholder=self._effort_placeholder(role),
-                                value=self._effort_value(role),
+                            yield _EffortSelect(
+                                _EFFORT_OPTIONS,
+                                value=(
+                                    self._efforts[role]
+                                    if self._efforts[role] is not None
+                                    else Select.NULL
+                                ),
+                                prompt=self._effort_placeholder(role),
+                                allow_blank=True,
+                                compact=True,
                                 id=f"pms-effort-{role.value}",
                             )
                     if role is AgentRole.COMPACTION:
@@ -755,8 +789,8 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         value = self._max_tokens[role]
         return "" if value is None else str(value)
 
-    def _effort_input(self, role: AgentRole) -> Input:
-        return self.query_one(f"#pms-effort-{role.value}", Input)
+    def _effort_select(self, role: AgentRole) -> _EffortSelect:
+        return self.query_one(f"#pms-effort-{role.value}", _EffortSelect)
 
     def _effort_hint(self, role: AgentRole) -> Static:
         return self.query_one(f"#pms-effort-hint-{role.value}", Static)
@@ -765,9 +799,11 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         value = self._draft_reasoning_effort(role)
         return "" if value is None else value
 
-    def _effort_value(self, role: AgentRole) -> str:
-        value = self._efforts[role]
-        return "" if value is None else value
+    def _set_effort_placeholder(self, role: AgentRole) -> None:
+        """Push the role's DRAFT effective effort into the effort
+        Select's dim placeholder (visible only while no explicit option
+        is selected — the placeholder IS the not-set state)."""
+        self._effort_select(role).set_placeholder(self._effort_placeholder(role))
 
     def _timeout_input(self, role: AgentRole) -> Input:
         return self.query_one("#pms-timeout-compaction", Input)
@@ -813,7 +849,7 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         # only the starting point) — a model switch re-prices both
         # immediately.
         self._tokens_input(role).placeholder = self._placeholder(role)
-        self._effort_input(role).placeholder = self._effort_placeholder(role)
+        self._set_effort_placeholder(role)
         self._mark_tokens_changed(role)
         self._render_hint(role)
         self._render_effort_hint(role)
@@ -829,7 +865,7 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
             return
         for dep in (AgentRole.RESEARCH, AgentRole.RESOLVER, AgentRole.SUBAGENT):
             self._tokens_input(dep).placeholder = self._placeholder(dep)
-            self._effort_input(dep).placeholder = self._effort_placeholder(dep)
+            self._set_effort_placeholder(dep)
             self._render_hint(dep)
             self._render_effort_hint(dep)
 
@@ -855,36 +891,24 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
             self._render_timeout_hint()
 
     def _mark_effort_changed(self, role: AgentRole) -> None:
-        """The effort Input's "changed" class: a draft value differing
-        from the saved one (set or cleared — the comparison is on the
-        NORMALIZED values, so a case-variant of the saved level is not a
-        change) is tinted; re-evaluated on every keystroke."""
-        self._effort_input(role).set_class(
+        """The effort Select's "changed" class: a draft value differing
+        from the saved one (set or cleared) is tinted, same marker as the
+        model Select and the max_tokens Input."""
+        self._effort_select(role).set_class(
             self._efforts[role] != self._saved_efforts.get(role.value),
             "changed",
         )
 
     def _render_effort_hint(self, role: AgentRole) -> None:
-        """The live hint of the role's reasoning-effort input: only the
-        ERROR state is shown (junk in the field) — the quiet/override
-        states stay silent, the field's placeholder already names the
-        LIVE effective effort of the draft chain."""
-        text = self._effort_input(role).value.strip()
-        value = self._efforts[role]
+        """The live hint of the role's reasoning-effort Select: always
+        quiet — the fixed option set makes an invalid value impossible
+        (the old free-text Input's junk/error state is gone), and the
+        field's placeholder already names the LIVE effective effort of
+        the draft chain."""
         hint = self._effort_hint(role)
-        if not text:
-            hint.remove_class("warning", "error")
-            hint.update("")
-            hint.display = False
-        elif value is None:
-            hint.add_class("error")
-            hint.remove_class("warning")
-            hint.display = True
-            hint.update("effort must be minimal/low/medium/high/off")
-        else:
-            hint.remove_class("warning", "error")
-            hint.update("")
-            hint.display = False
+        hint.remove_class("warning", "error")
+        hint.update("")
+        hint.display = False
 
     def _render_hint(self, role: AgentRole) -> None:
         """The live hint of the role's max_tokens input: only the ERROR
@@ -993,6 +1017,35 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         self._refresh_role(role)
         self._refresh_inheriting_roles(role)
 
+    @on(Select.Changed)
+    def _effort_select_changed(self, event: Select.Changed) -> None:
+        """The role's effort dropdown changed (a user pick — programmatic
+        refreshes are prevented): "auto" or the blank row clears the
+        override (= inherit), any level / the "off" sentinel drafts
+        itself. The effort field is the top layer of the mirrored effort
+        chain, and the chain also drives the DERIVED max_tokens — both
+        placeholders re-price immediately, and a CODING pick re-prices
+        the inheriting roles too (resolve_effective / resolve_subagent)."""
+        role = self._role_of_widget_id(event.select.id, "pms-effort-")
+        if role is None:
+            return
+        if event.value in (Select.NULL, _EFFORT_AUTO):
+            self._efforts[role] = None  # auto = not set (inherit)
+        else:
+            self._efforts[role] = str(event.value)
+        if event.value == _EFFORT_AUTO:
+            # The "auto" option means the not-set state: bounce back to
+            # the blank row so the dim placeholder (the role's computed
+            # default) shows again — the echo is prevented.
+            with self.prevent(Select.Changed):
+                event.select.value = Select.NULL
+        self._mark_effort_changed(role)
+        self._render_effort_hint(role)
+        self._set_effort_placeholder(role)
+        self._tokens_input(role).placeholder = self._placeholder(role)
+        self._render_hint(role)
+        self._refresh_inheriting_roles(role)
+
     @on(Input.Changed)
     def _tokens_changed(self, event: Input.Changed) -> None:
         role = self._role_of_widget_id(event.input.id, "pms-tokens-")
@@ -1006,32 +1059,6 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
                 self._max_tokens[role] = None  # invalid: the hint says so
             self._mark_tokens_changed(role)
             self._render_hint(role)
-            return
-        role = self._role_of_widget_id(event.input.id, "pms-effort-")
-        if role is not None:
-            text = event.value.strip()
-            if not text:
-                self._efforts[role] = None  # empty = inherit
-            else:
-                # Tolerantly coerced (case-insensitive, "none"/"disabled"
-                # → "off") — junk stays None and the hint says so; the
-                # normalized value is what Apply persists.
-                self._efforts[role] = coerce_reasoning_effort(text)
-            self._mark_effort_changed(role)
-            self._render_effort_hint(role)
-            # The effort field is the top layer of the mirrored effort
-            # chain, and the chain also drives the DERIVED max_tokens —
-            # the tokens placeholder/hint re-price on every keystroke
-            # (the role's own effort placeholder too: after clearing the
-            # field it must name the CURRENT draft chain, not the stale
-            # pre-keystroke one).
-            self._effort_input(role).placeholder = self._effort_placeholder(role)
-            self._tokens_input(role).placeholder = self._placeholder(role)
-            self._render_hint(role)
-            # A CODING keystroke re-prices the inheriting roles too:
-            # empty RESEARCH/RESOLVER/SUBAGENT slots preview the coding
-            # draft's effort (resolve_effective / resolve_subagent).
-            self._refresh_inheriting_roles(role)
             return
         role = self._role_of_widget_id(event.input.id, "pms-timeout-")
         if role is not None:
@@ -1075,16 +1102,13 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
 
     def _first_invalid(self) -> str | None:
         """A description of the first invalid field (its override stays
-        unset), or None. Checks every max_tokens input, every
-        reasoning-effort input and the compaction request-timeout
-        input."""
+        unset), or None. Checks every max_tokens input and the
+        compaction request-timeout input (the effort field is a fixed
+        option set — no invalid state exists)."""
         for role in AgentRole:
             text = self._tokens_input(role).value.strip()
             if text and self._max_tokens[role] is None:
                 return f"max_tokens for {role.value}"
-            effort_text = self._effort_input(role).value.strip()
-            if effort_text and self._efforts[role] is None:
-                return f"reasoning effort for {role.value}"
         timeout_text = self._timeout_input(AgentRole.COMPACTION).value.strip()
         if timeout_text and self._timeouts[AgentRole.COMPACTION] is None:
             return "request timeout for compaction"
@@ -1095,9 +1119,7 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         invalid = self._first_invalid()
         if invalid is not None:
             self.notify(
-                f"{invalid} is invalid (max_tokens/seconds must be a "
-                "positive integer, effort one of minimal/low/medium/"
-                "high/off)",
+                f"{invalid} is invalid (max_tokens/seconds must be a positive integer)",
                 title="Project model settings",
                 severity="error",
                 timeout=6,

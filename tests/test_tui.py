@@ -3115,16 +3115,17 @@ def _pms_placeholder(dialog: Any, role: AgentRole) -> str:
     return str(_pms_input(dialog, role).placeholder)
 
 
-def _pms_effort_input(dialog: Any, role: AgentRole) -> Any:
-    from textual.widgets import Input
+def _pms_effort_select(dialog: Any, role: AgentRole) -> Any:
+    from drcode.tui.project_model_settings_dialog import _EffortSelect
 
-    return dialog.query_one(f"#pms-effort-{role.value}", Input)
+    return dialog.query_one(f"#pms-effort-{role.value}", _EffortSelect)
 
 
 def _pms_effort_placeholder(dialog: Any, role: AgentRole) -> str:
-    """The effort Input's live placeholder (the draft preview of the
-    role's effective effort — see providers.preview_reasoning_effort)."""
-    return str(_pms_effort_input(dialog, role).placeholder)
+    """The effort Select's live placeholder (the draft preview of the
+    role's effective effort — see providers.preview_reasoning_effort),
+    shown while no explicit option is selected."""
+    return str(_pms_effort_select(dialog, role).prompt)
 
 
 def _write_effort_catalog() -> None:
@@ -3726,11 +3727,12 @@ async def test_project_model_dialog_invalid_max_tokens_blocks_apply(
 async def test_project_model_settings_dialog_effort_fields_form_and_apply(
     app: DrCodeApp, project_root: Path
 ) -> None:
-    """Every role section carries a reasoning-effort Input; the saved
-    overrides prefill it (a case-variant of the saved level is NOT a
-    change — the comparison is on the normalized values), Apply persists
-    the map into settings.json, an emptied field DROPS the key (= inherit,
-    never an empty string) and "off" is stored verbatim."""
+    """Every role section carries a reasoning-effort Select (the catalog
+    combobox's option set); the saved overrides prefill it (re-picking
+    the saved level is NOT a change — the comparison is on the values),
+    Apply persists the map into settings.json, picking "auto" DROPS the
+    key (= inherit, never an empty string) and "off" is stored
+    verbatim."""
     from textual.widgets import Button
 
     from drcode.providers import ModelRef, set_project_model
@@ -3758,24 +3760,24 @@ async def test_project_model_settings_dialog_effort_fields_form_and_apply(
         dialog = app.screen
         assert isinstance(dialog, ProjectModelSettingsDialog)
 
-        # One effort Input per role, the saved override prefilled.
+        # One effort Select per role, the saved override preselected.
         for role in AgentRole:
-            _pms_effort_input(dialog, role)
-        assert _pms_effort_input(dialog, AgentRole.TESTER).value == "low"
-        assert not _pms_effort_input(dialog, AgentRole.TESTER).has_class("changed")
+            _pms_effort_select(dialog, role)
+        assert _pms_effort_select(dialog, AgentRole.TESTER).value == "low"
+        assert not _pms_effort_select(dialog, AgentRole.TESTER).has_class("changed")
 
-        # A case-variant of the saved level normalizes to the same value —
-        # no "changed" tint; a different level tints.
-        _pms_effort_input(dialog, AgentRole.TESTER).value = "LOW"
+        # Re-picking the saved level is the same value — no "changed"
+        # tint; a different level tints.
+        _pms_effort_select(dialog, AgentRole.TESTER).value = "low"
         await pilot.pause()
-        assert not _pms_effort_input(dialog, AgentRole.TESTER).has_class("changed")
-        _pms_effort_input(dialog, AgentRole.TESTER).value = "high"
+        assert not _pms_effort_select(dialog, AgentRole.TESTER).has_class("changed")
+        _pms_effort_select(dialog, AgentRole.TESTER).value = "high"
         await pilot.pause()
-        assert _pms_effort_input(dialog, AgentRole.TESTER).has_class("changed")
+        assert _pms_effort_select(dialog, AgentRole.TESTER).has_class("changed")
 
         # "off" on coding (the escape hatch) and an override on research.
-        _pms_effort_input(dialog, AgentRole.CODING).value = "off"
-        _pms_effort_input(dialog, AgentRole.RESEARCH).value = "minimal"
+        _pms_effort_select(dialog, AgentRole.CODING).value = "off"
+        _pms_effort_select(dialog, AgentRole.RESEARCH).value = "minimal"
         await pilot.pause()
         # Nothing is persisted while editing.
         assert store.load().role_reasoning_effort == {"tester": "low"}
@@ -3801,16 +3803,20 @@ async def test_project_model_settings_dialog_effort_fields_form_and_apply(
         # the resolve_effective fallback), so it inherits coding's "off".
         assert app.resolved_config(AgentRole.RESEARCH).reasoning_effort == "off"
 
-        # Reopen: prefilled from the store; emptying a field drops its
-        # key on Apply (never an empty string in the map).
+        # Reopen: prefilled from the store; picking "auto" drops the key
+        # on Apply (never an empty string in the map).
         app.action_open_project_model_settings()
         await pilot.pause()
         dialog = app.screen
         assert isinstance(dialog, ProjectModelSettingsDialog)
-        assert _pms_effort_input(dialog, AgentRole.CODING).value == "off"
-        assert _pms_effort_input(dialog, AgentRole.TESTER).value == "high"
-        _pms_effort_input(dialog, AgentRole.TESTER).value = ""
-        _pms_effort_input(dialog, AgentRole.RESEARCH).value = ""
+        assert _pms_effort_select(dialog, AgentRole.CODING).value == "off"
+        assert _pms_effort_select(dialog, AgentRole.TESTER).value == "high"
+        _pms_effort_select(
+            dialog, AgentRole.TESTER
+        ).value = ""  # the "auto" option's value
+        _pms_effort_select(
+            dialog, AgentRole.RESEARCH
+        ).value = ""  # the "auto" option's value
         await pilot.pause()
         dialog.query_one("#pms-apply", Button).press()
         await pilot.pause()
@@ -3829,7 +3835,9 @@ async def test_project_model_settings_dialog_effort_placeholders_mirror_chain(
     tester=medium, none for compaction), the catalog entry's effort when
     it carries one, the coding draft for the inheriting roles
     (research/resolver/subagent) — all re-priced live on a model switch
-    or an effort keystroke."""
+    or an effort pick."""
+    from textual.widgets import Select
+
     from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
 
     _write_effort_catalog()
@@ -3875,39 +3883,44 @@ async def test_project_model_settings_dialog_effort_placeholders_mirror_chain(
         await pilot.pause()
         assert _pms_effort_placeholder(dialog, AgentRole.TESTER) == "high"
 
-        # Typing an override drafts the TOP layer: the placeholder follows
+        # Picking an override drafts the TOP layer: the placeholder follows
         # the DRAFT chain (the field is part of it — same rule as the
         # max_tokens field), the hint stays quiet, and the
         # tester's DERIVED max_tokens placeholder re-prices (high → 32768,
         # minimal → 8192).
-        tester_effort = _pms_effort_input(dialog, AgentRole.TESTER)
+        tester_effort = _pms_effort_select(dialog, AgentRole.TESTER)
         tester_effort.value = "minimal"
         await pilot.pause()
         assert _pms_effort_placeholder(dialog, AgentRole.TESTER) == "minimal"
         tester_hint = dialog.query_one("#pms-effort-hint-tester")
         assert not str(tester_hint.render()).strip()
         assert _pms_placeholder(dialog, AgentRole.TESTER) == "8192"
-        tester_effort.value = ""
+        tester_effort.value = ""  # the "auto" option's value
         await pilot.pause()
+        # "auto" cleared the override: the Select is back on its blank
+        # row and the placeholder names the draft chain's effort again.
+        assert _pms_effort_select(dialog, AgentRole.TESTER).value == Select.NULL
         assert _pms_effort_placeholder(dialog, AgentRole.TESTER) == "high"
         assert _pms_placeholder(dialog, AgentRole.TESTER) == "32768"
 
-        # A coding effort keystroke re-prices the inheriting roles too.
-        _pms_effort_input(dialog, AgentRole.CODING).value = "low"
+        # A coding effort pick re-prices the inheriting roles too.
+        _pms_effort_select(dialog, AgentRole.CODING).value = "low"
         await pilot.pause()
         assert _pms_effort_placeholder(dialog, AgentRole.CODING) == "low"
         assert _pms_effort_placeholder(dialog, AgentRole.RESEARCH) == "low"
 
 
-async def test_project_model_settings_dialog_effort_invalid_and_none_coercion(
+async def test_project_model_settings_dialog_effort_auto_clears_override(
     app: DrCodeApp, project_root: Path
 ) -> None:
-    """Junk in an effort field shows the error hint and blocks Apply;
-    "none"/"disabled" coerce to the "off" sentinel and persist as "off"."""
-    from textual.widgets import Button
+    """The effort Select has a fixed option set — no invalid state exists
+    (no junk, no coercion); picking "auto" on a role with a saved
+    override clears the draft back to the blank row (the dim placeholder
+    names the effective effort again) and Apply drops the key."""
+    from textual.widgets import Button, Select
 
     from drcode.providers import ModelRef, set_project_model
-    from drcode.settings import ProjectSettingsStore
+    from drcode.settings import ProjectSettings, ProjectSettingsStore
     from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
 
     _write_user_catalog()
@@ -3915,6 +3928,7 @@ async def test_project_model_settings_dialog_effort_invalid_and_none_coercion(
         project_root, AgentRole.RESOLVER, ModelRef(provider="local-swap", model="small")
     )
     store = ProjectSettingsStore(project_root)
+    store.save(ProjectSettings(role_reasoning_effort={"resolver": "off"}))
     async with app.run_test() as pilot:
         await pilot.press("escape")
         await pilot.pause()
@@ -3923,28 +3937,35 @@ async def test_project_model_settings_dialog_effort_invalid_and_none_coercion(
         dialog = app.screen
         assert isinstance(dialog, ProjectModelSettingsDialog)
 
-        _pms_effort_input(dialog, AgentRole.RESOLVER).value = "banana"
-        await pilot.pause()
-        hint = dialog.query_one("#pms-effort-hint-resolver")
-        assert hint.has_class("error")
-        dialog.query_one("#pms-apply", Button).press()
-        await pilot.pause()
-        assert isinstance(app.screen, ProjectModelSettingsDialog)
-        assert store.load().role_reasoning_effort == {}
+        resolver = _pms_effort_select(dialog, AgentRole.RESOLVER)
+        assert resolver.value == "off"
+        assert not resolver.has_class("changed")
 
-        # "none" coerces to the off sentinel and persists as "off"; the
-        # hint returns to its quiet (empty) state.
-        _pms_effort_input(dialog, AgentRole.RESOLVER).value = "NONE"
+        # Picking a level tints; picking "auto" clears the override —
+        # the Select bounces back to the blank row and the tint clears.
+        resolver.value = "high"
         await pilot.pause()
-        assert not hint.has_class("error")
+        assert resolver.has_class("changed")
+        hint = dialog.query_one("#pms-effort-hint-resolver")
+        assert not hint.has_class("error")  # no invalid state exists
+        resolver.value = ""  # the "auto" option's value
+        await pilot.pause()
+        assert resolver.value == Select.NULL
+        # The override was cleared — a deviation from the saved "off",
+        # so the tint STAYS (same rule as emptying the old Input).
+        assert resolver.has_class("changed")
         assert not str(hint.render()).strip()
+
+        # Apply persists the removal: the resolver is back on the draft
+        # chain's effort (its slot's entry carries none — the built-in
+        # role default, medium).
         dialog.query_one("#pms-apply", Button).press()
         await pilot.pause()
-        assert store.load().role_reasoning_effort == {"resolver": "off"}
-        # The resolver HAS its own slot here, so its "off" is live (an
+        assert store.load().role_reasoning_effort == {}
+        # The resolver HAS its own slot here, so its default is live (an
         # unselected role would inherit the coding model's effort
         # instead — the resolve_effective fallback).
-        assert app.resolved_config(AgentRole.RESOLVER).reasoning_effort == "off"
+        assert app.resolved_config(AgentRole.RESOLVER).reasoning_effort == "medium"
 
 
 async def test_project_model_dialog_compaction_extras(

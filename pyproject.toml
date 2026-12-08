@@ -8,34 +8,50 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "pydantic-ai>=2.56.0",
-    "pydantic-settings>=2.16.0",
-    "textual>=8.2.8",
+    # Fast churn: pydantic-ai ships breaking-ish minor releases weekly and
+    # already switched its HTTP layer once (httpx→httpx2). Locked at
+    # 2.56.0 — the verified-working floor; capped before the next major
+    # (3.x is untested here).
+    "pydantic-ai>=2.56.0,<3",
+    # Stable 2.x line, verified at 2.16.0; cap before the next major —
+    # 3.x would be a settings-API break we have not tested against.
+    "pydantic-settings>=2.16.0,<3",
+    # TUI framework, frequent breaking majors historically; verified at
+    # 8.2.8 (the current release at pinning time).
+    "textual>=8.2.8,<9",
     # Direct import in github.py / notifications.py / agent_model.py /
     # voice/client.py — must not rely on it arriving transitively
     # (pydantic-ai switched from httpx to httpx2 in newer releases).
-    "httpx>=0.27",
+    # 0.x package: 0.29 changes APIs we have not checked; capped at the
+    # next minor, verified at 0.28.1.
+    "httpx>=0.27,<0.29",
     # Embedded MCP server (`drcode.mcp`, docstring of docs/mcp-server-design.md
     # §0): the official Model Context Protocol SDK — pydantic-v2-native and
     # anyio-based, Streamable HTTP out of the box. It pulls starlette +
     # uvicorn + sse-starlette (bundled explicitly in drcode.spec). The
     # standalone `fastmcp` package is deliberately NOT a dependency: same
     # SDK underneath, more transitive deps, sharper churn.
-    "mcp>=2.0",
+    # SDK: verified at 2.3.0; cap before the next major — the MCP spec
+    # moves in majors and each one reshapes the transport API.
+    "mcp>=2.0,<3",
     # Voice I/O (push-to-talk dictation + TTS announcements): sounddevice
     # needs the PortAudio library (bundled in its wheels; on Linux install
     # libportaudio2). numpy-free on purpose — the PCM16 buffers are handled
     # with the stdlib array module via sounddevice's raw streams. The
     # import is still guarded lazily in voice.py (a missing system
     # PortAudio library must degrade to a toast, not a crash).
-    "sounddevice>=0.5",
+    # 0.x package: verified at 0.5.6; capped at the next minor (0.6) —
+    # sounddevice minors historically touched the native binding layer.
+    "sounddevice>=0.5,<0.6",
     # Symbolic code index (drcode.code_index, docs/code-index-design.md):
     # the tree-sitter extractor. The pip package itself is small — the
     # grammars are DOWNLOADED on demand into a local cache (§2.4), so the
     # frozen bundle prefetches the mainstream set at build time
     # (scripts/build-binary.sh) and ships the cache; a missing grammar
     # degrades to "file not indexed", never a crash.
-    "tree-sitter-language-pack>=1.25",
+    # Pinned below 2: 2.0.0 (PyPI, major) is API-incompatible and breaks
+    # drcode at startup; no code migration was done for it yet.
+    "tree-sitter-language-pack>=1.25,<2",
 ]
 
 [project.optional-dependencies]

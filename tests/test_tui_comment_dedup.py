@@ -65,10 +65,20 @@ def scripted(monkeypatch: pytest.MonkeyPatch) -> ScriptedState:
     return state
 
 
+def _flat(widget: Any) -> str:
+    """Whitespace-normalized widget render.
+
+    UserBlock markdown-renders at the block's width (commit 027cf94): a
+    multi-word message is hard-wrapped across lines, so a verbatim
+    `comment in str(w.render())` misses whenever the pilot's narrow
+    terminal breaks the comment. Comparing against collapsed whitespace
+    keeps the occurrence-count semantics intact.
+    """
+    return " ".join(str(widget.render()).split())
+
+
 def _comment_hits(app: DrCodeApp, comment: str) -> int:
-    return sum(
-        1 for w in app.query_one("#chat-log").children if comment in str(w.render())
-    )
+    return sum(1 for w in app.query_one("#chat-log").children if comment in _flat(w))
 
 
 async def test_repeated_comment_rendered_once(
@@ -352,9 +362,7 @@ async def test_message_with_images_rendered_once_with_eager_worker(
             await pilot.pause()
             if not app._chat_batching:
                 break
-        hits = sum(
-            1 for w in app.query_one("#chat-log").children if text in str(w.render())
-        )
+        hits = sum(1 for w in app.query_one("#chat-log").children if text in _flat(w))
         assert hits == 1
 
 
@@ -435,7 +443,5 @@ async def test_requeue_message_rendered_once_with_eager_worker(
             await pilot.pause()
             if not app._chat_batching:
                 break
-        hits = sum(
-            1 for w in app.query_one("#chat-log").children if answer in str(w.render())
-        )
+        hits = sum(1 for w in app.query_one("#chat-log").children if answer in _flat(w))
         assert hits == 1

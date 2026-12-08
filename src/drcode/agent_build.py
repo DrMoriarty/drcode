@@ -28,6 +28,7 @@ from .agent_tools import (
     InputDeliveryHooks,
     _commit_tracked_files,
     _create_goal,
+    _create_principle,
     _create_report_task,
     _create_tester_bug_report,
     _deps_suffix,
@@ -1447,11 +1448,17 @@ def build_agent(
             on your own initiative."""
             return await _run_tool(_read_principle, ctx.deps, principle_id)
 
-        # The review-cycle mutation (stage 3): the ONLY write tool of the
-        # principles registry, research-only. The transcription rule is
-        # STRUCTURAL — the tool body refuses (ModelRetry) any call without
-        # the user's verbatim answer, so an agent initiative can never move
-        # a status; both the description and the system prompt say so too.
+        # The review-cycle mutation (stage 3) and the registry's write
+        # pair, research-only. Both carry their guard STRUCTURALLY: the
+        # tool bodies refuse (ModelRetry) any call without the user's
+        # verbatim answer/request, so an agent initiative can never move
+        # a status or grow the registry; the descriptions and the system
+        # prompt say so too.</think><tool_call>edit_file<arg_key>new_string</arg_key><arg_value>        # The review-cycle mutation (stage 3) and the registry's write
+        # pair, research-only. Both carry their guard STRUCTURALLY: the
+        # tool bodies refuse (ModelRetry) any call without the user's
+        # verbatim answer/request, so an agent initiative can never move
+        # a status or grow the registry; the descriptions and the system
+        # prompt say so too.
         @agent.tool
         async def update_principle(
             ctx: RunContext[AgentDeps],
@@ -1486,6 +1493,45 @@ def build_agent(
                 user_answer=user_answer,
                 status=status,
                 title=title,
+                body=body,
+            )
+
+        # Registry growth is guarded exactly like status moves: the tool
+        # body refuses a call without the user's verbatim request, and the
+        # write goes through the LIVE manager store (the main checkout's
+        # .drcode/architecture/ — never a worktree-local file a merge
+        # would lose). New entries start PROPOSED; the acceptance move
+        # stays with update_principle above.
+        @agent.tool
+        async def create_principle(
+            ctx: RunContext[AgentDeps],
+            title: str,
+            user_request: str,
+            body: str | None = None,
+        ) -> str:
+            """Create ONE new principle in the team's architecture
+            registry. `title` is a short imperative rule name (required,
+            non-empty); `body` optionally carries the full text (rule,
+            rationale, exceptions). The new principle starts with status
+            `proposed` and is NOT in force — the user confirms it via
+            update_principle (status=accepted) later; this tool never
+            automates that. If principles with the same title already
+            exist, the result lists them (id + title) — surface the
+            duplication to the user instead of silently stacking twins.
+            IMPORTANT — creation rule: call this tool ONLY on the user's
+            explicit request — `user_request` MUST carry the user's own
+            words verbatim (their direct instruction or their answer in
+            the ask_clarifying_question you posed), and the tool REFUSES
+            to run without it. Never create a principle on your own
+            initiative or from your own analysis: you propose, the user
+            decides, you transcribe. Every creation is logged into the
+            chat's service events together with the user's request —
+            never silent."""
+            return await _run_tool(
+                _create_principle,
+                ctx.deps,
+                title=title,
+                user_request=user_request,
                 body=body,
             )
 

@@ -1,11 +1,13 @@
 """Tests for stage 3 of the architecture-principles feature: the review
 cycle.
 
-Covers: the `update_principle` tool (the registry's ONLY write tool, with
-the transcription rule baked in STRUCTURALLY — no verbatim user answer,
-no change), its research-only registration, the review triggers + the
-transcription rule in the assembled research system prompt (through the
-real build path), and the violation-collection path: recorded
+Covers: the `update_principle` tool (the review cycle, with the
+transcription rule baked in STRUCTURALLY — no verbatim user answer, no
+change), the `create_principle` tool (registry growth on the user's
+explicit request only, through the manager's live store, new entries
+start PROPOSED), their research-only registration, the review triggers +
+the transcription rule in the assembled research system prompt (through
+the real build path), and the violation-collection path: recorded
 "principle violation: …" service events stay searchable across ALL task
 statuses — including COMPLETED — via search_task_history's index.
 """
@@ -194,6 +196,152 @@ def test_update_principle_nothing_to_change(manager, project_root: Path) -> None
     # Blank title is treated as absent, same as _update_goal.
     with pytest.raises(ValueError, match="nothing to change"):
         agent_mod._update_principle(deps, p.id, user_answer="хорошо", title="   ")
+
+
+# -- create_principle: registration ------------------------------------------------
+
+
+def test_create_principle_registered_only_for_research(fake_config: Config) -> None:
+    from drcode.agent import build_agent, build_tester_agent
+
+    names = _tool_names(build_agent(fake_config, kind=TaskKind.RESEARCH))
+    assert "create_principle" in names
+
+    # Coding agents never grow the registry; the tester neither.
+    for ag in (
+        build_agent(fake_config, kind=TaskKind.FEATURE),
+        build_agent(fake_config, kind=TaskKind.BUG),
+        build_tester_agent(fake_config),
+    ):
+        assert "create_principle" not in _tool_names(ag)
+
+
+def test_create_principle_tool_description_carries_creation_rule(
+    fake_config: Config,
+) -> None:
+    from drcode.agent import build_agent
+
+    ag = build_agent(fake_config, kind=TaskKind.RESEARCH)
+    tool = ag._function_toolset.tools["create_principle"]
+    assert "explicit request" in (tool.description or "")
+    assert "user_request" in (tool.description or "")
+
+
+# -- create_principle: the tool body -----------------------------------------------
+
+
+def test_create_principle_writes_proposed_store_file(
+    manager, project_root: Path
+) -> None:
+    """The write goes through the manager's live store: the tracked file
+    lands in the MAIN checkout's .drcode/architecture/ with PROPOSED
+    status — never a worktree-local file a merge would lose."""
+    task = _research_task(manager)
+    deps = _deps(manager, task, project_root)
+
+    result = agent_mod._create_principle(
+        deps,
+        title="Settings live in receiver dialogs",
+        user_request="давай зафиксируем правило про палитру настроек",
+        body="Command palette stays small; new settings live in a dialog.",
+    )
+
+    store = manager.principles
+    assert len(store.principles) == 1
+    p = next(iter(store.principles.values()))
+    assert p.status is PrincipleStatus.PROPOSED
+    assert p.title == "Settings live in receiver dialogs"
+    assert p.body.startswith("Command palette")
+    # The tracked content file + the state sidecar exist in the manager root.
+    tracked = project_root / ARCH / f"{p.id}.json"
+    assert json.loads(tracked.read_text())["title"] == p.title
+    state = json.loads((project_root / ARCH / f"{p.id}.state.json").read_text())
+    assert state["status"] == "proposed"
+    # The record survives a reload from disk.
+    reloaded = PrincipleStore(project_root)
+    assert reloaded.get(p.id).status is PrincipleStatus.PROPOSED
+    # The result names the id, the title and the confirmation path.
+    assert p.id in result
+    assert p.title in result
+    assert "proposed" in result
+    assert "update_principle" in result
+
+
+def test_create_principle_without_user_request_refused(
+    manager, project_root: Path
+) -> None:
+    """The structural guard: no verbatim user request — no creation,
+    ever (a ModelRetry-able ValueError)."""
+    task = _research_task(manager)
+    deps = _deps(manager, task, project_root)
+
+    for bad_request in ("", "   "):
+        with pytest.raises(ValueError, match="explicit request"):
+            agent_mod._create_principle(
+                deps, title="rule", user_request=bad_request, body="x"
+            )
+    # The registry did not grow; nothing was logged.
+    assert not manager.principles.principles
+    assert not (project_root / ARCH).exists() or not list(
+        (project_root / ARCH).glob("*.json")
+    )
+    assert not manager.get(task.id).events
+
+
+def test_create_principle_blank_title_refused(
+    manager, project_root: Path
+) -> None:
+    """A blank title is a fixable mistake too — never a silent
+    'Untitled principle' fallback."""
+    task = _research_task(manager)
+    deps = _deps(manager, task, project_root)
+
+    for bad_title in ("", "   "):
+        with pytest.raises(ValueError, match="non-empty `title`"):
+            agent_mod._create_principle(
+                deps, title=bad_title, user_request="создай принцип"
+            )
+    assert not manager.principles.principles
+    assert not manager.get(task.id).events
+
+
+def test_create_principle_lists_duplicate_titles(
+    manager, project_root: Path
+) -> None:
+    """A duplicate title is NOT a refusal (the registry enforces no
+    uniqueness) — but the result must name every twin (id + title) so
+    the agent can surface the duplication."""
+    store = manager.principles
+    first = store.create("Small reviewable PRs")
+    second = store.create("Small reviewable PRs")
+    task = _research_task(manager)
+    deps = _deps(manager, task, project_root)
+
+    result = agent_mod._create_principle(
+        deps, title="Small reviewable PRs", user_request="ещё такой же принцип"
+    )
+
+    assert len(store.principles) == 3
+    for twin in (first, second):
+        assert twin.id in result
+        assert twin.title in result
+
+
+def test_create_principle_logs_service_event(
+    manager, project_root: Path
+) -> None:
+    """Every creation is auditable: a service event carrying the user's
+    request excerpt — never silent."""
+    task = _research_task(manager)
+    deps = _deps(manager, task, project_root)
+
+    request = "зафиксируй правило: принципы живут в трёх диалогах"
+    agent_mod._create_principle(
+        deps, title="Principles in receiver dialogs", user_request=request
+    )
+
+    events = [e.text for e in manager.get(task.id).events]
+    assert any("создан принцип" in e and "зафиксируй правило" in e for e in events)
 
 
 # -- the research prompt (real build path) ------------------------------------------

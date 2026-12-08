@@ -1133,6 +1133,94 @@ def _update_principle(
     )
 
 
+#: The refusal _create_principle returns (as ValueError → ModelRetry) when
+#: the call carries no verbatim user request: creating a registry entry is
+#: a HUMAN decision, exactly like a status move (see
+#: _PRINCIPLE_TRANSCRIPTION_REFUSAL) — the agent proposes, the user
+#: decides, the agent transcribes. Never the other way round.
+_PRINCIPLE_CREATION_REFUSAL = (
+    "create_principle refused: a principle is CREATED only on the user's"
+    " explicit request. First ask the user via ask_clarifying_question"
+    " (or act on their direct instruction), then call create_principle"
+    " again with their request — verbatim — in `user_request`. Your own"
+    " analysis, proposal or recommendation never justifies a creation."
+)
+
+
+def _create_principle(
+    deps: AgentDeps,
+    *,
+    title: str,
+    user_request: str,
+    body: str | None = None,
+) -> str:
+    """Agent-side creation of ONE new principle in the team registry
+    (research role only, alongside update_principle's review cycle).
+
+    Two structural guards mirror _update_principle's transcription rule:
+
+    - `user_request` (the user's verbatim request for a new principle)
+      is REQUIRED and must be non-empty — an otherwise-valid call
+      without it is refused (ValueError → ModelRetry), so the agent can
+      never grow the registry on its own initiative.
+    - `title` is REQUIRED and non-empty — a blank title is a fixable
+      mistake, not a silent "Untitled principle" fallback.
+
+    The write goes through `deps.manager.principles.create(...)` — the
+    LIVE store of the TUI manager's checkout, never the agent's own
+    file operations in a worktree (a worktree-local registry file is
+    lost on merge; only the real store persists). The new principle
+    starts PROPOSED (the store's default) and is NOT in force until the
+    user confirms it — that confirmation stays with update_principle
+    (status=accepted), this tool never automates it. A duplicate title
+    is NOT an error (the registry enforces no uniqueness), but the
+    result lists every existing principle with the same title (id +
+    title) so the agent can notice and surface the duplication to the
+    user. Every creation is logged as a service event with the user's
+    request excerpt — the user sees every agent-made principle change,
+    never silently."""
+    request = (user_request or "").strip()
+    if not request:
+        raise ValueError(_PRINCIPLE_CREATION_REFUSAL)
+    store = deps.manager.principles
+    new_title = (title or "").strip()
+    if not new_title:
+        raise ValueError(
+            "create_principle: a non-empty `title` is required — a new"
+            " principle cannot be created untitled. Pass the principle's"
+            " rule as a short imperative title (the full text goes to"
+            " `body`)."
+        )
+    new_body = body if isinstance(body, str) and body.strip() else ""
+    duplicates = [
+        p for p in store.principles.values() if p.title == new_title
+    ]
+    principle = store.create(new_title, body=new_body)
+    excerpt = request if len(request) <= 120 else request[:119] + "…"
+    log_service_event(
+        deps,
+        "principle",
+        f"создан принцип [{principle.id}] «{principle.title_display}» "
+        f"(статус: proposed, по запросу пользователя: «{excerpt}»)",
+    )
+    result = (
+        f"Principle [{principle.id}] created with status `proposed`: "
+        f"«{principle.title_display}». It is NOT in force yet — the user "
+        f"confirms it through update_principle (status=accepted) as an "
+        f"explicit decision."
+    )
+    if duplicates:
+        listing = "; ".join(
+            f"[{p.id}] «{p.title_display}»" for p in duplicates
+        )
+        result += (
+            f" WARNING — existing principle(s) with the same title: "
+            f"{listing}. Surface this duplication to the user: they may "
+            f"want to update the existing principle instead."
+        )
+    return result
+
+
 _GOAL_TYPES = ", ".join(t.value for t in GoalType)
 _GOAL_STATUSES = ", ".join(s.value for s in GoalStatus)
 

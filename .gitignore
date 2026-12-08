@@ -32,3 +32,4 @@ build.sh
 .drcode/mcp.json
 .drcode/fastcontext-scout
 .drcode/mcp-servers.json
+.drcode/architecture/*.state.json

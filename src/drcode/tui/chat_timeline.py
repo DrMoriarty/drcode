@@ -690,8 +690,23 @@ class ChatTimelineLayer(DrCodeState):
         if in_flight is not None and in_flight[0] not in all_user_prompts(
             task.messages
         ):
+            # The consumed batch's merged text may carry the injected
+            # workflow/POI blocks after the user entries (appended at
+            # consumption, FIRST batch only) — split them back out so the
+            # blocks are visible immediately, not only after the next full
+            # rebuild re-renders them from the persisted transcript (see
+            # _split_injected_blocks; same render-time split as above).
+            blocks = [
+                (role, body)
+                for role, body in _split_injected_blocks(in_flight[0])
+                if role != "user"
+            ]
             for entry in in_flight[1]:
                 _add(entry.at, "user-pending", entry.text)
+            if blocks and in_flight[1]:
+                last_at = in_flight[1][-1].at
+                for role, body in blocks:
+                    _add(last_at, role, body)
         timeline.sort(key=lambda item: item[:2])
         return timeline
 
@@ -1054,7 +1069,17 @@ class ChatTimelineLayer(DrCodeState):
         # ends; for everything else the exact text compares.
         note: LiveTailEntry | None = (role, text, None)
         if role == "user":
-            block = UserBlock(text)
+            # A prompt written live at consumption time arrives as the raw
+            # MERGED text, still carrying the injected workflow/POI blocks
+            # (the timeline renders them pre-split; this path gets the
+            # combined string). Split here so the blocks show immediately,
+            # without waiting for the next rebuild — idempotent for the
+            # pre-split texts the timeline passes (no headings → one part).
+            parts = _split_injected_blocks(text)
+            block = UserBlock(parts[0][1])
+            note = ("user", parts[0][1], None)
+            for sub_role, sub_text in parts[1:]:
+                self._write_history_line(sub_role, sub_text)
         elif role == "user-pending":
             self._pending_rendered.append(text)
             block = UserBlock(text)

@@ -56,7 +56,6 @@ from .command_providers import (
     GitTesterOptionsProvider,
     IsolationOptionsProvider,
     ParallelTasksOptionsProvider,
-    PrinciplesModeOptionsProvider,
     RetentionOptionsProvider,
     SettingsPalette,
     StallNudgeOptionsProvider,
@@ -402,21 +401,6 @@ class SettingsLayer(DrCodeState):
             f"Principles digest: {mode.label}",
             title="Project settings",
             timeout=4,
-        )
-
-    def action_change_principles_mode(self) -> None:
-        """Principles-digest-mode picker, opened from the "Principles
-        digest" Settings entry. Same UX as the retention picker: the
-        narrowed SettingsPalette with the three modes; picking one applies
-        it, Escape dismisses without changing anything."""
-        if isinstance(self.screen, CommandPalette):
-            return
-        self.push_screen(
-            SettingsPalette(
-                id="--principles-mode-palette",
-                providers=[PrinciplesModeOptionsProvider],
-                placeholder="Search for options…",
-            )
         )
 
     def _principles_registry_summary(self) -> PrinciplesRegistrySummary:

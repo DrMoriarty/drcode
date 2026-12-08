@@ -1585,12 +1585,15 @@ class ProjectSettingsStore:
         self.path = project_root / ".drcode" / "settings.json"
 
     def load(self) -> ProjectSettings:
+        """Load the project settings; a missing/corrupted file (bad JSON,
+        binary content, a ValidationError) degrades to the DEFAULTS —
+        corrupt settings must never keep the app from starting. The file
+        is left in place for the user to fix."""
         try:
             data = json.loads(self.path.read_text())
         except FileNotFoundError:
             return ProjectSettings()
-        except (OSError, json.JSONDecodeError):
-            # Corrupt settings must never keep the app from starting.
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return ProjectSettings()
         if isinstance(data, dict):
             data = _migrate_legacy_finalization(data)

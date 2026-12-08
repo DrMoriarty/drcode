@@ -58,9 +58,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import Field, ValidationError
 
-from .models import TaskStatus, VerificationStatus
+from .models import (
+    TaskStatus,
+    VerificationStatus,
+    _NaiveDatetimeNormalization,
+)
 from .redact import redact_text
 
 if TYPE_CHECKING:
@@ -100,7 +104,7 @@ class Priority(int, enum.Enum):
     URGENT = 5
 
 
-class PendingNotification(BaseModel):
+class PendingNotification(_NaiveDatetimeNormalization):
     """A notification that could not be delivered immediately.
 
     `created_at` is the moment the event arose in the system (not the
@@ -113,7 +117,7 @@ class PendingNotification(BaseModel):
     topic: str
     title: str
     message: str
-    tags: list[str] = []
+    tags: list[str] = Field(default_factory=list)
     priority: int = Priority.DEFAULT.value
     created_at: datetime
     # Set after the first failed delivery attempt: the re-send must say
@@ -398,14 +402,15 @@ class Notifier:
 
     def _load_pending(self) -> list[PendingNotification]:
         """Read the deferred queue from disk (startup recovery). A corrupt
-        file is moved aside (`.bak`), never fatal."""
+        file (bad JSON, wrong shape, binary content) is moved aside
+        (`.bak`), never fatal."""
         if self._pending_path is None:
             return []
         try:
             raw = self._pending_path.read_text()
         except FileNotFoundError:
             return []
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             self._report_error(f"pending notifications unreadable: {e}")
             return []
         try:

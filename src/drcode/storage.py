@@ -51,7 +51,7 @@ from pydantic import ValidationError
 
 from .config import PROJECT_STATE_DIRNAME
 from .gitignore import ensure_drcode_gitignored
-from .models import TRANSCRIPT_KEYS, ImageAttachment, Task
+from .models import TRANSCRIPT_KEYS, ImageAttachment, Task, ensure_aware
 from .transcript import build_skeleton
 
 # Sidecar file suffix: `<id>.transcript.json` next to `<id>.json`. Every
@@ -189,10 +189,11 @@ class Storage:
     def load_one(self, path: Path) -> Task | None:
         """Parse a single task METADATA file; None on failure.
 
-        A corrupted file is backed up (`.json.bak`), never fatal; a file
-        that vanished between the glob and the read (removed externally
-        mid-scan) is silently skipped. Never raises on unreadable input —
-        callers run inside the pipeline's hot paths.
+        A corrupted file (bad JSON, binary content, a ValidationError) is
+        backed up (`.json.bak`), never fatal; a file that vanished
+        between the glob and the read (removed externally mid-scan) is
+        silently skipped. Never raises on unreadable input — callers run
+        inside the pipeline's hot paths.
 
         Legacy monolithic files (pre-split archives that carry the full
         transcripts inside `<id>.json`) are migrated on the spot: the
@@ -207,7 +208,7 @@ class Storage:
             return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             # Corrupted task file: keep a backup, don't crash the app.
             try:
                 os.replace(path, path.with_suffix(".json.bak"))
@@ -280,7 +281,10 @@ class Storage:
         actually touched (lazy properties), so the startup cost is
         milliseconds per task regardless of transcript sizes."""
         tasks = [t for t in (self.load_one(p) for p in self.task_file_paths()) if t]
-        tasks.sort(key=lambda t: t.created_at)
+        # Defensive key — see PrincipleStore.load_all (#aeec08db): the
+        # model normalization already guarantees aware stamps, the key
+        # makes the sort itself unable to raise on any residual mix.
+        tasks.sort(key=lambda t: ensure_aware(t.created_at))
         return tasks
 
     def read_transcript(self, task_id: str) -> dict[str, Any]:

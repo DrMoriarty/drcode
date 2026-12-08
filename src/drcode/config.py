@@ -359,22 +359,31 @@ class _NonProviderJsonSource(JsonConfigSettingsSource):
         self, files: ConfigFileSourceType | None, deep_merge: bool = False
     ) -> dict[str, Any]:
         data = super()._read_files(files, deep_merge=deep_merge)
+        if not isinstance(data, dict):
+            # Defense in depth for the non-object root case (see
+            # _parsable_or_none): an empty layer, never a crash.
+            return {}
         return {k: v for k, v in data.items() if k not in _PROVIDER_FIELDS}
 
 
 def _parsable_or_none(path: Path) -> Path | None:
-    """Return `path` when it holds valid JSON, else None (source skipped).
+    """Return `path` when it holds valid JSON with an OBJECT root, else
+    None (source skipped).
 
     Corrupted config files must never crash the startup; the file is left
     untouched so the user can fix it, and lower layers provide the values.
-    """
+    A syntactically valid JSON whose root is not an object (a list, a
+    string, a number, null) is equally unusable for a settings source —
+    the pydantic-settings json reader would raise on it (a string root
+    becomes a bogus dict-update ValueError, null a TypeError), so it is
+    filtered here, at the same choke point."""
     try:
-        json.loads(path.read_text())
+        parsed = json.loads(path.read_text())
     except FileNotFoundError:
         return path  # absent file is fine — the source yields nothing
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
-    return path
+    return path if isinstance(parsed, dict) else None
 
 
 def _project_json_file() -> Path:

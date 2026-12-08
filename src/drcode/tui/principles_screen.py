@@ -31,7 +31,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, ListView, Static, TextArea
+from textual.widgets import Button, Label, ListView, Static, TextArea
 
 from ..models import Principle, PrincipleStatus
 from ..principles import PrincipleStore
@@ -65,20 +65,33 @@ def _status_label(status: PrincipleStatus) -> str:
     return f"[{color}]{status.value}[/]"
 
 
-def _principle_row_text(principle: Principle) -> str:
-    """Rendered label of a list row: "§ <title>  <status>" — green § for
-    an accepted principle, yellow for one under review, dim for the
-    proposed/deprecated ones (the sidebar shows only the first two, the
-    screen lists everything)."""
+def _principle_full_title(principle: Principle) -> str:
+    """Whitespace-normalized FULL title — no 40-char cap. The screen is
+    a wide layout, not an agent-facing listing: the title is limited by
+    the available width only (`title_display` keeps its cap for the
+    compact listings)."""
+    return " ".join(principle.title.split())
+
+
+def _principle_row(principle: Principle) -> TaskItem:
+    """Composed list row "§ <title>  <status>": the title label takes
+    ALL the row width except the status label (width auto) and is
+    ellipsized by the layout (`text-overflow: ellipsis`) only when it
+    genuinely doesn't fit — never pre-truncated in Python."""
     if principle.status is PrincipleStatus.ACCEPTED:
         marker = "[green]§[/]"
     elif principle.status is PrincipleStatus.UNDER_REVIEW:
         marker = "[yellow]§[/]"
     else:
         marker = "[dim]§[/]"
-    return (
-        f"{marker} {escape(principle.title_display)}  {_status_label(principle.status)}"
+    row = Horizontal(
+        Label(
+            f"{marker} {escape(_principle_full_title(principle))}",
+            classes="principles-row-title",
+        ),
+        Label(f"  {_status_label(principle.status)}", classes="principles-row-status"),
     )
+    return TaskItem("", None, principle_id=principle.id, content=row)
 
 
 class PrinciplesScreen(ModalScreen[None]):
@@ -147,9 +160,18 @@ class PrinciplesScreen(ModalScreen[None]):
     }
     #principles-list > ListItem { padding: 0 1; }
     #principles-list ListItem Label { width: 1fr; }
+    #principles-list ListItem Horizontal { width: 1fr; height: auto; }
+    #principles-list ListItem Label.principles-row-status { width: auto; }
+    .principles-row-title {
+        height: auto;
+        text-wrap: nowrap;
+        text-overflow: ellipsis;
+    }
     #principles-detail-title {
         height: auto;
         text-style: bold;
+        text-wrap: nowrap;
+        text-overflow: ellipsis;
         margin-bottom: 1;
     }
     #principles-detail-status {
@@ -318,9 +340,7 @@ class PrinciplesScreen(ModalScreen[None]):
         # Compute every row BEFORE clearing (the goal-screen pattern:
         # clear() yields to the event loop).
         rows = self._store().listing(include_deprecated=True)
-        items = [
-            TaskItem(_principle_row_text(p), None, principle_id=p.id) for p in rows
-        ]
+        items = [_principle_row(p) for p in rows]
         async with self.batch():
             removed = listing.clear()
             mounted = listing.extend(items)
@@ -417,7 +437,9 @@ class PrinciplesScreen(ModalScreen[None]):
             body.load_text("")
         else:
             self._panel_original = principle.body
-            title.update(f"#{principle.id} — {escape(principle.title_display)}")
+            title.update(
+                f"#{principle.id} — {escape(_principle_full_title(principle))}"
+            )
             status.update(
                 f"status: {_status_label(principle.status)} · "
                 f"created {principle.created_at:%Y-%m-%d} · "

@@ -15,6 +15,7 @@ picks it up (or it is re-queued / the run ends).
 """
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -202,6 +203,88 @@ async def test_cancel_during_consumption_window_keeps_prompt(
         )
         assert "исходное условие" in rendered
         assert "cancelled by the user" in rendered.lower()
+    release.set()
+
+
+async def test_poi_block_visible_immediately_after_consumption(
+    project_root: Path,
+    configured_env: None,
+    scripted: ScriptedState,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression (#7e10def7): a prompt mentioning another task by id gets
+    the "Points of interest" block appended at consumption — but the chat
+    showed it only after a switch-away-and-back (the in-flight render drew
+    the raw entry texts, and the delta re-render never re-drew the already
+    mounted pending bubble). The block must appear on the FIRST re-render
+    inside the consumption window, before the transcript persists."""
+    tasks_dir = project_root / ".drcode" / "tasks"
+    tasks_dir.mkdir(parents=True, exist_ok=True)
+    (tasks_dir / "bbbb0002.json").write_text(
+        json.dumps({"id": "bbbb0002", "title": "Other task", "status": "completed"})
+    )
+    task = TaskManager(project_root).create("t", "смотри #bbbb0002", kind=TaskKind.BUG)
+    app = DrCodeApp(project_root)
+    # Hold the first model call: consumption happens, the persist doesn't.
+    release = asyncio.Event()
+    orig_stream = scripted.stream_fn
+
+    async def gated_stream(
+        messages: list[Any], info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        for m in messages:
+            if hasattr(m, "parts"):
+                for p in m.parts:
+                    if "смотри" in str(getattr(p, "content", "")):
+                        await release.wait()
+        async for chunk in orig_stream(messages, info):
+            yield chunk
+
+    monkeypatch.setattr(
+        scripted,
+        "model",
+        lambda: FunctionModel(scripted.fn, stream_function=gated_stream),
+    )
+    scripted.steps = [text_response("готово")]
+    asyncio.get_running_loop().set_task_factory(asyncio.eager_task_factory)
+    async with app.run_test() as pilot:
+        task = app.manager.get(task.id)
+        await wait_until(
+            lambda: app.agent_running and not task.pending_input,
+            pilot,
+            what="brief consumed",
+        )
+        assert task.messages == []  # consumption window: nothing persisted
+
+        def chat_widgets() -> list[str]:
+            return [str(w.render()) for w in app.query_one("#chat-log").children]
+
+        # The block must show on the very next re-render — no task switch.
+        app.view_task(task.id)
+        for _ in range(20):
+            await pilot.pause()
+            if not app._chat_batching:
+                break
+        texts = chat_widgets()
+        poi_idx = next(
+            (i for i, t in enumerate(texts) if "points of interest" in t), None
+        )
+        assert poi_idx is not None, texts
+        assert "bbbb0002" in texts[poi_idx]
+
+        # After the persist the block comes from the transcript split —
+        # still exactly one copy, no duplicate from the in-flight record.
+        release.set()
+        await wait_until(lambda: bool(task.messages), pilot, what="persisted")
+        app.view_task(task.id)
+        for _ in range(20):
+            await pilot.pause()
+            if not app._chat_batching:
+                break
+        texts = chat_widgets()
+        assert sum(1 for t in texts if "points of interest" in t) == 1
+        hits = sum(1 for t in texts if "смотри #bbbb0002" in t)
+        assert hits == 1, texts
     release.set()
 
 

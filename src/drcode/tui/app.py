@@ -935,10 +935,13 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         self._todo_snapshot: tuple = ()
         # Sidebar sections currently collapsed (Enter/space/click on a
         # section header toggles it); session-only, not persisted.
-        # _expanded_sections is the explicit counterpart for the COMPLETED
+        # PRINCIPLES starts collapsed by default (the digest lives on the
+        # PrinciplesScreen — the sidebar keeps only its one header line
+        # until the user expands it). _expanded_sections is the explicit
+        # counterpart for the COMPLETED
         # auto-collapse: a large completed archive is collapsed BY DEFAULT
         # (mounting ~900 rows costs seconds) until the user expands it.
-        self._collapsed_sections: set[str] = set()
+        self._collapsed_sections: set[str] = {"PRINCIPLES"}
         self._expanded_sections: set[str] = set()
         # Lazy mounting of the expanded COMPLETED section: at most
         # SIDEBAR_COMPLETED_VISIBLE rows plus a "show all" row; None once

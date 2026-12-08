@@ -1448,7 +1448,7 @@ def task_settings_hints(
                         "(accept a principle or answer a proposal to "
                         "fill it)."
                     ),
-                    scope="runtime",
+                    scope="environment",
                 )
             )
         if draft.principles_mode is PrinciplesMode.OFF and (
@@ -1467,7 +1467,7 @@ def task_settings_hints(
                     ),
                     fix=lambda s: setattr(s, "principles_mode", PrinciplesMode.AUTO),
                     fix_label="Switch to auto",
-                    scope="runtime",
+                    scope="environment",
                 )
             )
 

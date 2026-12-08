@@ -360,7 +360,8 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         # for the "enabled but never used" hint; None = no stats handy.
         self._subagent_usage = subagent_usage
         # Per-status counts of the architecture-principle registry for the
-        # principles hints (only the Agent-runtime dialog passes them).
+        # principles hints (only the Project-environment dialog passes
+        # them — the field lives there).
         self._principles_registry = principles_registry
         self._branches: list[str] = []
         # fix-button id -> the hint's fix callable (rebuilt per render).
@@ -524,9 +525,10 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
     """The "Project environment…" dialog — the project INFRASTRUCTURE
     preferences, set once and rarely revisited: workflow presets, the
     task-isolation cluster, completed-task retention, the per-role git
-    policies, keep-awake and the MCP server. Renders only the
-    environment-scoped hints (parallel-dormant, worktree-without-git,
-    the parked isolation fields)."""
+    policies, keep-awake, the MCP server and the architecture-principles
+    digest mode. Renders only the environment-scoped hints (parallel-
+    dormant, worktree-without-git, the parked isolation fields, the
+    principles-registry notes)."""
 
     DIALOG_TITLE: ClassVar[str] = "Project environment"
 
@@ -635,6 +637,27 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
                             value=d.mcp_enabled,
                             toggle_id="ts-mcp-enabled",
                         )
+                yield Label("Principles digest", classes="ts-section")
+                with Horizontal(classes="ts-row"):
+                    with Vertical(classes="ts-col"):
+                        yield Label("Principles digest", classes="ts-label")
+                        yield Select(
+                            [(o.label, o) for o in PRINCIPLES_MODE_OPTIONS],
+                            value=d.principles_mode,
+                            allow_blank=False,
+                            id="ts-principles-mode",
+                        )
+                    with Vertical(classes="ts-col"):
+                        yield Label(
+                            "Injects the accepted architecture principles "
+                            "(.drcode/architecture/) as a static digest "
+                            "next to AGENTS.md into the coding/tester/"
+                            "research agents and registers read_principle; "
+                            "the tester fails a task that violates one "
+                            "(auto = on as soon as the registry holds "
+                            "principles)",
+                            classes="ts-label",
+                        )
             yield Vertical(id="ts-hints")
             yield Static("", id="ts-workflow-info")
             with Horizontal(id="ts-buttons"):
@@ -712,6 +735,7 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
         self._set_select("#ts-retention", d.completed_retention)
         self._set_toggle("#ts-keep-awake", d.keep_awake)
         self._set_toggle("#ts-mcp-enabled", d.mcp_enabled)
+        self._set_select("#ts-principles-mode", d.principles_mode)
         changed = {
             "#ts-isolation": d.task_isolation is not o.task_isolation,
             "#ts-start-branch": d.isolation_start_branch != o.isolation_start_branch,
@@ -723,6 +747,7 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
             "#ts-retention": d.completed_retention is not o.completed_retention,
             "#ts-keep-awake": d.keep_awake != o.keep_awake,
             "#ts-mcp-enabled": d.mcp_enabled != o.mcp_enabled,
+            "#ts-principles-mode": d.principles_mode is not o.principles_mode,
         }
         for selector, is_changed in changed.items():
             widget = self.query_one(selector)
@@ -851,6 +876,14 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
             self._draft.mcp_enabled = event.value
             self._refresh()
 
+    @on(Select.Changed, "#ts-principles-mode")
+    def _principles_mode_changed(self, event: Select.Changed) -> None:
+        if isinstance(event.value, PrinciplesMode) and (
+            event.value is not self._draft.principles_mode
+        ):
+            self._draft.principles_mode = event.value
+            self._refresh()
+
 
 class AgentRuntimeDialog(TaskSettingsDialogBase):
     """The "Agent runtime…" dialog — the RUNTIME behavior preferences,
@@ -932,27 +965,6 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                     value=d.code_index_mode is CodeIndexMode.ON,
                     toggle_id="ts-code-index-mode",
                 )
-                yield Label("Principles digest", classes="ts-section")
-                with Horizontal(classes="ts-row"):
-                    with Vertical(classes="ts-col"):
-                        yield Label("Principles digest", classes="ts-label")
-                        yield Select(
-                            [(o.label, o) for o in PRINCIPLES_MODE_OPTIONS],
-                            value=d.principles_mode,
-                            allow_blank=False,
-                            id="ts-principles-mode",
-                        )
-                    with Vertical(classes="ts-col"):
-                        yield Label(
-                            "Injects the accepted architecture principles "
-                            "(.drcode/architecture/) as a static digest "
-                            "next to AGENTS.md into the coding/tester/"
-                            "research agents and registers read_principle; "
-                            "the tester fails a task that violates one "
-                            "(auto = on as soon as the registry holds "
-                            "principles)",
-                            classes="ts-label",
-                        )
                 yield Label("Context management", classes="ts-section")
                 yield ToggleRow(
                     "Context-eviction hint — remind the model about "
@@ -1096,7 +1108,6 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         self._set_select("#ts-subagents-researcher", d.subagents_researcher)
         self._set_select("#ts-web-fetch-mode", d.web_fetch_mode)
         self._set_toggle("#ts-code-index-mode", d.code_index_mode is CodeIndexMode.ON)
-        self._set_select("#ts-principles-mode", d.principles_mode)
         self._set_toggle("#ts-verification", d.verification is Verification.TESTER)
         self._set_select("#ts-dev-rounds", d.max_dev_rounds)
         self._set_select("#ts-nudge", d.stall_nudge)
@@ -1124,7 +1135,6 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
             ),
             "#ts-web-fetch-mode": d.web_fetch_mode is not o.web_fetch_mode,
             "#ts-code-index-mode": d.code_index_mode is not o.code_index_mode,
-            "#ts-principles-mode": d.principles_mode is not o.principles_mode,
             "#ts-web-fetch-allow": d.web_fetch_allow_hosts != o.web_fetch_allow_hosts,
             "#ts-web-fetch-block": d.web_fetch_block_hosts != o.web_fetch_block_hosts,
             "#ts-verification": d.verification is not o.verification,
@@ -1209,14 +1219,6 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         value = CodeIndexMode.ON if event.value else CodeIndexMode.OFF
         if value is not self._draft.code_index_mode:
             self._draft.code_index_mode = value
-            self._refresh()
-
-    @on(Select.Changed, "#ts-principles-mode")
-    def _principles_mode_changed(self, event: Select.Changed) -> None:
-        if isinstance(event.value, PrinciplesMode) and (
-            event.value is not self._draft.principles_mode
-        ):
-            self._draft.principles_mode = event.value
             self._refresh()
 
     @on(Input.Changed, "#ts-web-fetch-allow")

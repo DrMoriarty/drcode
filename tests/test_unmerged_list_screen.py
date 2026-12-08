@@ -637,9 +637,7 @@ async def test_land_spins_through_phases_and_restores_footer(
         env = app.task_env
         original_ff = env.ff_merge_branch
 
-        def slow_ff(
-            task_id: str, task: Task | None = None
-        ) -> tuple[bool, str]:
+        def slow_ff(task_id: str, task: Task | None = None) -> tuple[bool, str]:
             time.sleep(0.4)
             return original_ff(task_id, task)
 

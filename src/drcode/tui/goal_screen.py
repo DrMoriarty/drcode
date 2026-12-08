@@ -626,7 +626,9 @@ class GoalScreen(ModalScreen[None]):
         # the newline insertion the key would have performed there.
         Binding("enter", "tree_enter", "Edit", priority=True, show=False),
         Binding("tab", "next_field", "Next field", priority=True, show=False),
-        Binding("shift+tab", "previous_field", "Previous field", priority=True, show=False),
+        Binding(
+            "shift+tab", "previous_field", "Previous field", priority=True, show=False
+        ),
         Binding("right", "toggle_subtree", "Subtree", show=False),
         Binding("left", "cursor_parent", "Up hierarchy", show=False),
         Binding("f", "cycle_filter", "Filter"),

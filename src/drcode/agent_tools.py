@@ -1195,9 +1195,7 @@ def _create_principle(
             " `body`)."
         )
     new_body = body if isinstance(body, str) and body.strip() else ""
-    duplicates = [
-        p for p in store.principles.values() if p.title == new_title
-    ]
+    duplicates = [p for p in store.principles.values() if p.title == new_title]
     principle = store.create(new_title, body=new_body)
     excerpt = request if len(request) <= 120 else request[:119] + "…"
     log_service_event(
@@ -1213,9 +1211,7 @@ def _create_principle(
         f"explicit decision."
     )
     if duplicates:
-        listing = "; ".join(
-            f"[{p.id}] «{p.title_display}»" for p in duplicates
-        )
+        listing = "; ".join(f"[{p.id}] «{p.title_display}»" for p in duplicates)
         result += (
             f" WARNING — existing principle(s) with the same title: "
             f"{listing}. Surface this duplication to the user: they may "

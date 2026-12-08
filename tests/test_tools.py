@@ -504,9 +504,7 @@ def test_edit_file_batch_applies_sequentially(
     )
     # Pair 2 sees the result of pair 1 ("alpha" already became "one");
     # pair 3's match spans the newline and rewrites "one" on both lines.
-    assert (
-        (project_root / "f.txt").read_text() == "ONE BETA GAMMA\nONE again\n"
-    )
+    assert (project_root / "f.txt").read_text() == "ONE BETA GAMMA\nONE again\n"
     assert "3 edits applied" in msg
     assert "  1:" in msg and "  2:" in msg and "  3:" in msg
 

@@ -288,9 +288,7 @@ def test_create_principle_without_user_request_refused(
     assert not manager.get(task.id).events
 
 
-def test_create_principle_blank_title_refused(
-    manager, project_root: Path
-) -> None:
+def test_create_principle_blank_title_refused(manager, project_root: Path) -> None:
     """A blank title is a fixable mistake too — never a silent
     'Untitled principle' fallback."""
     task = _research_task(manager)
@@ -305,9 +303,7 @@ def test_create_principle_blank_title_refused(
     assert not manager.get(task.id).events
 
 
-def test_create_principle_lists_duplicate_titles(
-    manager, project_root: Path
-) -> None:
+def test_create_principle_lists_duplicate_titles(manager, project_root: Path) -> None:
     """A duplicate title is NOT a refusal (the registry enforces no
     uniqueness) — but the result must name every twin (id + title) so
     the agent can surface the duplication."""
@@ -327,9 +323,7 @@ def test_create_principle_lists_duplicate_titles(
         assert twin.title in result
 
 
-def test_create_principle_logs_service_event(
-    manager, project_root: Path
-) -> None:
+def test_create_principle_logs_service_event(manager, project_root: Path) -> None:
     """Every creation is auditable: a service event carrying the user's
     request excerpt — never silent."""
     task = _research_task(manager)

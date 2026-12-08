@@ -531,9 +531,7 @@ def edit_file(
 ) -> str:
     p = resolve_edit_path(root, path, "edit", extra_writable=extra_writable)
     if edits is not None and old_string is not None:
-        raise ValueError(
-            "pass either old_string/new_string or edits — not both"
-        )
+        raise ValueError("pass either old_string/new_string or edits — not both")
     if edits is None:
         if old_string is None or new_string is None:
             raise ValueError("edit_file requires old_string/new_string (or edits)")
@@ -557,9 +555,7 @@ def edit_file(
         before = text
         text = _apply_edit_pair(text, old, new, pair_replace_all, f"edit {i + 1}: ")
         n = before.count(old) if pair_replace_all else 1
-        report.append(
-            f"  {i + 1}: {n} occurrence{'s' if n != 1 else ''} replaced"
-        )
+        report.append(f"  {i + 1}: {n} occurrence{'s' if n != 1 else ''} replaced")
     p.write_text(text)
     _stamp_owner_if_scratch(extra_writable, p)
     return f"edited {path} ({len(edits)} edits applied):\n" + "\n".join(report)

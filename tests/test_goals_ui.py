@@ -213,9 +213,7 @@ async def test_goal_screen_top_label_filter_markup(app: DrCodeApp) -> None:
         assert screen._filter == "active"
         for _ in range(len(FILTERS)):
             value = screen._filter
-            plain = screen.query_one(
-                "#goal-screen-top-label", Static
-            ).render().plain  # type: ignore[union-attr]
+            plain = screen.query_one("#goal-screen-top-label", Static).render().plain  # type: ignore[union-attr]
             # No markup tag ever leaks as literal text.
             assert "[" not in plain and "]" not in plain
             color = _FILTER_COLORS.get(value)
@@ -224,9 +222,9 @@ async def test_goal_screen_top_label_filter_markup(app: DrCodeApp) -> None:
                 assert not spans, f"filter={value!r}: unexpected spans {spans}"
             else:
                 assert value in plain, f"filter={value!r} missing from {plain!r}"
-                assert any(
-                    s.style == color for s in spans
-                ), f"filter={value!r}: no {color} span in {spans}"
+                assert any(s.style == color for s in spans), (
+                    f"filter={value!r}: no {color} span in {spans}"
+                )
             await pilot.press("f")
             await pilot.pause()
 
@@ -390,7 +388,6 @@ async def test_goal_panel_save_dirty_tracking_and_persist(app: DrCodeApp) -> Non
         stored = app.manager.goals.get(goal.id)
         assert stored.notes == "old notes"
         assert save.disabled is True  # back to the clean baseline
-
 
 
 async def test_goal_screen_linked_task_rows(app: DrCodeApp) -> None:
@@ -678,9 +675,7 @@ async def test_goal_screen_subtree_toggle(app: DrCodeApp) -> None:
         assert shown() == {parent.id, leaf.id}
         # Focus (and thus the arrow keys) returns to the tree.
         assert app.focused is listing
-        assert (
-            screen.query_one("#goal-detail-desc", TextArea).text == "unsaved edit"
-        )
+        assert screen.query_one("#goal-detail-desc", TextArea).text == "unsaved edit"
         # A CLICK on a goal row toggles the subtree too (the → behaviour).
         await pilot.click(listing.children[0])
         await pilot.pause()

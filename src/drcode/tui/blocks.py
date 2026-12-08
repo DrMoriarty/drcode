@@ -568,9 +568,8 @@ class ToolCallBlock(Static):
         _append_stamp(text, stamp, width)
         if not self.has_class("collapsed") and self._args:
             if self._body is None:
-                self._body = (
-                    self._diff_body(self._tool_name(self._header), self._args)
-                    or _json_text(self._args)
-                )
+                self._body = self._diff_body(
+                    self._tool_name(self._header), self._args
+                ) or _json_text(self._args)
             text.append("\n").append(self._body)
         self.update(text)

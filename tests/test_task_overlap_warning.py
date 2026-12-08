@@ -202,7 +202,9 @@ def test_hold_tasks_are_ignored(manager: TaskManager) -> None:
 def test_other_unfinished_statuses_still_warn(manager: TaskManager) -> None:
     """The hold exclusion is narrow: QUEUED/DRAFT/ACTIVE/TESTING tasks
     keep triggering the recommendation."""
-    queued = manager.create("Queue work", "Touched src/drcode/core/pipeline_resolver.py")
+    queued = manager.create(
+        "Queue work", "Touched src/drcode/core/pipeline_resolver.py"
+    )
     queued.status = TaskStatus.QUEUED
     draft = manager.create("Draft work", "Touched src/drcode/merge_resolver.py")
     draft.status = TaskStatus.DRAFT

@@ -54,9 +54,7 @@ def test_diff_text_unified_structure_and_colors() -> None:
     assert any(line == "+bar" for line in lines)
     removed_idx = text.plain.index("-foo")
     added_idx = text.plain.index("+bar")
-    removed_styles = [
-        s.style for s in text.spans if s.start <= removed_idx < s.end
-    ]
+    removed_styles = [s.style for s in text.spans if s.start <= removed_idx < s.end]
     added_styles = [s.style for s in text.spans if s.start <= added_idx < s.end]
     assert removed_styles and added_styles
     assert removed_styles != added_styles
@@ -127,9 +125,7 @@ async def test_tool_call_block_diff_survives_reredraw() -> None:
 
     class _Host(App[None]):
         def compose(self) -> ComposeResult:
-            yield ToolCallBlock(
-                'edit_file({"old_string": "foo", "new_string": "bar"})'
-            )
+            yield ToolCallBlock('edit_file({"old_string": "foo", "new_string": "bar"})')
 
     async with _Host().run_test() as pilot:
         block = pilot.app.query_one(ToolCallBlock)

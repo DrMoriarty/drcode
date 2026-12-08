@@ -1,0 +1,6 @@
+{
+  "id": "0c5910b6",
+  "title": "Повреждённые данные пользователя не фатальны",
+  "body": "## Правило\n\nЛюбой стор пользовательского/проектного состояния (`storage.py`, `stats.py`,\n`goals.py`, `principles.py`, `providers.py`, `notifications.py`,\n`settings.py`, `usage_store.py`) при повреждённом или нечитаемом файле\nДЕГРАДИРУЕТ (пропуск, `.bak`, значения по умолчанию), но никогда не роняет\nstartup или горячий путь. Записи — атомарные (tmp + `os.replace`).\n\n## Enforcement / прецедент\n\n- `tests/test_storage.py::test_corrupted_file_backed_up_not_deleted`,\n  `test_corrupted_sidecar_degrades_to_empty`, `tests/test_stats.py`,\n  `tests/test_settings.py`.\n- Прецедент ebe6ba15: снос каталога моделей дефолтным стором — motivирует\n  и правило, и sandbox-подстраховку `DRCODE_USER_CONFIG_DIR`.\n\n## Rationale\n\nФайлы под `.drcode/` и `~/.config/drcode/` правятся вручную и переносятся\nмежду версиями; крах приложения на рукописном JSON — худший из возможных\nисходов, потеря одного файла — приемлемая.\n\n## Нюанс\n\nОбщий инвариант — «never fatal»; наличие `.bak`-копии — per-store решение\n(например, `usage_store.py` сознательно стартует заново).",
+  "created_at": "2026-12-08T05:51:16.585555Z"
+}

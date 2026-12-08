@@ -344,10 +344,17 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
     .pms-timeout-col {
         width: auto;
         height: auto;
-        margin-left: 1;
+        # First col of its own row: no separator margin — the Input's
+        # left edge must align with the labels/model column above.
+        margin-left: 0;
     }
     .pms-timeout-col Input {
         width: 8;
+    }
+    # The "request timeout, s" caption rides to the RIGHT of the Input
+    # on the same line (unlike the stacked labels of the other cols).
+    .pms-timeout-col .pms-label {
+        margin-left: 1;
     }
     .pms-hint-col {
         width: 1fr;
@@ -670,15 +677,17 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
                         # giant-prompt split toggle — both live in
                         # ProjectSettings, not in the model catalog.
                         with Horizontal(classes="pms-row"):
-                            with Vertical(classes="pms-timeout-col"):
-                                yield Label("request timeout, s", classes="pms-label")
+                            with Horizontal(classes="pms-timeout-col"):
                                 yield Input(
                                     placeholder="600",
                                     value=self._timeout_value(role),
                                     id="pms-timeout-compaction",
                                 )
+                                yield Label("request timeout, s", classes="pms-label")
                             with Vertical(classes="pms-hint-col"):
-                                yield Label("", classes="pms-label")
+                                # No leading pad label: the timeout col
+                                # is single-line, so the hint sits on
+                                # the SAME line as the Input.
                                 yield Static(
                                     "",
                                     classes="pms-hint",

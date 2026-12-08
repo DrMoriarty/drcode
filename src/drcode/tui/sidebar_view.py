@@ -610,7 +610,10 @@ class SidebarLayer(DrCodeState):
         # so the management screen stays reachable while principles are
         # enabled (mirroring the never-hidden GOALS block); AUTO is the
         # historical behaviour — the block appears only once the registry
-        # is non-empty; OFF hides it entirely. Only the principles IN
+        # is non-empty; OFF hides it entirely. The block starts COLLAPSED
+        # ("PRINCIPLES" is seeded into `_collapsed_sections` at app init):
+        # by default only its header line renders, the details live on
+        # the PrinciplesScreen. Only the principles IN
         # FORCE are listed: accepted ("активные") and under_review ("на
         # рассмотрении"), visually distinct; proposed and deprecated ones
         # live on the PrinciplesScreen only. The resync from disk first is

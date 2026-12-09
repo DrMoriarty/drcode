@@ -272,6 +272,12 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         width: 10; /* 6 editable characters + the border */
         margin-top: 0;
     }
+    /* The Principles digest mode combobox: pinned NARROW (6 characters
+       wide) so it hugs the left edge of its column instead of stretching
+       to the full 1fr width next to the description label. */
+    #ts-principles-mode {
+        width: 6;
+    }
     /* The "Changed" marker: a border-tint is useless under the compact
        form styles (the border the signal used to color is gone). Boolean
        toggles are ToggleRows — their tint goes on the row's Label (the

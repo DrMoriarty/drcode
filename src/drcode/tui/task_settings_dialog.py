@@ -26,8 +26,7 @@ Both are opened from the Settings palette (``ProjectEnvironment`` /
   touch the runtime dialog's `verification` field — the draft is shared
   state, the runtime dialog picks the change up on its next open) and
   every field widget of THIS dialog updates in place; "Custom" is only
-  the display state of a draft matching no preset (mirrors
-  ``action_workflow_preset_custom``);
+  the display state of a draft matching no preset (not a choice);
 - groups its field widgets into sections (ts-section headers) — the
   closely-related fields sit side by side in two-column rows — marking
   fields that differ from the saved values and dimming the currently

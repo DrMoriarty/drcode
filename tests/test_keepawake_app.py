@@ -118,7 +118,7 @@ async def test_teardown_releases_assertion(
     assert spy.stops >= 1
 
 
-async def test_toggle_action_flips_setting_and_assertion(
+async def test_keep_awake_flip_updates_setting_and_assertion(
     project_root: Path, spy: SpyKeepAwake
 ) -> None:
     app = DrCodeApp(project_root)
@@ -129,14 +129,18 @@ async def test_toggle_action_flips_setting_and_assertion(
         app._advance()
         await pilot.pause()
         assert spy.active  # default keep_awake=True holds it
-        app.action_toggle_keep_awake()
-        assert app.settings.keep_awake is False
+        # Direct settings flip + the shared side-effects tail (the live
+        # path after the palette toggle action was removed).
+        app.settings.keep_awake = False
+        app.settings_store.save(app.settings)
+        app._apply_settings_side_effects()
         assert not spy.active
-        # The persisted project setting reflects the toggle.
+        # The persisted project setting reflects the flip.
         assert (
             DrCodeApp(project_root).settings.keep_awake is False
         )  # fresh store reads settings.json
-        app.action_toggle_keep_awake()
-        assert app.settings.keep_awake is True
+        app.settings.keep_awake = True
+        app.settings_store.save(app.settings)
+        app._apply_settings_side_effects()
         assert spy.active
         await pilot.pause()

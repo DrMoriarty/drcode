@@ -2218,9 +2218,8 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         """Register the unmerged-work tracking exactly once: the one-shot
         startup reminder (_unmerged_work_startup_scan) plus the header
         counter's poll (_poll_git_indicator — an immediate first fill and
-        a 10 s interval). Called from three places: on_mount when
-        isolation is already active, the legacy palette action
-        action_set_task_isolation and the dialog path
+        a 10 s interval). Called from two places: on_mount when
+        isolation is already active, and the dialog path
         action_apply_task_settings ("Project environment…" / "Agent
         runtime…") when the user switches isolation ON mid-session —
         at mount the setting may still have

@@ -1,11 +1,10 @@
-"""Settings palette, its sub-menus and the providers behind them.
+"""Settings palette, its sub-menus and the main-menu entry providers.
 
 Everything reachable from the "Settings" palette: the main palette
 (``SettingsPalette``) with its narrowed layout and deterministic entry
-order, the "Model settings…" sub-menu palette, the providers that supply
-the main-menu entries and the per-option selection palettes for each
-project preference. The task-management preferences are NOT here — they
-live in the TWO modal dialogs of ``task_settings_dialog.py``
+order, the "Model settings…" sub-menu palette and the providers that
+supply the main-menu entries. The task-management preferences are NOT
+here — they live in the TWO modal dialogs of ``task_settings_dialog.py``
 (``ProjectEnvironmentDialog`` / ``AgentRuntimeDialog``), opened by the
 "Project environment…" and "Agent runtime…" entries
 (``ProjectEnvironmentCommandProvider`` / ``AgentRuntimeCommandProvider``).
@@ -13,10 +12,8 @@ live in the TWO modal dialogs of ``task_settings_dialog.py``
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-from functools import partial
 from typing import TYPE_CHECKING, ClassVar, cast
 
 from rich.text import Text
@@ -33,39 +30,16 @@ from textual.content import Content
 from textual.widgets import Button, LoadingIndicator
 
 from ...settings import (
-    DEV_ROUNDS_OPTIONS,
-    ESC_ABORT_OPTIONS,
-    GIT_POLICY_OPTIONS,
-    ISOLATION_OPTIONS,
-    PARALLEL_TASKS_OPTIONS,
-    RETENTION_OPTIONS,
-    STALL_NUDGE_OPTIONS,
-    SUBAGENTS_OPTIONS,
-    VERIFICATION_OPTIONS,
-    WEB_FETCH_MODE_OPTIONS,
-    WORKTREE_REMOVAL_OPTIONS,
-    WORKTREE_SNAPSHOT_OPTIONS,
     GitPolicy,
     ProjectSettings,
     TaskIsolation,
     Verification,
     WorktreeRemoval,
-    dev_rounds_label,
-    parallel_tasks_label,
-    subagents_label,
 )
 from .base import CommandEntry, CommandListProvider, SpacedCommandList
 
 if TYPE_CHECKING:
     from ..app import DrCodeApp
-
-
-def _marked_option(
-    label: str, current: bool, callback: Callable[[], object]
-) -> CommandEntry:
-    """One enum-option palette entry; the active option is marked with
-    "(current)" (picking it is a no-op re-apply, Escape keeps it)."""
-    return CommandEntry(label + (" (current)" if current else ""), callback)
 
 
 # -- Workflow presets ----------------------------------------------------------
@@ -170,12 +144,6 @@ WORKFLOW_PRESETS: tuple[WorkflowPreset, ...] = (
 def workflow_preset_for(settings: ProjectSettings) -> WorkflowPreset | None:
     """The preset the current settings exactly match, or None ("Custom")."""
     return next((p for p in WORKFLOW_PRESETS if p.matches(settings)), None)
-
-
-def workflow_preset_label(settings: ProjectSettings) -> str:
-    """The "Workflow preset:" palette-entry value for the settings."""
-    preset = workflow_preset_for(settings)
-    return preset.label if preset is not None else "Custom"
 
 
 class SettingsPalette(CommandPalette):
@@ -486,364 +454,4 @@ class ProjectSettingsCommandsProvider(CommandListProvider):
                 "input fields) and spoken announcements, via an "
                 "OpenAI-compatible audio API (project setting)",
             ),
-        ]
-
-
-class RetentionOptionsProvider(CommandListProvider):
-    """Options of the completed-tasks auto-cleanup setting.
-
-    Shown in the selection palette opened from the single Settings entry;
-    picking an option applies it immediately, Escape dismisses the palette
-    without changing anything. The currently active option is marked.
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.completed_retention
-        return [
-            _marked_option(
-                option.label,
-                option is current,
-                partial(app.action_set_completed_retention, option),
-            )
-            for option in RETENTION_OPTIONS
-        ]
-
-
-class VerificationOptionsProvider(CommandListProvider):
-    """Options of the "Verification" setting (tester / none).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option to
-    apply it immediately, Escape keeps the current one. The active option is
-    marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.verification
-        return [
-            _marked_option(
-                option.label,
-                option is current,
-                partial(app.action_set_verification, option),
-            )
-            for option in VERIFICATION_OPTIONS
-        ]
-
-
-class GitTesterOptionsProvider(CommandListProvider):
-    """Options of the "Git (tester)" setting (off / local / push).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option to
-    apply it immediately, Escape keeps the current one. The active option is
-    marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.git_policy.tester
-        return [
-            _marked_option(
-                option.label,
-                option is current,
-                partial(app.action_set_git_tester, option),
-            )
-            for option in GIT_POLICY_OPTIONS
-        ]
-
-
-class GitResearchOptionsProvider(CommandListProvider):
-    """Options of the "Git (research)" setting (off / local / push).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option to
-    apply it immediately, Escape keeps the current one. The active option is
-    marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.git_policy.research
-        return [
-            _marked_option(
-                option.label,
-                option is current,
-                partial(app.action_set_git_research, option),
-            )
-            for option in GIT_POLICY_OPTIONS
-        ]
-
-
-class WorkflowPresetOptionsProvider(CommandListProvider):
-    """Options of the "Workflow preset" applier (Local sandbox / Team /
-    PR flow / Minimal / Custom).
-
-    Picking a preset applies its declared fields immediately (the current
-    value elsewhere is kept); "Custom" is a no-op marker for settings that
-    match no preset. Escape keeps everything as-is.
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        entries = [
-            CommandEntry(preset.label, partial(app.action_set_workflow_preset, preset))
-            for preset in WORKFLOW_PRESETS
-        ]
-        entries.append(CommandEntry("Custom", app.action_workflow_preset_custom))
-        return entries
-
-
-class DevRoundsOptionsProvider(CommandListProvider):
-    """Options of the "Max development rounds" setting (the fix-loop cap).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option to
-    apply it immediately, Escape keeps the current one. The active option is
-    marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.max_dev_rounds
-        return [
-            _marked_option(
-                dev_rounds_label(rounds),
-                rounds == current,
-                partial(app.action_set_max_dev_rounds, rounds),
-            )
-            for rounds in DEV_ROUNDS_OPTIONS
-        ]
-
-
-class IsolationOptionsProvider(CommandListProvider):
-    """Options of the "Task isolation" setting (off / git worktree).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option
-    to apply it immediately, Escape keeps the current one. The active
-    option is marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.task_isolation
-        return [
-            _marked_option(
-                option.label,
-                option is current,
-                partial(app.action_set_task_isolation, option),
-            )
-            for option in ISOLATION_OPTIONS
-        ]
-
-
-class ParallelTasksOptionsProvider(CommandListProvider):
-    """Options of the "Parallel tasks" setting (the development-slot
-    limit, 1–4).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option
-    to apply it immediately, Escape keeps the current one. The active
-    option is marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.parallel_tasks
-        return [
-            _marked_option(
-                parallel_tasks_label(count),
-                count == current,
-                partial(app.action_set_parallel_tasks, count),
-            )
-            for count in PARALLEL_TASKS_OPTIONS
-        ]
-
-
-class WorktreeRemovalOptionsProvider(CommandListProvider):
-    """Options of the "Worktree removal" setting (with the task / on
-    completion / never).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option
-    to apply it immediately, Escape keeps the current one. The active
-    option is marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.worktree_removal
-        return [
-            _marked_option(
-                option.label,
-                option is current,
-                partial(app.action_set_worktree_removal, option),
-            )
-            for option in WORKTREE_REMOVAL_OPTIONS
-        ]
-
-
-class WorktreeSnapshotOptionsProvider(CommandListProvider):
-    """Options of the "Worktree snapshot" setting (always / only if no
-    commits / never).
-
-    Same selection-palette UX as WorktreeRemovalOptionsProvider: pick an
-    option to apply it immediately, Escape keeps the current one. The
-    active option is marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.worktree_snapshot
-        return [
-            _marked_option(
-                option.label,
-                option is current,
-                partial(app.action_set_worktree_snapshot, option),
-            )
-            for option in WORKTREE_SNAPSHOT_OPTIONS
-        ]
-
-
-class SubagentsCoderOptionsProvider(CommandListProvider):
-    """Options of the "Subagents (coder)" setting (off / 1–4 concurrent
-    read-only subagents the coding agent may spawn via
-    delegate_research).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option
-    to apply it immediately, Escape keeps the current one. The active
-    option is marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.subagents_coder
-        return [
-            _marked_option(
-                subagents_label(count),
-                count == current,
-                partial(app.action_set_subagents_coder, count),
-            )
-            for count in SUBAGENTS_OPTIONS
-        ]
-
-
-class SubagentsResearcherOptionsProvider(CommandListProvider):
-    """Options of the "Subagents (researcher)" setting (off / 1–4
-    concurrent read-only subagents the research agent may spawn via
-    delegate_research).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option
-    to apply it immediately, Escape keeps the current one. The active
-    option is marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.subagents_researcher
-        return [
-            _marked_option(
-                subagents_label(count),
-                count == current,
-                partial(app.action_set_subagents_researcher, count),
-            )
-            for count in SUBAGENTS_OPTIONS
-        ]
-
-
-class WebFetchModeOptionsProvider(CommandListProvider):
-    """Options of the "Web fetch (research)" setting (off / allowlist /
-    blacklist / unrestricted).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option
-    to apply it immediately, Escape keeps the current one. The active
-    option is marked with "(current)"; each entry's help text comes from
-    the mode itself (`WebFetchMode.description`), so the palette and the
-    task-settings dialog explain the modes identically.
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.web_fetch_mode
-        entries: list[CommandEntry] = []
-        for mode in WEB_FETCH_MODE_OPTIONS:
-            marked = _marked_option(
-                mode.label,
-                mode is current,
-                partial(app.action_set_web_fetch_mode, mode),
-            )
-            entries.append(marked._replace(help=mode.description))
-        return entries
-
-
-class StartBranchOptionsProvider(CommandListProvider):
-    """Options of the "Isolation start branch" setting: the auto mode
-    ("auto (HEAD branch)" — fork new task branches from the main
-    checkout's current branch, refusing a detached HEAD) plus every local
-    branch git knows about (fork from THAT branch's tip always, even with
-    the main checkout detached mid-rebase).
-
-    Unlike the enum-valued pickers the options are discovered by git at
-    palette-open time (off the event loop); picking an option applies it
-    immediately, Escape keeps the current value."""
-
-    AUTO_LABEL = "auto (HEAD branch)"
-
-    async def _entries(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.isolation_start_branch
-        branches: list[str] = []
-        if app.task_env.available:
-            branches = await asyncio.to_thread(app.task_env.local_branches)
-        entries = [
-            CommandEntry(
-                self.AUTO_LABEL + (" (current)" if not current else ""),
-                partial(app.action_set_isolation_start_branch, ""),
-            )
-        ]
-        entries.extend(
-            CommandEntry(
-                branch + (" (current)" if branch == current else ""),
-                partial(app.action_set_isolation_start_branch, branch),
-            )
-            for branch in branches
-        )
-        return entries
-
-
-class EscAbortOptionsProvider(CommandListProvider):
-    """Options of the "ESC stop behavior" setting (double-press confirm /
-    instant stop).
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option
-    to apply it immediately, Escape keeps the current one. The active
-    option is marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.esc_abort
-        return [
-            _marked_option(
-                option.label,
-                option is current,
-                partial(app.action_set_esc_abort, option),
-            )
-            for option in ESC_ABORT_OPTIONS
-        ]
-
-
-class StallNudgeOptionsProvider(CommandListProvider):
-    """Options of the "Nudge stalled agent" setting.
-
-    Same selection-palette UX as RetentionOptionsProvider: pick an option to
-    apply it immediately, Escape keeps the current one. The active option is
-    marked with "(current)".
-    """
-
-    def _commands(self) -> list[CommandEntry]:
-        app = cast("DrCodeApp", self.app)
-        current = app.settings.stall_nudge
-        return [
-            _marked_option(
-                option.label,
-                option is current,
-                partial(app.action_set_stall_nudge, option),
-            )
-            for option in STALL_NUDGE_OPTIONS
         ]

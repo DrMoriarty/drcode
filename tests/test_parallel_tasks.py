@@ -538,23 +538,6 @@ async def test_parallel_without_isolation_behaves_as_one_with_warning(
         assert any("one at a time" in t for t in toasts), (
             "startup must warn that the persisted parallelism is dormant"
         )
-        # The picker refuses parallel > 1 without isolation: the value is
-        # not saved, a warning explains why.
-        app.action_set_parallel_tasks(3)
-        assert app.settings.parallel_tasks == 2  # untouched
-        assert any("Task isolation" in t for t in toasts)
-
-
-async def test_picker_saves_parallel_with_isolation(git_root: Path) -> None:
-    _save_settings(git_root, isolation=TaskIsolation.WORKTREE, parallel=1)
-    app = DrCodeApp(git_root)
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        app.action_set_parallel_tasks(4)
-        assert app.settings.parallel_tasks == 4
-        assert app.parallel_limit == 4
-        saved = ProjectSettingsStore(git_root).load()
-        assert saved.parallel_tasks == 4
 
 
 # -- startup recovery -----------------------------------------------------------------------

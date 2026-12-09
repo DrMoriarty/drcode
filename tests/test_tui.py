@@ -5177,70 +5177,6 @@ async def test_task_settings_dialog_start_branch_survives_branch_load(
         assert dialog._draft.isolation_start_branch == "main"  # pyright: ignore[reportAttributeAccessIssue]
 
 
-async def test_settings_worktree_removal_picker(app: DrCodeApp) -> None:
-    """The "Worktree removal" setting: the option palette lists the three
-    modes with the current one marked, and picking one persists it into
-    the project settings."""
-    from drcode.settings import ProjectSettingsStore, WorktreeRemoval
-    from drcode.tui.command_providers import WorktreeRemovalOptionsProvider
-
-    async with app.run_test() as pilot:
-        await pilot.press("escape")
-        await pilot.pause()
-        commands = WorktreeRemovalOptionsProvider(app.screen)._commands()  # pyright: ignore[reportAttributeAccessIssue]
-        assert [c.name for c in commands] == [
-            "on task deletion (current)",
-            "on task completion",
-            "never",
-        ]
-        commands[1].callback()  # pick "on task completion"
-        await pilot.pause()
-        assert app.settings.worktree_removal is WorktreeRemoval.ON_COMPLETION
-        assert (
-            ProjectSettingsStore(app.project_root).load().worktree_removal
-            is WorktreeRemoval.ON_COMPLETION
-        )
-        app.action_set_worktree_removal(WorktreeRemoval.NEVER)
-        await pilot.pause()
-        assert app.settings.worktree_removal is WorktreeRemoval.NEVER
-        assert (
-            ProjectSettingsStore(app.project_root).load().worktree_removal
-            is WorktreeRemoval.NEVER
-        )
-
-
-async def test_settings_worktree_snapshot_picker(app: DrCodeApp) -> None:
-    """The "Worktree snapshot" setting: the option palette lists the three
-    modes with the current one marked, and picking one persists it into
-    the project settings."""
-    from drcode.settings import ProjectSettingsStore, WorktreeSnapshot
-    from drcode.tui.command_providers import WorktreeSnapshotOptionsProvider
-
-    async with app.run_test() as pilot:
-        await pilot.press("escape")
-        await pilot.pause()
-        commands = WorktreeSnapshotOptionsProvider(app.screen)._commands()  # pyright: ignore[reportAttributeAccessIssue]
-        assert [c.name for c in commands] == [
-            "always",
-            "only if no commits (current)",
-            "never",
-        ]
-        commands[0].callback()  # pick "always"
-        await pilot.pause()
-        assert app.settings.worktree_snapshot is WorktreeSnapshot.ALWAYS
-        assert (
-            ProjectSettingsStore(app.project_root).load().worktree_snapshot
-            is WorktreeSnapshot.ALWAYS
-        )
-        app.action_set_worktree_snapshot(WorktreeSnapshot.NEVER)
-        await pilot.pause()
-        assert app.settings.worktree_snapshot is WorktreeSnapshot.NEVER
-        assert (
-            ProjectSettingsStore(app.project_root).load().worktree_snapshot
-            is WorktreeSnapshot.NEVER
-        )
-
-
 async def test_task_settings_dialog_worktree_snapshot_field(
     app: DrCodeApp,
 ) -> None:
@@ -5267,85 +5203,10 @@ async def test_task_settings_dialog_worktree_snapshot_field(
         assert not dialog.query_one("#ts-snapshot", Select).has_class("ts-dormant")
 
 
-async def test_settings_verification_picker(app: DrCodeApp) -> None:
-    """The "Verification" setting: the option palette lists both modes with
-    the current one marked, and picking one persists it into the project
-    settings."""
-    from drcode.settings import (
-        VERIFICATION_OPTIONS,
-        ProjectSettingsStore,
-        Verification,
-    )
-    from drcode.tui.command_providers import VerificationOptionsProvider
-
-    async with app.run_test() as pilot:
-        await pilot.press("escape")
-        await pilot.pause()
-        commands = VerificationOptionsProvider(app.screen)._commands()  # pyright: ignore[reportAttributeAccessIssue]
-        assert [c.name for c in commands] == [
-            f"{option.label} (current)"
-            if option is app.settings.verification
-            else option.label
-            for option in VERIFICATION_OPTIONS
-        ]
-        assert "tester (current)" in [c.name for c in commands]
-        # Pick "none".
-        none_cb = next(c.callback for c in commands if c.name == "none")
-        none_cb()
-        await pilot.pause()
-        assert app.settings.verification is Verification.NONE
-        assert (
-            ProjectSettingsStore(app.project_root).load().verification
-            is Verification.NONE
-        )
-        # Re-opening the palette marks the new current option.
-        commands = VerificationOptionsProvider(app.screen)._commands()  # pyright: ignore[reportAttributeAccessIssue]
-        assert commands[1].name == "none (current)"
-
-
-async def test_settings_git_policy_pickers(app: DrCodeApp) -> None:
-    """The "Git (tester)" / "Git (research)" settings: each palette lists
-    the three policies with the current one marked, and picking one
-    persists it into the project's nested git_policy object."""
-    from drcode.settings import GitPolicy, ProjectSettingsStore
-    from drcode.tui.command_providers import (
-        GitResearchOptionsProvider,
-        GitTesterOptionsProvider,
-    )
-
-    async with app.run_test() as pilot:
-        await pilot.press("escape")
-        await pilot.pause()
-        commands = GitTesterOptionsProvider(app.screen)._commands()  # pyright: ignore[reportAttributeAccessIssue]
-        assert [c.name for c in commands] == [
-            "commit locally (current)",
-            "commit + push",
-            "off",
-        ]
-        # Pick the local policy for the tester (already the current one).
-        local_cb = next(
-            c.callback for c in commands if c.name.startswith("commit locally")
-        )
-        local_cb()
-        await pilot.pause()
-        assert app.settings.git_policy.tester is GitPolicy.LOCAL
-        stored = ProjectSettingsStore(app.project_root).load()
-        assert stored.git_policy.tester is GitPolicy.LOCAL
-        assert stored.git_policy.research is GitPolicy.LOCAL  # untouched
-
-        commands = GitResearchOptionsProvider(app.screen)._commands()  # pyright: ignore[reportAttributeAccessIssue]
-        off_cb = next(c.callback for c in commands if c.name == "off")
-        off_cb()
-        await pilot.pause()
-        assert app.settings.git_policy.research is GitPolicy.OFF
-        stored = ProjectSettingsStore(app.project_root).load()
-        assert stored.git_policy.research is GitPolicy.OFF
-        assert stored.git_policy.tester is GitPolicy.LOCAL  # untouched
-
-
-async def test_settings_workflow_preset_picker(app: DrCodeApp) -> None:
-    """The "Workflow preset" applier: picking a preset writes exactly the
-    documented field combination into the project settings; the display
+async def test_workflow_preset_apply_semantics(app: DrCodeApp) -> None:
+    """The workflow-preset applier (the machinery behind the Project
+    environment dialog's preset select): applying a preset writes exactly
+    the documented field combination into the project settings; the match
     flips to Custom when an individual setting changes."""
     from drcode.settings import (
         GitPolicy,
@@ -5354,72 +5215,54 @@ async def test_settings_workflow_preset_picker(app: DrCodeApp) -> None:
         Verification,
         WorktreeRemoval,
     )
-    from drcode.tui.command_providers import (
-        WorkflowPresetOptionsProvider,
-        workflow_preset_for,
-    )
+    from drcode.tui.command_providers import WORKFLOW_PRESETS, workflow_preset_for
+
+    def apply_preset(label: str) -> None:
+        """Apply one preset through the live dialog tail (a draft copy
+        merged atomically by action_apply_task_settings)."""
+        preset = next(p for p in WORKFLOW_PRESETS if p.label == label)
+        draft = app.settings.model_copy(deep=True)
+        preset.apply(draft)
+        app.action_apply_task_settings(draft)
 
     async with app.run_test() as pilot:
         await pilot.press("escape")
         await pilot.pause()
-        commands = WorkflowPresetOptionsProvider(app.screen)._commands()  # pyright: ignore[reportAttributeAccessIssue]
-        assert [c.name for c in commands] == [
-            "Local sandbox",
-            "Team / PR flow",
-            "Minimal",
-            "Custom",
-        ]
-
         # Default settings (tester+push, no isolation) match no preset.
         assert workflow_preset_for(app.settings) is None
-        assert app.workflow_preset_label() == "Custom"
 
         # Local sandbox: verification tester; both policies local;
         # isolation worktree; removal on_delete.
-        sandbox = next(c.callback for c in commands if c.name == "Local sandbox")
-        sandbox()
-        await pilot.pause()
+        apply_preset("Local sandbox")
         assert app.settings.verification is Verification.TESTER
         assert app.settings.git_policy.tester is GitPolicy.LOCAL
         assert app.settings.git_policy.research is GitPolicy.LOCAL
         assert app.settings.task_isolation is TaskIsolation.WORKTREE
         assert app.settings.worktree_removal is WorktreeRemoval.ON_DELETE
-        assert app.workflow_preset_label() == "Local sandbox"
+        assert workflow_preset_for(app.settings).label == "Local sandbox"  # pyright: ignore[reportOptionalMemberAccess]
         stored = ProjectSettingsStore(app.project_root).load()
         assert stored.git_policy.tester is GitPolicy.LOCAL
 
         # Team / PR flow: both policies push, isolation worktree — it
         # does NOT touch verification or worktree removal.
-        team = next(c.callback for c in commands if c.name == "Team / PR flow")
-        team()
-        await pilot.pause()
+        apply_preset("Team / PR flow")
         assert app.settings.git_policy.tester is GitPolicy.PUSH
         assert app.settings.git_policy.research is GitPolicy.PUSH
         assert app.settings.task_isolation is TaskIsolation.WORKTREE
         assert app.settings.verification is Verification.TESTER  # untouched
         assert app.settings.worktree_removal is WorktreeRemoval.ON_DELETE  # kept
-        assert app.workflow_preset_label() == "Team / PR flow"
+        assert workflow_preset_for(app.settings).label == "Team / PR flow"  # pyright: ignore[reportOptionalMemberAccess]
 
         # Minimal: no tester, both policies off.
-        minimal = next(c.callback for c in commands if c.name == "Minimal")
-        minimal()
-        await pilot.pause()
+        apply_preset("Minimal")
         assert app.settings.verification is Verification.NONE
         assert app.settings.git_policy.tester is GitPolicy.OFF
         assert app.settings.git_policy.research is GitPolicy.OFF
-        assert app.workflow_preset_label() == "Minimal"
+        assert workflow_preset_for(app.settings).label == "Minimal"  # pyright: ignore[reportOptionalMemberAccess]
 
         # Any manual change of an individual setting flips to Custom.
-        app.action_set_git_research(GitPolicy.LOCAL)
-        await pilot.pause()
-        assert app.workflow_preset_label() == "Custom"
-
-        # Picking "Custom" is a no-op.
-        custom = next(c.callback for c in commands if c.name == "Custom")
-        before = app.settings.model_copy(deep=True)
-        custom()
-        await pilot.pause()
-        assert app.settings == before
+        app.settings.git_policy.research = GitPolicy.LOCAL
+        assert workflow_preset_for(app.settings) is None
 
 
 async def test_git_policy_tester_dormant_warning(
@@ -5427,9 +5270,8 @@ async def test_git_policy_tester_dormant_warning(
 ) -> None:
     """verification=none with a non-off tester git policy: the policy is
     persisted but dormant — the app warns at EVERY startup (like the
-    dormant parallelism), and switching verification back to none live
-    warns too."""
-    from drcode.settings import GitPolicy, ProjectSettingsStore, Verification
+    dormant parallelism)."""
+    from drcode.settings import ProjectSettingsStore, Verification
 
     store = ProjectSettingsStore(project_root)
     store.save(ProjectSettings(verification=Verification.NONE))
@@ -5443,20 +5285,6 @@ async def test_git_policy_tester_dormant_warning(
         assert any("dormant" in t or "no tester runs" in t for t in toasts), (
             "startup must warn that the tester's git policy is dormant"
         )
-        # A dormant policy switched to off stops the warnings.
-        toasts.clear()
-        app.action_set_git_tester(GitPolicy.OFF)
-        assert app.settings.git_policy.tester is GitPolicy.OFF
-        app.action_set_verification(Verification.NONE)
-        await pilot.pause()
-        assert not any("dormant" in t for t in toasts)
-        # ... and with the policy back on, "Verification: none" warns live.
-        app.action_set_git_tester(GitPolicy.LOCAL)
-        app.action_set_verification(Verification.TESTER)
-        toasts.clear()
-        app.action_set_verification(Verification.NONE)
-        await pilot.pause()
-        assert any("dormant" in t for t in toasts)
 
 
 async def test_custom_role_model_dialog_prefills_and_saves(

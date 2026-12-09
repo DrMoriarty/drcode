@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -49,6 +49,7 @@ from drcode.tui.command_providers import (
     SettingsPalette,
     role_model_options_provider,
 )
+from drcode.tui.confirm_dialog import ConfirmDialog
 from drcode.tui.inputs import NewTaskInput
 from drcode.tui.setup_dialog import ModelSetupDialog
 from drcode.tui.sidebar import TaskItem
@@ -2718,6 +2719,52 @@ async def test_new_task_input_copy_uses_clipboard_fallback(
         assert app._clipboard == "hello"
         toast = app.query_one("#copy-toast")
         assert not toast.has_class("hidden")
+
+
+async def test_copy_toast_mounts_on_top_screen_over_modal(
+    app: DrCodeApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy toast paints over an open modal screen.
+
+    Textual layers (`layers: base toast`) exist only within ONE screen and
+    modals are separate ModalScreens on top of the screen stack, so the
+    toast must be mounted on the ACTIVE screen (the top of the stack) —
+    a static widget on the main screen can never rise above a modal.
+    """
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    captured: dict[str, object] = {}
+    real_set_timer = app.set_timer
+
+    def capture_set_timer(*args: Any, **kwargs: Any) -> Any:
+        captured["callback"] = kwargs.get("callback", args[1] if len(args) > 1 else None)
+        return real_set_timer(*args, **kwargs)
+
+    monkeypatch.setattr(app, "set_timer", capture_set_timer)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("escape")  # skip the first-start setup dialog
+        await pilot.pause()
+        modal = ConfirmDialog("confirm", "body")
+        await app.push_screen(modal)
+        await pilot.pause()
+        assert app.screen is modal
+
+        app._show_copy_toast("hello")
+        await pilot.pause()
+
+        # The toast lives on the TOP screen (the modal), visible there.
+        toast = app.screen.query_one("#copy-toast", Static)
+        assert not toast.has_class("hidden")
+        assert "✓ copied: hello" in str(toast.render())
+
+        # The 2 s auto-dismiss timer survives the modal being popped:
+        # the screen has left the stack, the callback degrades to a no-op
+        # instead of touching the dead widget.
+        callback = cast("Callable[[], Any]", captured.get("callback"))
+        assert callback is not None
+        await app.pop_screen()
+        await pilot.pause()
+        callback()
+        await pilot.pause()
 
 
 # -- per-role model selection (slots, custom models, picker) ---------------------
@@ -5437,15 +5484,15 @@ async def test_copy_on_select_in_multi_line_inputs(
         nt_input.text = "hello selectable world"
         await pilot.pause()
         region = nt_input.content_region
-        toast = app.query_one("#copy-toast", Static)
 
         # Plain click (down and up at the same spot): no selection —
-        # nothing copied, toast stays hidden.
+        # nothing copied, no toast mounted (the toast is mounted on
+        # demand on the active screen, never part of compose()).
         await pilot.mouse_down(offset=(region.x, region.y))
         await pilot.mouse_up(offset=(region.x, region.y))
         await pilot.pause()
         assert copied == []
-        assert toast.has_class("hidden")
+        assert not app.query("#copy-toast")
 
         # Drag-select "hello": mouse_up posts a final MouseMove, which
         # extends the selection before the MouseUp finalizes it.
@@ -5453,6 +5500,7 @@ async def test_copy_on_select_in_multi_line_inputs(
         await pilot.mouse_up(offset=(region.x + 5, region.y))
         await pilot.pause()
         assert copied == ["hello"]
+        toast = app.query_one("#copy-toast", Static)
         assert not toast.has_class("hidden")
         assert "✓ copied: hello" in str(toast.render())
 

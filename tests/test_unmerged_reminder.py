@@ -11,6 +11,7 @@ fixes."""
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -1238,6 +1239,44 @@ async def test_mid_session_isolation_toggle_registers_git_indicator(
         # The toggle (Settings) — before the fix this left the poll
         # unregistered: no timer, no widget class, ever.
         app.action_set_task_isolation(TaskIsolation.WORKTREE)
+        assert app.task_env.active
+        assert app._unmerged_tracking_registered
+        # Drive one poll tick like the registered 10 s interval would.
+        await app._poll_git_indicator()
+        await pilot.pause()
+        widget = app.query_one("#header-git", HeaderGitIndicator)
+        assert widget.has_class("-unmerged")
+
+
+async def test_dialog_apply_registers_git_indicator(
+    git_root: Path, configured_env: None
+) -> None:
+    """The same mid-session gap through the DIALOG path: a session
+    started with isolation OFF, then a TaskSettingsDialog draft
+    ("Project environment…") with `task_isolation: worktree` accepted —
+    action_apply_task_settings must register the unmerged tracking too,
+    or the header's `⎇ N` counter only appeared after a restart (the
+    legacy palette toggle was covered, the dialog path had been
+    forgotten when the Task settings split into two windows)."""
+    app = DrCodeApp(git_root)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert not app.task_env.active
+        assert not app._unmerged_tracking_registered
+        # A completed task with an unmerged branch — as a task run under
+        # isolation (now active) would leave behind.
+        task = finished_task(app)
+        env = TaskEnvironment(
+            git_root, ProjectSettings(task_isolation=TaskIsolation.WORKTREE)
+        )
+        commit_on_branch(env, task.id)
+        assert env.unmerged_commits(task.id) == 1
+        # The dialog: an accepted draft is a copy of the live settings
+        # with the isolation field edited; apply it through the atomic
+        # tail the dialogs use.
+        draft = copy.deepcopy(app.settings)
+        draft.task_isolation = TaskIsolation.WORKTREE
+        app.action_apply_task_settings(draft)
         assert app.task_env.active
         assert app._unmerged_tracking_registered
         # Drive one poll tick like the registered 10 s interval would.

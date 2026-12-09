@@ -144,6 +144,12 @@ class SettingsLayer(DrCodeState):
 
         copy_task_settings(self.settings, draft)
         self.settings_store.save(self.settings)
+        if self.task_env.active:
+            # The dialog can switch task isolation ON mid-session — make
+            # the header's unmerged-work counter work without a restart:
+            # at mount it may still have been off, so on_mount skipped the
+            # registration (idempotent, see _ensure_unmerged_tracking).
+            self._ensure_unmerged_tracking()
         self.notify(
             "Task settings applied",
             title="Project settings",

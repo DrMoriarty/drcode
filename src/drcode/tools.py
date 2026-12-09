@@ -458,8 +458,12 @@ def _occurrence_line_numbers(text: str, needle: str) -> list[int]:
     """1-based line numbers of every `needle` occurrence in `text`.
 
     Sequential `str.find` walk — the multi-match case is an error path, so
-    the extra scan never costs anything in the happy path.
+    the extra scan never costs anything in the happy path. An empty
+    `needle` is rejected: `str.find("")` returns 0 and an empty `needle`
+    never advances `pos`, so the walk would never terminate.
     """
+    if not needle:
+        raise ValueError("empty needle")
     lines: list[int] = []
     pos = text.find(needle)
     while pos != -1:
@@ -478,6 +482,8 @@ def _apply_edit_pair(
     ones). The multi-match error reports the 1-based line numbers of every
     occurrence in the CURRENT text.
     """
+    if not old_string:
+        raise ValueError(f"{label}old_string must be a non-empty string")
     count = text.count(old_string)
     if count == 0:
         raise ValueError(f"{label}old_string not found in file")

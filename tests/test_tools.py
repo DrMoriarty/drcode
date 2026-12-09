@@ -586,6 +586,31 @@ def test_edit_file_batch_empty_and_bad_entries(
     assert (project_root / "f.txt").read_text() == "hello"
 
 
+def test_edit_file_empty_old_string(project_root: Path, scratch_root: Path) -> None:
+    # Empty old_string must fail fast with a clear ValueError (→ ModelRetry):
+    # text.count("") == len(text)+1 would otherwise route the single-match
+    # path into _occurrence_line_numbers with an empty needle — an infinite
+    # str.find walk that hung the whole run (task adee73b8 incident).
+    (project_root / "f.txt").write_text("hello")
+    with pytest.raises(ValueError, match="non-empty"):
+        edit_file(project_root, "f.txt", "", "x", extra_writable=tools.scratch_dir("t"))
+    with pytest.raises(ValueError, match=r"edit 1:.*non-empty"):
+        edit_file(
+            project_root,
+            "f.txt",
+            extra_writable=tools.scratch_dir("t"),
+            edits=[{"old_string": "", "new_string": "x"}],
+        )
+    assert (project_root / "f.txt").read_text() == "hello"
+
+
+def test_occurrence_line_numbers_empty_needle_terminates() -> None:
+    # Direct regression guard on the helper: an empty needle must raise,
+    # never loop forever (str.find("") == 0 and never advances pos).
+    with pytest.raises(ValueError, match="empty needle"):
+        tools._occurrence_line_numbers("abc", "")
+
+
 def test_edit_file_single_call_unchanged(
     project_root: Path, scratch_root: Path
 ) -> None:

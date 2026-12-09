@@ -28,6 +28,7 @@ from drcode.prompts import (
     load_tester_prompt,
 )
 from drcode.task_manager import TaskManager
+from drcode.task_mentions import WORKFLOW_HEADING
 from drcode.tui.app import DrCodeApp
 from drcode.workflow import (
     CODER_INSTRUCTIONS_EXAMPLE_CONTENT,
@@ -1279,9 +1280,15 @@ async def test_task_start_instructions_injected(
             pilot,
             what="task reached testing",
         )
-    # The instructions ride in the FIRST prompt, before the user's text.
-    assert "work on branch feature/x" in scripted.calls[0]
-    assert scripted.calls[0].rstrip().endswith("add logging everywhere")
+    # The instructions ride in the FIRST prompt, after the user's text
+    # (deliberate ordering since cd3430f: the user's brief stays the head
+    # of the message; the TUI splits the known heading back into a
+    # visually separated chat block at render time).
+    prompt = scripted.calls[0]
+    assert "work on branch feature/x" in prompt
+    assert prompt.startswith("add logging everywhere")
+    assert WORKFLOW_HEADING in prompt
+    assert prompt.rstrip().endswith("work on branch feature/x")
     assert "Workflow on_task_start" in "\n".join(event_texts(task))
 
 

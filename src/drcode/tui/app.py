@@ -22,6 +22,7 @@ from textual.app import (
 )
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.timer import Timer
 from textual.widget import Widget
@@ -1237,7 +1238,12 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
                     )
                     yield Static("", id="nt-kinds")
         yield Static("", id="statusbar")
-        yield Static("", id="copy-toast", classes="hidden")
+        # #copy-toast is NOT a static compose() widget: Textual layers
+        # (`layers: base toast`) exist only within one screen, and modal
+        # dialogs are separate ModalScreens on top of the screen stack —
+        # a widget fixed on the main screen could never paint over an open
+        # modal. _show_copy_toast mounts the toast on the ACTIVE screen
+        # (the top of the stack) on demand instead.
         yield Static("", id="voice-indicator", classes="hidden")
         # compact=True: tighter paddings/margins on every FooterKey — with
         # the full set of bindings (new-task form focus adds ~9 priority
@@ -2526,8 +2532,13 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
             subprocess.run(["pbcopy"], input=text.encode(), check=False)
 
     def _show_copy_toast(self, text: str) -> None:
+        # The toast lives on the ACTIVE screen (top of the stack — a modal,
+        # if one is open): layers are per-screen in Textual, so only a
+        # widget mounted on the top screen paints over an open modal.
+        if self._copy_toast_timer is not None:
+            self._copy_toast_timer.stop()
+            self._copy_toast_timer = None
         preview = escape(text if len(text) <= 40 else text[:39] + "…")
-        toast = self.query_one("#copy-toast", Static)
         # The honest toast: over ssh/tmux an OSC 52 write is only a HOPE,
         # not a delivery confirmation — the wording depends on what the
         # one-shot diagnostics know (clipboard_diag). A local session
@@ -2536,11 +2547,29 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         verdict = self._clipboard_diag.verdict()
         if verdict not in ("local", "confirmed"):
             self._start_clipboard_diag()
-        toast.update(toast_message(verdict, preview))
+        message = toast_message(verdict, preview)
+        screen = self.screen
+        try:
+            toast = screen.query_one("#copy-toast", Static)
+        except NoMatches:
+            toast = Static(message, id="copy-toast", classes="hidden")
+            screen.mount(toast)
+        toast.update(message)
         toast.remove_class("hidden")
-        if self._copy_toast_timer is not None:
-            self._copy_toast_timer.stop()
-        self._copy_toast_timer = self.set_timer(2.0, lambda: toast.add_class("hidden"))
+
+        def _hide_toast() -> None:
+            # The screen the toast was mounted on may have been popped
+            # while the timer ran (modal closed): its widgets are no
+            # longer reachable through app.query — degrade to a no-op
+            # instead of touching a dead widget.
+            if screen not in self.screen_stack:
+                return
+            try:
+                screen.query_one("#copy-toast", Static).add_class("hidden")
+            except NoMatches:
+                pass
+
+        self._copy_toast_timer = self.set_timer(2.0, _hide_toast)
 
     def on_text_selected(self, event: events.TextSelected) -> None:
         text = self._selected_text()

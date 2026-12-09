@@ -50,6 +50,7 @@ from ..task_mentions import (
     build_points_of_interest,
     extract_mention_ids,
 )
+from ..tool_runtime import orphaned_tool_threads
 from ..tools import scratch_dir
 from ..web_fetch import WebFetchGate, web_fetch_policy_for
 from .pipeline_stream import NodeStreamView
@@ -853,6 +854,20 @@ class PipelineAgentRunLayer(CoreState):
         self._tps_samples.pop(task_id, None)
         self._touch_activity(task_id, bookkeeping=True)
         self.refresh_status()
+        # Orphaned tool threads (see tool_runtime): a previous aborted run
+        # of this task may have left a worker thread running — Python
+        # cannot kill threads, so the only remedy is visibility: report
+        # the survivors once per activation instead of a mute hang.
+        orphans = [o for o in orphaned_tool_threads() if o.task_id == task_id]
+        if orphans:
+            names = ", ".join(sorted({o.tool for o in orphans}))
+            self._log_event(
+                task,
+                f"starting a new run while {len(orphans)} orphaned tool"
+                f" worker thread(s) from an aborted run are still alive"
+                f" ({names})",
+                kind="orphan",
+            )
         # Per-task worktree isolation (project setting
         # `task_isolation: worktree`, see drcode.task_env): the whole
         # run — tools, prompts, tester commit — happens in the task's

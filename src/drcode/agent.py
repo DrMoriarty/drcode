@@ -137,6 +137,7 @@ _EXPORTS: dict[str, str] = {
     "_run_bash_logged": "tool_runtime",
     "_run_tool": "tool_runtime",
     "_run_tool_logged": "tool_runtime",
+    "orphaned_tool_threads": "tool_runtime",
     "web_fetch_available": "tool_runtime",
     # transcript
     "COMPACTION_RESUME_PREFIX": "transcript",
@@ -315,6 +316,7 @@ __all__ = [  # noqa: F822
     "load_tester_prompt",
     "log_service_event",
     "mechanical_compaction_messages",
+    "orphaned_tool_threads",
     "parse_sizer_reply",
     "probe_model",
     "prompt_fits_context",

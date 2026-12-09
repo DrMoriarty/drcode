@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
 import sys
+import threading
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1348,6 +1352,96 @@ async def test_run_tool_converts_value_error_to_retry() -> None:
 
 async def test_run_tool_passthrough_result() -> None:
     assert await agent_mod._run_tool(lambda: 42) == 42
+
+
+# -- orphaned tool worker threads on abort ------------------------------------------
+
+
+def _gated_tool(
+    started: threading.Event, release: threading.Event
+) -> Callable[[], str]:
+    def fn() -> str:
+        started.set()
+        release.wait(10)
+        return "done"
+
+    return fn
+
+
+async def _wait_until(pred: Callable[[], bool], timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return
+        await asyncio.sleep(0.01)
+    pytest.fail("condition not reached")
+
+
+async def test_run_tool_orphan_registered_on_abort() -> None:
+    """Aborting a run cancels only the coroutine: the worker thread of the
+    tool in flight keeps running and is registered as an orphan — a named,
+    DAEMON thread that never blocks process shutdown; once it finishes it
+    is pruned from the registry."""
+    from drcode import tool_runtime
+
+    started, release = threading.Event(), threading.Event()
+    run_task = asyncio.create_task(agent_mod._run_tool(_gated_tool(started, release)))
+    await asyncio.to_thread(started.wait, 5)
+    run_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run_task
+
+    orphans = tool_runtime.orphaned_tool_threads()
+    assert len(orphans) == 1
+    orphan = orphans[0]
+    assert orphan.tool == "_gated_tool.<locals>.fn" or orphan.tool == "fn"
+    assert orphan.task_id == ""
+    assert orphan.thread.is_alive()
+    assert orphan.thread.name.startswith("drcode-tool:")
+    assert orphan.thread.daemon is True
+    assert not orphan.finished.is_set()
+
+    release.set()
+    assert await asyncio.to_thread(orphan.finished.wait, 5)
+    await _wait_until(lambda: not tool_runtime.orphaned_tool_threads())
+
+
+async def test_run_tool_logged_reports_orphan_service_event(
+    deps: AgentDeps,
+) -> None:
+    """The abort of a run whose tool thread survives is visible in the
+    task's service events (persisted, deduplicated per orphan)."""
+    from drcode import tool_runtime
+
+    started, release = threading.Event(), threading.Event()
+    run_task = asyncio.create_task(
+        agent_mod._run_tool_logged(deps, "edit_file", _gated_tool(started, release))
+    )
+    await asyncio.to_thread(started.wait, 5)
+    run_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run_task
+
+    task = deps.manager.get(deps.task_id)
+    orphan_events = [e for e in task.events if e.kind == "orphan"]
+    assert len(orphan_events) == 1
+    assert "edit_file" in orphan_events[0].text
+    assert "cannot be killed" in orphan_events[0].text
+    # The orphan is stamped with the owning task for the next-activation sweep.
+    orphans = tool_runtime.orphaned_tool_threads()
+    assert [o.task_id for o in orphans] == [deps.task_id]
+
+    release.set()
+    await _wait_until(lambda: not tool_runtime.orphaned_tool_threads())
+
+
+async def test_run_tool_no_orphan_on_normal_completion() -> None:
+    """A tool that finishes (even long after its caller would have been
+    cancelled elsewhere) never registers an orphan."""
+    from drcode import tool_runtime
+
+    assert await agent_mod._run_tool(lambda: 42) == 42
+    assert tool_runtime.orphaned_tool_threads() == []
 
 
 async def test_run_bash_logged_converts_violation(deps: AgentDeps) -> None:

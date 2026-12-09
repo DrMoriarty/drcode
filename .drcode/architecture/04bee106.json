@@ -1,0 +1,6 @@
+{
+  "id": "04bee106",
+  "title": "drcode никогда не мержит сам",
+  "body": "## Правило\n\nЗапись drcode в чекаут пользователя заканчивается на ветках задач\n(`drcode/<id>`). Мерж в базовую ветку — всегда действие workflow-хука\nпользователя или самого человека. drcode не мержит, не удаляет ветку\nс незамерженными коммитами и не авто-мержит patch-id-двойников.\n\n## Enforcement\n\n- `src/drcode/merge_engine.py` — контракт в докстринге.\n- `src/drcode/task_env/__init__.py` — «never merges, never deletes\n  a branch with unmerged commits».\n- `tests/test_task_env.py::test_remove_keeps_branch_with_unmerged_commits`,\n  `test_retention_purge_keeps_unmerged_branch`;\n  `tests/test_workflow.py` — мерж исполняется только внутри хука.\n\n## Rationale\n\nМерж — точка необратимости: ошибочный мерж чужого кода в базовую ветку\nдороже любого парка задачи на ручной разбор (инциденты класса 6c065401).\n\n## Exceptions\n\nНет: даже полностью разрешённый авто-резолверами конфликт оставляет\nfast-forward-merge хуку/пользователю.",
+  "created_at": "2026-12-08T05:51:16.586703Z"
+}

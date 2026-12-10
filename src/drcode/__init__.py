@@ -162,6 +162,10 @@ def _print_help() -> None:
     print("      --feature-request DESC")
     print("                        Create a feature-request task with the given")
     print("                        description and exit (no TUI).")
+    print("      --install-skill URL")
+    print("                        Deterministically install a skill from a")
+    print("                        git/https link (no TUI); --global targets")
+    print("                        the user catalog instead of the project.")
     print()
     print("With no options the interactive TUI starts and operates")
     print("on the current directory.")
@@ -246,6 +250,22 @@ def main() -> None:
         from .cli import create_task_from_cli
 
         raise SystemExit(create_task_from_cli(Path.cwd(), kind, description))
+
+    # Headless skill install: `--install-skill URL [--global]`.
+    install_skill = _pop_option_value(args, "--install-skill")
+    if install_skill is not None:
+        scope = "global" if "--global" in args else "project"
+        if "--global" in args:
+            args.remove("--global")
+        if args:
+            print(
+                f"error: unrecognized arguments: {' '.join(args)}",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+        from .cli import install_skill_from_cli
+
+        raise SystemExit(install_skill_from_cli(Path.cwd(), install_skill, scope))
 
     from .tui.app import run_app
 

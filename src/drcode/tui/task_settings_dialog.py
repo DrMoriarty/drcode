@@ -291,6 +291,15 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         height: auto;
         margin-top: 1;
     }
+    #ts-skills-buttons {
+        height: auto;
+        margin-top: 1;
+    }
+    #ts-skills-buttons Button {
+        width: auto;
+        height: auto;
+        margin-right: 1;
+    }
     .ts-section {
         color: $text;
         text-style: bold;
@@ -1224,7 +1233,9 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                         id="ts-skills-note",
                         classes="ts-skill-meta",
                     )
-                    yield Button("Refresh list", id="ts-skills-refresh")
+                    with Horizontal(id="ts-skills-buttons"):
+                        yield Button("Install skill…", id="ts-skills-install")
+                        yield Button("Refresh list", id="ts-skills-refresh")
             yield Vertical(id="ts-hints")
             with Horizontal(id="ts-buttons"):
                 yield Button("Apply", variant="primary", id="ts-apply")
@@ -1465,6 +1476,22 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
     @on(Button.Pressed, "#ts-skills-refresh")
     def _skills_refresh_pressed(self) -> None:
         self.run_worker(self._load_skills(), exclusive=True, group="ts-skills")
+
+    @on(Button.Pressed, "#ts-skills-install")
+    def _skills_install_pressed(self) -> None:
+        """Open the "Install skill" dialog (the deterministic installer);
+        a successful install re-scans the skills list so the new folder
+        shows up with its per-role checkboxes (all OFF)."""
+        from .skill_install_dialog import SkillInstallDialog
+
+        self.app.push_screen(
+            SkillInstallDialog(self._drcode_app().project_root),
+            self._skill_installed,
+        )
+
+    def _skill_installed(self, installed: bool | None) -> None:
+        if installed:
+            self.run_worker(self._load_skills(), exclusive=True, group="ts-skills")
 
     # -- widgets -> draft ------------------------------------------------------
 

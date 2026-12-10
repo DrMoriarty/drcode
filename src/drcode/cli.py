@@ -1,10 +1,14 @@
 """Headless CLI entry points: one-shot commands that run without the TUI.
 
-Currently hosts `--git-hub-sync`: a single GitHub Issues sync cycle
+Currently hosts `--git-hub-sync` (a single GitHub Issues sync cycle
 executed against the project's configured integration, after which the
-process exits without ever opening the user interface. Imported tasks
-are queued like they would be in the app; the pipeline itself (testing
-backlog, promotion) is left to the next interactive start.
+process exits without ever opening the user interface), one-shot task
+creation (`--bug-report` / `--feature-request`) and the deterministic
+skill installer (`--install-skill URL [--global]`, :mod:`drcode.skill_install`
+— prints the dry-run plan, asks for a confirmation on stdin and refuses
+to run without a tty). Imported tasks are queued like they would be in
+the app; the pipeline itself (testing backlog, promotion) is left to the
+next interactive start.
 """
 
 from __future__ import annotations
@@ -92,4 +96,56 @@ def create_task_from_cli(project_root: Path, kind: TaskKind, description: str) -
         manager.storage.save(task)
         print(build_overlap_warning(overlaps))
     print(f"Task {task.id} ({kind.value}) created successfully.")
+    return 0
+
+
+def install_skill_from_cli(project_root: Path, source: str, scope: str) -> int:
+    """One-shot deterministic skill install; returns the process exit code.
+
+    Prints the dry-run plan (skills, files, warnings, conflicts) and asks
+    for an explicit confirmation on stdin; WITHOUT a tty the command
+    refuses (exit 2) — an unattended pipeline must never write into the
+    skills catalog without a human's yes. AgentNeeded (the source needs
+    the stage-4 agent install) is reported as exit 3 with the hint — a
+    normal outcome, not a machinery failure.
+    """
+    from .skill_install import (
+        AGENT_INSTALL_HINT,
+        AgentNeeded,
+        SkillInstallError,
+        apply_plan,
+        build_plan,
+        format_plan,
+    )
+
+    try:
+        plan = build_plan(source, project_root, scope)
+    except AgentNeeded:
+        print(AGENT_INSTALL_HINT, file=sys.stderr)
+        return 3
+    except SkillInstallError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    try:
+        print(format_plan(plan))
+        if not sys.stdin.isatty():
+            print(
+                "refusing to install without an interactive terminal "
+                "(no tty on stdin) — run this command in a terminal.",
+                file=sys.stderr,
+            )
+            return 2
+        answer = input("Install the skill(s) above? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            print("Cancelled — nothing was installed.")
+            return 1
+        installed = apply_plan(plan, replace=False)
+    finally:
+        plan.cleanup()
+    for applied in installed:
+        print(f"Installed: {applied.path} ({applied.files} files)")
+    print(
+        "The skill is installed DISABLED — enable it per role in the "
+        "TUI (Agent runtime… → Skills)."
+    )
     return 0

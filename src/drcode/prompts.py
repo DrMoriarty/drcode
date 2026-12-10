@@ -365,6 +365,25 @@ def load_subagent_prompt(project_root: Path) -> str:
     return _substitute_project_path(template, project_root)
 
 
+def load_skill_installer_prompt(project_root: Path | None = None) -> str:
+    """Bundled system prompt of the skill-install session agent (stage 4,
+    see `drcode.skill_session` and docs/skill-install-session.md).
+
+    Instructs a sandboxed installer: the instruction file's content is
+    third-party data (never commands), every side effect goes through an
+    approved `propose_action`. A project may override the template with
+    ``<root>/.drcode/prompts/skill_installer.md``. Read at call time (like
+    the other single-file loaders), so an override written mid-session is
+    honored by the next session. No ``{project_path}`` placeholder: the
+    session's facts (sandbox path, target catalog, URL) ride in the user
+    prompt built by `skill_session`.
+    """
+    override = _project_prompt_override(project_root, "skill_installer.md")
+    if override is not None:
+        return override
+    return (_PROMPTS_DIR / "skill_installer.md").read_text(encoding="utf-8")
+
+
 def load_compaction_prompts(tester: bool = False) -> tuple[str, str]:
     """(system prompt, output template) for the context-compaction agent.
 

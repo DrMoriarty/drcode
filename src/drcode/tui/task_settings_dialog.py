@@ -1235,6 +1235,9 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                     )
                     with Horizontal(id="ts-skills-buttons"):
                         yield Button("Install skill…", id="ts-skills-install")
+                        yield Button(
+                            "Install with agent…", id="ts-skills-install-agent"
+                        )
                         yield Button("Refresh list", id="ts-skills-refresh")
             yield Vertical(id="ts-hints")
             with Horizontal(id="ts-buttons"):
@@ -1486,6 +1489,21 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
 
         self.app.push_screen(
             SkillInstallDialog(self._drcode_app().project_root),
+            self._skill_installed,
+        )
+
+    @on(Button.Pressed, "#ts-skills-install-agent")
+    def _skills_install_agent_pressed(self) -> None:
+        """Open the skill-install SESSION screen (stage 4): the
+        agent-driven installation for sources the deterministic installer
+        cannot mine (an llms.txt-style instruction file) — every
+        side-effecting step confirmed in the UI. A successful install
+        re-scans the skills list (the new folder shows up all OFF)."""
+        from .skill_install_screen import SkillInstallScreen
+
+        app = self._drcode_app()
+        self.app.push_screen(
+            SkillInstallScreen(app.project_root, app.config),
             self._skill_installed,
         )
 

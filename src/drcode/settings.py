@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
 
 class CompletedRetention(str, enum.Enum):
@@ -1121,6 +1121,14 @@ class ProjectSettings(BaseModel):
     # not invalidate the WHOLE settings file. Edited in stage 2 by the
     # Skills tab; until then hand-edited only.
     skills_enabled: dict[str, list[str]] = Field(default_factory=dict)
+    # Skill-install session (stage 4, docs/skill-install-session.md): the
+    # model-request (step) cap of ONE session. Exhaustion is a graceful
+    # stop of the session, never an application error. Junk in the json
+    # layer is normalized to the default by the validator below.
+    skill_session_max_steps: int = 40
+    # The cumulative-token cap of one skill-install session (all model
+    # requests of the session summed, `UsageLimits.total_tokens_limit`).
+    skill_session_max_tokens: int = 150_000
 
     @field_validator("role_max_tokens", mode="before")
     @classmethod
@@ -1191,6 +1199,21 @@ class ProjectSettings(BaseModel):
             return 0
         return max(int(value), 0)
 
+    @field_validator(
+        "skill_session_max_steps", "skill_session_max_tokens", mode="before"
+    )
+    @classmethod
+    def _clean_skill_session_limits(cls, value: object, info: ValidationInfo) -> object:
+        """Coerce junk in the session-limit fields to their defaults
+        instead of invalidating the WHOLE settings file (the same rule as
+        `_clean_compaction_resume_min_tokens`): non-numeric or non-positive
+        values fall back to the field default."""
+        default = _SKILL_SESSION_LIMIT_DEFAULTS.get(info.field_name or "", 1)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return default
+        cleaned = int(value)
+        return cleaned if cleaned > 0 else default
+
     @field_validator("skills_enabled", mode="before")
     @classmethod
     def _clean_skills_enabled(cls, value: object) -> object:
@@ -1230,6 +1253,13 @@ _ROLE_MAX_TOKENS_KEYS: frozenset[str] = frozenset(
 # duplicated as literals — settings.py must not import providers.py, and
 # skills.py importing settings.py must not close a cycle either).
 _SKILL_ROLE_KEYS: frozenset[str] = frozenset({"research", "coder", "tester"})
+
+# Defaults of the skill-install session limits (mirrors of the
+# ProjectSettings field defaults; the validator falls back to them).
+_SKILL_SESSION_LIMIT_DEFAULTS: dict[str, int] = {
+    "skill_session_max_steps": 40,
+    "skill_session_max_tokens": 150_000,
+}
 
 
 def _clean_role_int_map(value: object) -> object:

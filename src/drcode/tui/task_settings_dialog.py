@@ -14,7 +14,7 @@ settings' nature (the user's variant 3 of the settings redesign):
   web fetch, the code index, the context-management cluster, testing
   (verification, dev rounds, nudge, ESC stop) and the agent-behavior
   toggles — organized into TWO tabs: "General" (all the fields above,
-  opened by default) and "Skills" (the per-role enablement checkboxes
+  opened by default) and "Skills" (the per-role enablement toggles
   of the discovered custom skills, :mod:`drcode.skills`).
 
 Both are opened from the Settings palette (``ProjectEnvironment`` /
@@ -62,7 +62,6 @@ from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
-    Checkbox,
     Input,
     Label,
     RadioButton,
@@ -300,6 +299,13 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         width: auto;
         margin-left: 1;
         height: auto;
+        /* The General tab's flat toggle look (the ToggleRow reference
+           styling): transparent, borderless, no padding — the round
+           glyph, nothing else. */
+        background: transparent;
+        border: none;
+        padding: 0;
+        margin-right: 1;
     }
     #ts-skills-refresh {
         width: auto;
@@ -991,9 +997,10 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
     coupling — the hint sits with its GOVERNING field, verification).
 
     Tabs: "General" (every field above, opened by default) and "Skills"
-    (one row per discovered skill with research/coder/tester
-    checkboxes). The Skills tab follows the SAME draft model as the
-    General fields: a checkbox toggles ``skills_enabled`` on the
+    (one row per discovered skill with research/coder/tester round
+    toggles — the same RadioButton glyph the General tab uses). The
+    Skills tab follows the SAME draft model as the
+    General fields: a toggle flips ``skills_enabled`` on the
     dialog's deep-copy draft and nothing is persisted until the shared
     Apply button (``#ts-apply``); Cancel/ESC dismisses with None and
     discards the toggles together with every other edit. Persistence
@@ -1001,7 +1008,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
     atomic ``ProjectSettingsStore``), so a corrupted settings.json can
     never crash the dialog (principle 0c5910b6). Shadowed global skills
     (overridden by a same-name project one) and invalid skills are
-    shown with their checkboxes disabled; a skill holding non-markdown
+    shown with their toggles disabled; a skill holding non-markdown
     files carries an informational scripts warning — enabling it needs
     no confirmation, the agent simply gains run_bash access to those
     files. Changes take effect for NEW runs only."""
@@ -1025,7 +1032,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
             principles_registry=principles_registry,
         )
         # The discovered skills (filled in by the mount-time scan and the
-        # "refresh" button) and the checkbox-id -> (skill name, role)
+        # "refresh" button) and the toggle-id -> (skill name, role)
         # mapping of the currently built rows.
         self._skills: list[Skill] = []
         self._skill_toggles: dict[str, tuple[str, str]] = {}
@@ -1380,10 +1387,10 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         description (capped at 3 wrapped lines, full text on the
         tooltip) and the warnings (invalid, shadowed by a
         same-name project skill, contains scripts), plus a
-        research/coder/tester checkbox per role. Shadowed and invalid
-        skills render with DISABLED checkboxes (a shadowed global skill
+        research/coder/tester toggle per role. Shadowed and invalid
+        skills render with DISABLED toggles (a shadowed global skill
         never reaches a prompt, an invalid one is skipped entirely).
-        The checkbox values come from the DRAFT (``skills_enabled``), so
+        The toggle values come from the DRAFT (``skills_enabled``), so
         a refresh never discards un-applied toggles. Built with plain
         constructors (not the compose ``with``-form): the rows are
         mounted at refresh time, not compose time."""
@@ -1425,7 +1432,11 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                     )
                 )
             checks = [
-                Checkbox(
+                # The round glyph of the General tab's toggles (the
+                # ToggleRow reference look): a standalone RadioButton —
+                # NOT inside a RadioSet, so the three role buttons of a
+                # row toggle independently like checkboxes did.
+                RadioButton(
                     role,
                     value=skill.name in (self._draft.skills_enabled.get(role) or []),
                     disabled=blocked,
@@ -1467,24 +1478,24 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         self._sync_skills_fields()
 
     def _sync_skills_fields(self) -> None:
-        """Push the draft's ``skills_enabled`` into the skill checkboxes
+        """Push the draft's ``skills_enabled`` into the skill toggles
         (the same prevent-stale-events rule as every other field)."""
         for cb_id, (name, role) in self._skill_toggles.items():
             try:
-                cb = self.query_one(f"#{cb_id}", Checkbox)
+                cb = self.query_one(f"#{cb_id}", RadioButton)
             except NoMatches:  # rows not built (yet) — nothing to sync
                 continue
             value = name in (self._draft.skills_enabled.get(role) or [])
             if cb.value != value:
-                with self.prevent(Checkbox.Changed):
+                with self.prevent(RadioButton.Changed):
                     cb.value = value
 
-    @on(Checkbox.Changed, ".ts-skill-check")
-    def _skill_toggle_changed(self, event: Checkbox.Changed) -> None:
-        """A role checkbox writes straight into the dialog's DRAFT
+    @on(RadioButton.Changed, ".ts-skill-check")
+    def _skill_toggle_changed(self, event: RadioButton.Changed) -> None:
+        """A role toggle writes straight into the dialog's DRAFT
         (``skills_enabled``); persistence happens only on the shared
         Apply, Cancel/ESC discards it with the rest."""
-        mapping = self._skill_toggles.get(event.checkbox.id or "")
+        mapping = self._skill_toggles.get(event.radio_button.id or "")
         if mapping is None:  # a stale row's event after a rebuild
             return
         name, role = mapping
@@ -1506,7 +1517,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
     def _skills_install_pressed(self) -> None:
         """Open the "Install skill" dialog (the deterministic installer);
         a successful install re-scans the skills list so the new folder
-        shows up with its per-role checkboxes (all OFF)."""
+        shows up with its per-role toggles (all OFF)."""
         from .skill_install_dialog import SkillInstallDialog
 
         self.app.push_screen(

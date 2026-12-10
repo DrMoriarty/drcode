@@ -17,7 +17,7 @@ confirmations between the steps:
 4. "Install" applies the plan atomically (still off the event loop) and
    dismisses with ``True`` — the caller re-scans the skills list. The
    installed skill stays DISABLED for every role: enabling it is the
-   Skills tab's checkbox job (``skills_enabled`` is never touched here).
+   Skills tab's toggle job (``skills_enabled`` is never touched here).
 
 While a worker (fetch or apply) is running the dialog shows an animated
 progress indicator with an elapsed-time counter — the fetch step can

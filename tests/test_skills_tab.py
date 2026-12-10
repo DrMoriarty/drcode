@@ -4,7 +4,7 @@ skills feature).
 Covers the tab layout itself (General keeps every old widget and is the
 default tab), the rendering of the discovered skills (source labels,
 descriptions, the shadowed/invalid/scripts warnings), the per-role
-checkboxes (research/coder/tester) bound to the dialog's DRAFT —
+toggles (research/coder/tester) bound to the dialog's DRAFT —
 persisted only by the shared Apply button, discarded by Cancel — the
 "Refresh list" re-scan, the empty state and the corrupted-settings.json
 degradation (a broken file must never crash the dialog, principle
@@ -20,7 +20,7 @@ from typing import cast
 import pytest
 from textual.containers import Vertical
 from textual.pilot import Pilot
-from textual.widgets import Button, Checkbox, Label, Static, TabbedContent
+from textual.widgets import Button, Label, RadioButton, Static, TabbedContent
 
 from drcode.settings import ProjectSettingsStore
 from drcode.skills import SKILL_FILENAME
@@ -183,7 +183,7 @@ async def test_skills_rows_render_with_source_description_and_scripts_warning(
         assert str(project_skills_dir(project_root)) in paths
         assert str(user_config_dir / "skills") in paths
         # Three role checkboxes per skill.
-        checks = list(dialog.query(".ts-skill-check").results(Checkbox))
+        checks = list(dialog.query(".ts-skill-check").results(RadioButton))
         assert len(checks) == 3
 
 
@@ -218,7 +218,7 @@ async def test_shadowed_and_invalid_skills_show_blocked_checkboxes(
         global_deploy = row_of("deploy — global")
         broken = row_of("broken")
         healthy = row_of("healthy")
-        for check in project_deploy.query(".ts-skill-check").results(Checkbox):
+        for check in project_deploy.query(".ts-skill-check").results(RadioButton):
             assert check.disabled is False
         # The shadowed global: rendered with a shadowed note and
         # disabled checkboxes.
@@ -226,17 +226,17 @@ async def test_shadowed_and_invalid_skills_show_blocked_checkboxes(
             "shadowed" in str(cast(Label, l).render())
             for l in global_deploy.query("Label").results(Label)
         )
-        for check in global_deploy.query(".ts-skill-check").results(Checkbox):
+        for check in global_deploy.query(".ts-skill-check").results(RadioButton):
             assert check.disabled is True
         # The invalid skill: rendered with its error and blocked checkboxes.
         assert any(
             "invalid" in str(cast(Label, l).render())
             for l in broken.query("Label").results(Label)
         )
-        for check in broken.query(".ts-skill-check").results(Checkbox):
+        for check in broken.query(".ts-skill-check").results(RadioButton):
             assert check.disabled is True
         # The valid skill stays togglable.
-        for check in healthy.query(".ts-skill-check").results(Checkbox):
+        for check in healthy.query(".ts-skill-check").results(RadioButton):
             assert check.disabled is False
 
 
@@ -265,7 +265,7 @@ async def test_checkbox_toggle_and_apply_persists_skills_enabled(
         dialog = await open_runtime_dialog(app, pilot)
         await wait_for_skills(dialog, 1)
         # Nothing is persisted while editing.
-        coder = dialog.query_one("#ts-skill-0-coder", Checkbox)
+        coder = dialog.query_one("#ts-skill-0-coder", RadioButton)
         assert coder.value is False
         coder.value = True
         await pilot.pause()
@@ -283,8 +283,8 @@ async def test_checkbox_toggle_and_apply_persists_skills_enabled(
         # Reopening shows the persisted state.
         dialog = await open_runtime_dialog(app, pilot)
         await wait_for_skills(dialog, 1)
-        assert dialog.query_one("#ts-skill-0-coder", Checkbox).value is True
-        assert dialog.query_one("#ts-skill-0-research", Checkbox).value is False
+        assert dialog.query_one("#ts-skill-0-coder", RadioButton).value is True
+        assert dialog.query_one("#ts-skill-0-research", RadioButton).value is False
 
 
 async def test_cancel_discards_skill_toggles(
@@ -296,7 +296,7 @@ async def test_cancel_discards_skill_toggles(
         await pilot.pause()
         dialog = await open_runtime_dialog(app, pilot)
         await wait_for_skills(dialog, 1)
-        dialog.query_one("#ts-skill-0-tester", Checkbox).value = True
+        dialog.query_one("#ts-skill-0-tester", RadioButton).value = True
         await pilot.pause()
         dialog.query_one("#ts-cancel", Button).press()
         await pilot.pause()
@@ -329,7 +329,7 @@ async def test_blocked_skills_never_enter_the_draft(
         ]
         assert len(blocked_rows) == 2
         for row in blocked_rows:
-            for check in row.query(".ts-skill-check").results(Checkbox):
+            for check in row.query(".ts-skill-check").results(RadioButton):
                 assert check.disabled is True
         assert dialog._draft.skills_enabled == {}
 
@@ -427,7 +427,7 @@ async def test_corrupted_settings_json_does_not_break_the_dialog(
         await pilot.pause()
         dialog = await open_runtime_dialog(app, pilot)
         await wait_for_skills(dialog, 1)
-        dialog.query_one("#ts-skill-0-research", Checkbox).value = True
+        dialog.query_one("#ts-skill-0-research", RadioButton).value = True
         await pilot.pause()
         dialog.query_one("#ts-apply", Button).press()
         await pilot.pause()

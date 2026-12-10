@@ -19,6 +19,10 @@ confirmations between the steps:
    installed skill stays DISABLED for every role: enabling it is the
    Skills tab's checkbox job (``skills_enabled`` is never touched here).
 
+While a worker (fetch or apply) is running the dialog shows an animated
+progress indicator with an elapsed-time counter — the fetch step can
+download tens of megabytes and must never look frozen.
+
 When the source cannot be installed deterministically
 (:class:`drcode.skill_install.AgentNeeded`) the dialog shows the hint
 about the AGENT install (stage 4) — a normal outcome, not an error.
@@ -27,6 +31,7 @@ about the AGENT install (stage 4) — a normal outcome, not an error.
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import ClassVar
 
@@ -36,7 +41,15 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, Input, Select, Static
+from textual.timer import Timer
+from textual.widgets import (
+    Button,
+    Checkbox,
+    Input,
+    LoadingIndicator,
+    Select,
+    Static,
+)
 
 from ..skill_install import (
     AGENT_INSTALL_HINT,
@@ -52,6 +65,17 @@ SCOPE_OPTIONS = [
     ("Project (.drcode/skills)", "project"),
     ("Global (user skills catalog)", "global"),
 ]
+
+
+def format_elapsed(seconds: float) -> str:
+    """Seconds as ``mm:ss`` (``h:mm:ss`` past the hour) — for the
+    install dialog's elapsed-time counter."""
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
 
 
 class SkillInstallDialog(ModalScreen[bool]):
@@ -81,6 +105,9 @@ class SkillInstallDialog(ModalScreen[bool]):
     #si-scope { width: 1fr; margin-bottom: 1; }
     #si-row-plan { height: auto; margin-bottom: 1; }
     #si-row-plan Button { width: auto; margin-right: 1; }
+    #si-progress { display: none; height: auto; margin-bottom: 1; }
+    #si-progress #si-spinner { width: auto; height: 1; margin-right: 1; }
+    #si-progress #si-elapsed { width: 1fr; color: $text-muted; }
     #si-message { height: auto; color: $text-muted; margin-bottom: 1; }
     #si-message.si-ok { color: $success; }
     #si-plan-body {
@@ -104,6 +131,10 @@ class SkillInstallDialog(ModalScreen[bool]):
         super().__init__()
         self._project_root = project_root
         self._plan: InstallPlan | None = None  # set by the fetch worker
+        # Progress-indicator state (see _start_progress/_stop_progress).
+        self._elapsed_timer: Timer | None = None
+        self._progress_started: float | None = None
+        self._progress_label = ""
 
     def compose(self) -> ComposeResult:
         with Vertical(id="si-dialog"):
@@ -117,6 +148,9 @@ class SkillInstallDialog(ModalScreen[bool]):
             )
             with Horizontal(id="si-row-plan"):
                 yield Button("Fetch plan", id="si-plan", variant="default")
+            with Horizontal(id="si-progress"):
+                yield LoadingIndicator(id="si-spinner")
+                yield Static("", id="si-elapsed")
             yield Static("", id="si-message")
             yield Static("", id="si-plan-body")
             yield Checkbox("Replace existing folders", id="si-replace")
@@ -127,6 +161,7 @@ class SkillInstallDialog(ModalScreen[bool]):
                 yield Button("Close", id="si-close")
 
     def action_cancel(self) -> None:
+        self._stop_progress()
         self._cleanup_plan()
         self.dismiss(False)
 
@@ -134,6 +169,40 @@ class SkillInstallDialog(ModalScreen[bool]):
         if self._plan is not None:
             self._plan.cleanup()
             self._plan = None
+
+    # -- progress --------------------------------------------------------------
+
+    def _start_progress(self, label: str) -> None:
+        """Show the animated indicator plus the elapsed-time counter while
+        a worker (fetch / apply) runs off the event loop."""
+        self._progress_label = label
+        self._progress_started = time.monotonic()
+        self.query_one("#si-progress", Horizontal).display = True
+        if self._elapsed_timer is None:
+            self._elapsed_timer = self.set_interval(1.0, self._tick_elapsed)
+        else:
+            self._elapsed_timer.reset()
+        self._render_elapsed()
+
+    def _stop_progress(self) -> None:
+        self._progress_started = None
+        self._progress_label = ""
+        if self._elapsed_timer is not None:
+            self._elapsed_timer.stop()
+            self._elapsed_timer = None
+        if self.is_mounted:
+            self.query_one("#si-progress", Horizontal).display = False
+
+    def _tick_elapsed(self) -> None:
+        self._render_elapsed()
+
+    def _render_elapsed(self) -> None:
+        if not self.is_mounted or self._progress_started is None:
+            return
+        elapsed = time.monotonic() - self._progress_started
+        self.query_one("#si-elapsed", Static).update(
+            f"{self._progress_label}: {format_elapsed(elapsed)}"
+        )
 
     # -- plan ------------------------------------------------------------------
 
@@ -149,6 +218,7 @@ class SkillInstallDialog(ModalScreen[bool]):
         self._cleanup_plan()
         message.update("Fetching and scanning the source…")
         body.update("")
+        self._start_progress("Fetching")
         self.run_worker(
             self._build_plan_worker(str(url), str(scope)),
             exclusive=True,
@@ -177,6 +247,7 @@ class SkillInstallDialog(ModalScreen[bool]):
         self._show_plan()
 
     def _show_message(self, text: str, *, error: bool) -> None:
+        self._stop_progress()
         static = self.query_one("#si-message", Static)
         static.update(escape(text))
         static.set_class(not error, "si-ok")
@@ -185,6 +256,7 @@ class SkillInstallDialog(ModalScreen[bool]):
         self.query_one("#si-install", Button).disabled = True
 
     def _show_plan(self) -> None:
+        self._stop_progress()
         assert self._plan is not None
         message = self.query_one("#si-message", Static)
         conflicts = self._plan.conflicts
@@ -232,6 +304,7 @@ class SkillInstallDialog(ModalScreen[bool]):
         self.query_one("#si-install", Button).disabled = True
         self.query_one("#si-plan", Button).disabled = True
         self._show_message("Installing…", error=False)
+        self._start_progress("Installing")
         self.run_worker(self._apply_worker(replace), exclusive=True, group="si-apply")
 
     async def _apply_worker(self, replace: bool) -> None:

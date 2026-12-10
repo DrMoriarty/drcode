@@ -1,0 +1,379 @@
+"""The Skills tab of the "Agent runtime…" dialog (stage 2 of the custom
+skills feature).
+
+Covers the tab layout itself (General keeps every old widget and is the
+default tab), the rendering of the discovered skills (source labels,
+descriptions, the shadowed/invalid/scripts warnings), the per-role
+checkboxes (research/coder/tester) bound to the dialog's DRAFT —
+persisted only by the shared Apply button, discarded by Cancel — the
+"Refresh list" re-scan, the empty state and the corrupted-settings.json
+degradation (a broken file must never crash the dialog, principle
+0c5910b6).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import cast
+
+import pytest
+from textual.containers import Vertical
+from textual.pilot import Pilot
+from textual.widgets import Button, Checkbox, Label, Static, TabbedContent
+
+from drcode.settings import ProjectSettingsStore
+from drcode.skills import SKILL_FILENAME
+from drcode.tui.app import DrCodeApp
+from drcode.tui.task_settings_dialog import AgentRuntimeDialog
+
+# The General-tab widget ids that MUST survive the tab refactor untouched.
+GENERAL_WIDGET_IDS = (
+    "#ts-subagents-coder",
+    "#ts-subagents-researcher",
+    "#ts-web-fetch-mode",
+    "#ts-web-fetch-allow",
+    "#ts-web-fetch-block",
+    "#ts-code-index-mode",
+    "#ts-eviction-hint",
+    "#ts-auto-unload",
+    "#ts-thinking-keep",
+    "#ts-todo-tail",
+    "#ts-compaction-resume",
+    "#ts-background-compaction",
+    "#ts-verification",
+    "#ts-dev-rounds",
+    "#ts-nudge",
+    "#ts-esc-abort",
+    "#ts-agent-drafts",
+    "#ts-generate-titles",
+    "#ts-task-sizer",
+    "#ts-redact-secrets",
+)
+
+GENERAL_SECTIONS = [
+    "Subagents",
+    "Research web fetch",
+    "Code index",
+    "Context management",
+    "Testing",
+    "Agent behavior",
+]
+
+
+@pytest.fixture
+def app(project_root: Path) -> DrCodeApp:
+    return DrCodeApp(project_root)
+
+
+def make_skill(
+    base: Path,
+    name: str,
+    *,
+    description: str = "does things",
+    frontmatter: bool = True,
+    scripts: bool = False,
+) -> Path:
+    """Create a skill folder `<base>/<name>/SKILL.md` (+ a script file)."""
+    folder = base / name
+    folder.mkdir(parents=True)
+    body = (
+        f"---\nname: {name}\ndescription: {description}\n---\n\n"
+        f"# {name}\n\nInstructions.\n"
+        if frontmatter
+        else f"# {name}\n\nNo frontmatter here.\n"
+    )
+    (folder / SKILL_FILENAME).write_text(body)
+    if scripts:
+        (folder / "bin").mkdir()
+        (folder / "bin" / "run.py").write_text("print('hi')\n")
+    return folder
+
+
+def project_skills_dir(project_root: Path) -> Path:
+    return project_root / ".drcode" / "skills"
+
+
+async def open_runtime_dialog(app: DrCodeApp, pilot: Pilot) -> AgentRuntimeDialog:
+    app.action_open_agent_runtime()
+    await pilot.pause()
+    dialog = app.screen
+    assert isinstance(dialog, AgentRuntimeDialog)
+    return dialog
+
+
+async def wait_for_skills(dialog: AgentRuntimeDialog, count: int) -> None:
+    """Wait until the off-loop skills scan has delivered `count` skills
+    and their rows are mounted (the scan runs in a worker thread)."""
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        rows = list(dialog.query("#ts-skills-list .ts-skill").results(Vertical))
+        if len(dialog._skills) == count and len(rows) == count:
+            await asyncio.sleep(0.01)
+            return
+    pytest.fail(f"skills scan did not settle at {count} skills")
+
+
+# -- tab layout ---------------------------------------------------------------
+
+
+async def test_dialog_has_general_and_skills_tabs_general_is_default(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    async with app.run_test() as pilot:
+        await pilot.press("escape")  # skip the first-start setup dialog
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        tabs = dialog.query_one("#ts-tabs", TabbedContent)
+        assert tabs.active == "ts-tab-general"  # General opens by default
+        assert dialog.query_one("#ts-tab-general")
+        assert dialog.query_one("#ts-tab-skills")
+        # Save/Cancel and the title sit OUTSIDE the tabs.
+        dialog.query_one("#ts-apply", Button)
+        dialog.query_one("#ts-cancel", Button)
+        dialog.query_one("#ts-title", Static)
+
+
+async def test_general_tab_keeps_every_old_widget_and_section(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    from textual.widgets import Label
+
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        for selector in GENERAL_WIDGET_IDS:
+            assert dialog.query_one(selector), f"missing {selector}"
+        sections = [
+            str(cast(Label, label).render())
+            for label in dialog.query(".ts-section").results(Label)
+        ]
+        assert sections == GENERAL_SECTIONS
+
+
+# -- skills rendering ----------------------------------------------------------
+
+
+async def test_skills_rows_render_with_source_description_and_scripts_warning(
+    app: DrCodeApp, project_root: Path, user_config_dir: Path
+) -> None:
+    make_skill(
+        project_skills_dir(project_root),
+        "deploy",
+        description="deploys the stack",
+        scripts=True,
+    )
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 1)
+        texts = [
+            str(cast(Label, label).render())
+            for label in dialog.query(".ts-skill *").results(Label)
+        ]
+        joined = "\n".join(texts)
+        assert "deploy" in joined
+        assert "project" in joined  # the source column
+        assert "deploys the stack" in joined
+        assert "run_bash" in joined  # the scripts warning
+        # The paths line names both catalogs.
+        paths = str(dialog.query_one("#ts-skills-paths", Static).render())
+        assert str(project_skills_dir(project_root)) in paths
+        assert str(user_config_dir / "skills") in paths
+        # Three role checkboxes per skill.
+        checks = list(dialog.query(".ts-skill-check").results(Checkbox))
+        assert len(checks) == 3
+
+
+async def test_shadowed_and_invalid_skills_show_blocked_checkboxes(
+    app: DrCodeApp, project_root: Path, user_config_dir: Path
+) -> None:
+    # A project skill shadowing a same-name global one, an invalid
+    # (frontmatter-less) one and a plain valid one.
+    make_skill(project_skills_dir(project_root), "deploy")
+    make_skill(user_config_dir / "skills", "deploy", description="global deploy")
+    make_skill(project_skills_dir(project_root), "broken", frontmatter=False)
+    make_skill(project_skills_dir(project_root), "healthy")
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 4)
+        # Locate rows by their name label (order is name-sorted within a
+        # source, project before global).
+        rows = list(dialog.query("#ts-skills-list .ts-skill").results(Vertical))
+        assert len(rows) == 4
+
+        def row_of(fragment: str) -> Vertical:
+            for row in rows:
+                if fragment in str(
+                    cast(Label, row.query(".ts-skill-name").first()).render()
+                ):
+                    return row
+            pytest.fail(f"no row matching {fragment!r}")
+
+        project_deploy = row_of("deploy — project")
+        global_deploy = row_of("deploy — global")
+        broken = row_of("broken")
+        healthy = row_of("healthy")
+        for check in project_deploy.query(".ts-skill-check").results(Checkbox):
+            assert check.disabled is False
+        # The shadowed global: rendered with a shadowed note and
+        # disabled checkboxes.
+        assert any(
+            "shadowed" in str(cast(Label, l).render())
+            for l in global_deploy.query("Label").results(Label)
+        )
+        for check in global_deploy.query(".ts-skill-check").results(Checkbox):
+            assert check.disabled is True
+        # The invalid skill: rendered with its error and blocked checkboxes.
+        assert any(
+            "invalid" in str(cast(Label, l).render())
+            for l in broken.query("Label").results(Label)
+        )
+        for check in broken.query(".ts-skill-check").results(Checkbox):
+            assert check.disabled is True
+        # The valid skill stays togglable.
+        for check in healthy.query(".ts-skill-check").results(Checkbox):
+            assert check.disabled is False
+
+
+async def test_empty_state_when_no_skills(app: DrCodeApp, project_root: Path) -> None:
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 0)
+        empty = dialog.query_one("#ts-skills-empty", Label)
+        assert "ts-hidden" not in empty.classes  # visible
+        assert ".drcode/skills" in str(empty.render())  # the where-to-put hint
+        assert not list(dialog.query("#ts-skills-list .ts-skill"))
+
+
+# -- draft model: save / cancel -------------------------------------------------
+
+
+async def test_checkbox_toggle_and_apply_persists_skills_enabled(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    make_skill(project_skills_dir(project_root), "deploy")
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 1)
+        # Nothing is persisted while editing.
+        coder = dialog.query_one("#ts-skill-0-coder", Checkbox)
+        assert coder.value is False
+        coder.value = True
+        await pilot.pause()
+        assert app.settings.skills_enabled == {}
+        assert ProjectSettingsStore(project_root).load().skills_enabled == {}
+
+        # Apply persists the draft ONCE, into settings.json.
+        dialog.query_one("#ts-apply", Button).press()
+        await pilot.pause()
+        assert app.settings.skills_enabled == {"coder": ["deploy"]}
+        assert ProjectSettingsStore(project_root).load().skills_enabled == {
+            "coder": ["deploy"]
+        }
+
+        # Reopening shows the persisted state.
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 1)
+        assert dialog.query_one("#ts-skill-0-coder", Checkbox).value is True
+        assert dialog.query_one("#ts-skill-0-research", Checkbox).value is False
+
+
+async def test_cancel_discards_skill_toggles(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    make_skill(project_skills_dir(project_root), "deploy")
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 1)
+        dialog.query_one("#ts-skill-0-tester", Checkbox).value = True
+        await pilot.pause()
+        dialog.query_one("#ts-cancel", Button).press()
+        await pilot.pause()
+        assert app.settings.skills_enabled == {}
+        assert ProjectSettingsStore(project_root).load().skills_enabled == {}
+
+
+async def test_blocked_skills_never_enter_the_draft(
+    app: DrCodeApp, project_root: Path, user_config_dir: Path
+) -> None:
+    make_skill(project_skills_dir(project_root), "deploy")
+    make_skill(user_config_dir / "skills", "deploy", description="global deploy")
+    make_skill(project_skills_dir(project_root), "broken", frontmatter=False)
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 3)
+        # Locate the shadowed global deploy row and the invalid one by
+        # name; their checkboxes are disabled — they cannot be toggled
+        # into the draft.
+        rows = list(dialog.query("#ts-skills-list .ts-skill").results(Vertical))
+        blocked_rows = [
+            row
+            for row in rows
+            if "deploy — global"
+            in str(cast(Label, row.query(".ts-skill-name").first()).render())
+            or "broken"
+            in str(cast(Label, row.query(".ts-skill-name").first()).render())
+        ]
+        assert len(blocked_rows) == 2
+        for row in blocked_rows:
+            for check in row.query(".ts-skill-check").results(Checkbox):
+                assert check.disabled is True
+        assert dialog._draft.skills_enabled == {}
+
+
+# -- refresh button ---------------------------------------------------------------
+
+
+async def test_refresh_button_rescans_the_directories(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    make_skill(project_skills_dir(project_root), "first")
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 1)
+
+        make_skill(project_skills_dir(project_root), "second")
+        dialog.query_one("#ts-skills-refresh", Button).press()
+        await wait_for_skills(dialog, 2)
+        names = [s.name for s in dialog._skills]
+        assert names == ["first", "second"]
+
+
+# -- corruption degradation (principle 0c5910b6) -----------------------------------
+
+
+async def test_corrupted_settings_json_does_not_break_the_dialog(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    settings_file = project_root / ".drcode" / "settings.json"
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text("{ this is not json")
+    make_skill(project_skills_dir(project_root), "deploy")
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 1)
+        dialog.query_one("#ts-skill-0-research", Checkbox).value = True
+        await pilot.pause()
+        dialog.query_one("#ts-apply", Button).press()
+        await pilot.pause()
+        # The save rewrote the file with valid JSON carrying the toggle;
+        # neither the dialog nor the run crashed.
+        loaded = ProjectSettingsStore(project_root).load()
+        assert loaded.skills_enabled == {"research": ["deploy"]}

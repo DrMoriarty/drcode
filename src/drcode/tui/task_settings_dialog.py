@@ -13,7 +13,9 @@ settings' nature (the user's variant 3 of the settings redesign):
   behavior, tuned more often: subagent budgets, the research agent's
   web fetch, the code index, the context-management cluster, testing
   (verification, dev rounds, nudge, ESC stop) and the agent-behavior
-  toggles.
+  toggles — organized into TWO tabs: "General" (all the fields above,
+  opened by default) and "Skills" (the per-role enablement checkboxes
+  of the discovered custom skills, :mod:`drcode.skills`).
 
 Both are opened from the Settings palette (``ProjectEnvironment`` /
 ``AgentRuntimeCommandProvider`` → ``action_open_project_environment`` /
@@ -49,23 +51,29 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
+    Checkbox,
     Input,
     Label,
     RadioButton,
     RadioSet,
     Select,
     Static,
+    TabbedContent,
+    TabPane,
 )
 
+from .. import config
 from ..settings import (
     DEV_ROUNDS_OPTIONS,
     ESC_ABORT_OPTIONS,
@@ -100,10 +108,12 @@ from ..settings import (
     subagents_label,
     task_settings_hints,
 )
+from ..skills import GLOBAL_SKILLS_DIRNAME, ROLE_KEYS, discover_skills
 from .command_providers import WORKFLOW_PRESETS, workflow_preset_for
 from .toggle_row import ToggleRow
 
 if TYPE_CHECKING:
+    from ..skills import Skill
     from .app import DrCodeApp
 
 
@@ -149,6 +159,11 @@ def copy_task_settings(dst: ProjectSettings, src: ProjectSettings) -> None:
     dst.worktree_snapshot = src.worktree_snapshot
     dst.isolation_start_branch = src.isolation_start_branch
     dst.keep_awake = src.keep_awake
+    # Skills enablement (the Agent-runtime dialog's Skills tab): a fresh
+    # dict/list copy — the draft's map must not alias the live settings.
+    dst.skills_enabled = {
+        role: list(names) for role, names in src.skills_enabled.items()
+    }
     dst.mcp_enabled = src.mcp_enabled
 
 
@@ -224,6 +239,57 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         height: auto;
         max-height: 24;
         overflow-y: auto;
+    }
+    /* The Agent-runtime dialog's tab body: auto height bounded by the
+       same budget #ts-body had, so the dialog never outgrows the
+       screen; each pane scrolls through its own DialogScroll. */
+    #ts-tabs {
+        height: auto;
+        max-height: 26;
+    }
+    #ts-tabs TabPane {
+        height: auto;
+        padding: 0;
+    }
+    #ts-skills-body {
+        height: auto;
+        max-height: 24;
+        overflow-y: auto;
+    }
+    .ts-skill {
+        height: auto;
+        margin-top: 1;
+    }
+    .ts-skill-name {
+        color: $text;
+        text-style: bold;
+        width: 1fr;
+        height: auto;
+    }
+    .ts-skill-meta {
+        width: 1fr;
+        height: auto;
+        color: $text-muted;
+    }
+    .ts-skill-warn {
+        width: 1fr;
+        height: auto;
+        color: $warning;
+    }
+    .ts-skill-error {
+        width: 1fr;
+        height: auto;
+        color: $error;
+    }
+    .ts-skill-check {
+        width: auto;
+        margin-left: 1;
+        height: auto;
+    }
+    #ts-skills-refresh {
+        width: auto;
+        height: auto;
+        margin-top: 1;
     }
     .ts-section {
         color: $text;
@@ -894,209 +960,271 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
     """The "Agent runtime…" dialog — the RUNTIME behavior preferences,
     tuned more often: subagent budgets, the research agent's web fetch,
     the code index, the context-management cluster, testing and the
-    agent-behavior toggles. Renders only the runtime-scoped hints (web
-    fetch, subagents usage, background compaction, and the cross
-    verification→git(tester) coupling — the hint sits with its
-    GOVERNING field, verification)."""
+    agent-behavior toggles — plus a second "Skills" tab with the
+    per-role enablement of the discovered custom skills (``drcode.skills``).
+    Renders only the runtime-scoped hints (web fetch, subagents usage,
+    background compaction, and the cross verification→git(tester)
+    coupling — the hint sits with its GOVERNING field, verification).
+
+    Tabs: "General" (every field above, opened by default) and "Skills"
+    (one row per discovered skill with research/coder/tester
+    checkboxes). The Skills tab follows the SAME draft model as the
+    General fields: a checkbox toggles ``skills_enabled`` on the
+    dialog's deep-copy draft and nothing is persisted until the shared
+    Apply button (``#ts-apply``); Cancel/ESC dismisses with None and
+    discards the toggles together with every other edit. Persistence
+    itself stays with the app layer (``_task_settings_done`` → the
+    atomic ``ProjectSettingsStore``), so a corrupted settings.json can
+    never crash the dialog (principle 0c5910b6). Shadowed global skills
+    (overridden by a same-name project one) and invalid skills are
+    shown with their checkboxes disabled; a skill holding non-markdown
+    files carries an informational scripts warning — enabling it needs
+    no confirmation, the agent simply gains run_bash access to those
+    files. Changes take effect for NEW runs only."""
 
     DIALOG_TITLE: ClassVar[str] = "Agent runtime"
 
     HINT_SCOPES: ClassVar[frozenset[str]] = frozenset({"runtime"})
 
+    def __init__(
+        self,
+        settings: ProjectSettings,
+        *,
+        git_available: bool | None = None,
+        subagent_usage: SubagentUsageSummary | None = None,
+        principles_registry: PrinciplesRegistrySummary | None = None,
+    ) -> None:
+        super().__init__(
+            settings,
+            git_available=git_available,
+            subagent_usage=subagent_usage,
+            principles_registry=principles_registry,
+        )
+        # The discovered skills (filled in by the mount-time scan and the
+        # "refresh" button) and the checkbox-id -> (skill name, role)
+        # mapping of the currently built rows.
+        self._skills: list[Skill] = []
+        self._skill_toggles: dict[str, tuple[str, str]] = {}
+
     def compose(self) -> ComposeResult:
         d = self._draft
         with Vertical(id="ts-dialog"):
             yield Static(self.DIALOG_TITLE, id="ts-title")
-            with DialogScroll(id="ts-body"):
-                yield Label("Subagents", classes="ts-section")
-                with Horizontal(classes="ts-row"):
-                    with Vertical(classes="ts-col"):
-                        yield Label("Subagents (coder)", classes="ts-label")
-                        yield Select(
-                            [(subagents_label(n), n) for n in SUBAGENTS_OPTIONS],
-                            value=d.subagents_coder,
-                            allow_blank=False,
-                            id="ts-subagents-coder",
+            with TabbedContent(id="ts-tabs"):
+                with (
+                    TabPane("General", id="ts-tab-general"),
+                    DialogScroll(id="ts-body"),
+                ):
+                    yield Label("Subagents", classes="ts-section")
+                    with Horizontal(classes="ts-row"):
+                        with Vertical(classes="ts-col"):
+                            yield Label("Subagents (coder)", classes="ts-label")
+                            yield Select(
+                                [(subagents_label(n), n) for n in SUBAGENTS_OPTIONS],
+                                value=d.subagents_coder,
+                                allow_blank=False,
+                                id="ts-subagents-coder",
+                            )
+                        with Vertical(classes="ts-col"):
+                            yield Label("Subagents (researcher)", classes="ts-label")
+                            yield Select(
+                                [(subagents_label(n), n) for n in SUBAGENTS_OPTIONS],
+                                value=d.subagents_researcher,
+                                allow_blank=False,
+                                id="ts-subagents-researcher",
+                            )
+                    yield Label("Research web fetch", classes="ts-section")
+                    with Horizontal(classes="ts-row"):
+                        with Vertical(classes="ts-col"):
+                            yield Label("Research web fetch", classes="ts-label")
+                            yield Select(
+                                [(o.label, o) for o in WEB_FETCH_MODE_OPTIONS],
+                                value=d.web_fetch_mode,
+                                allow_blank=False,
+                                id="ts-web-fetch-mode",
+                            )
+                        with Vertical(classes="ts-col"):
+                            yield Label(
+                                "Web fetch allow list (comma-separated hosts)",
+                                classes="ts-label",
+                            )
+                            yield Input(
+                                value=", ".join(d.web_fetch_allow_hosts),
+                                id="ts-web-fetch-allow",
+                                placeholder="docs.example.com, github.com",
+                            )
+                        with Vertical(classes="ts-col", id="ts-web-fetch-block-col"):
+                            yield Label(
+                                "Web fetch block list (comma-separated hosts) — "
+                                "always wins over the allow list and over the "
+                                "blacklist mode; private and link-local "
+                                "addresses are refused in every mode",
+                                id="ts-web-fetch-block-label",
+                                classes="ts-label",
+                            )
+                            yield Input(
+                                value=", ".join(d.web_fetch_block_hosts),
+                                id="ts-web-fetch-block",
+                                placeholder="(empty — nothing blocked)",
+                            )
+                    yield Label("Code index", classes="ts-section")
+                    yield ToggleRow(
+                        "Code index — the agents get the code_symbols/"
+                        "code_callers/code_refs tools (a tree-sitter symbol "
+                        "index of the project; the first ON costs one full "
+                        "indexing pass); off: nothing is indexed, the agents "
+                        "navigate with grep/read as before",
+                        value=d.code_index_mode is CodeIndexMode.ON,
+                        toggle_id="ts-code-index-mode",
+                    )
+                    yield Label("Context management", classes="ts-section")
+                    yield ToggleRow(
+                        "Context-eviction hint — remind the model about "
+                        "mark_unneeded when the context fill passes ~half its "
+                        "window (useful only on some setups)",
+                        value=d.eviction_hint,
+                        toggle_id="ts-eviction-hint",
+                    )
+                    yield ToggleRow(
+                        "Automatic context unloading — auto-clear old tool "
+                        "results (collapse to re-runnable stubs) once they age "
+                        "past ~10 model exchanges; off: results are cleared "
+                        "only when the agent marks them mark_unneeded",
+                        value=d.auto_context_unloading,
+                        toggle_id="ts-auto-unload",
+                    )
+                    with Horizontal(classes="ts-row"):
+                        yield Input(
+                            value=str(d.thinking_keep_recent_turns),
+                            id="ts-thinking-keep",
+                            placeholder="0",
+                            max_length=3,
                         )
-                    with Vertical(classes="ts-col"):
-                        yield Label("Subagents (researcher)", classes="ts-label")
-                        yield Select(
-                            [(subagents_label(n), n) for n in SUBAGENTS_OPTIONS],
-                            value=d.subagents_researcher,
-                            allow_blank=False,
-                            id="ts-subagents-researcher",
-                        )
-                yield Label("Research web fetch", classes="ts-section")
-                with Horizontal(classes="ts-row"):
-                    with Vertical(classes="ts-col"):
-                        yield Label("Research web fetch", classes="ts-label")
-                        yield Select(
-                            [(o.label, o) for o in WEB_FETCH_MODE_OPTIONS],
-                            value=d.web_fetch_mode,
-                            allow_blank=False,
-                            id="ts-web-fetch-mode",
-                        )
-                    with Vertical(classes="ts-col"):
                         yield Label(
-                            "Web fetch allow list (comma-separated hosts)",
+                            "Thinking window — model exchanges whose reasoning "
+                            "stays in the history verbatim; older thinking is "
+                            "stripped in batches to cut the re-prefilled tokens "
+                            "(reasoning models only; 0 = off)",
                             classes="ts-label",
                         )
+                    yield ToggleRow(
+                        "Live todo tail — attach the task's live checklist to "
+                        "every model request as a trailing message (off: the "
+                        "requests are never modified; the checklist stays in "
+                        "the TUI)",
+                        value=d.todo_tail,
+                        toggle_id="ts-todo-tail",
+                    )
+                    with Horizontal(classes="ts-row"):
                         yield Input(
-                            value=", ".join(d.web_fetch_allow_hosts),
-                            id="ts-web-fetch-allow",
-                            placeholder="docs.example.com, github.com",
+                            value=str(d.compaction_resume_min_tokens),
+                            id="ts-compaction-resume",
+                            placeholder="0",
+                            max_length=6,
                         )
-                    with Vertical(classes="ts-col", id="ts-web-fetch-block-col"):
                         yield Label(
-                            "Web fetch block list (comma-separated hosts) — "
-                            "always wins over the allow list and over the "
-                            "blacklist mode; private and link-local "
-                            "addresses are refused in every mode",
-                            id="ts-web-fetch-block-label",
+                            "Pre-run compaction threshold (tokens) — when a "
+                            "task resumes after ≥3 min idle (cache burnt out) "
+                            "and its transcript exceeds this fill, compact it "
+                            "before the first turn; below 20000 = off",
                             classes="ts-label",
                         )
-                        yield Input(
-                            value=", ".join(d.web_fetch_block_hosts),
-                            id="ts-web-fetch-block",
-                            placeholder="(empty — nothing blocked)",
-                        )
-                yield Label("Code index", classes="ts-section")
-                yield ToggleRow(
-                    "Code index — the agents get the code_symbols/"
-                    "code_callers/code_refs tools (a tree-sitter symbol "
-                    "index of the project; the first ON costs one full "
-                    "indexing pass); off: nothing is indexed, the agents "
-                    "navigate with grep/read as before",
-                    value=d.code_index_mode is CodeIndexMode.ON,
-                    toggle_id="ts-code-index-mode",
-                )
-                yield Label("Context management", classes="ts-section")
-                yield ToggleRow(
-                    "Context-eviction hint — remind the model about "
-                    "mark_unneeded when the context fill passes ~half its "
-                    "window (useful only on some setups)",
-                    value=d.eviction_hint,
-                    toggle_id="ts-eviction-hint",
-                )
-                yield ToggleRow(
-                    "Automatic context unloading — auto-clear old tool "
-                    "results (collapse to re-runnable stubs) once they age "
-                    "past ~10 model exchanges; off: results are cleared "
-                    "only when the agent marks them mark_unneeded",
-                    value=d.auto_context_unloading,
-                    toggle_id="ts-auto-unload",
-                )
-                with Horizontal(classes="ts-row"):
-                    yield Input(
-                        value=str(d.thinking_keep_recent_turns),
-                        id="ts-thinking-keep",
-                        placeholder="0",
-                        max_length=3,
+                    yield ToggleRow(
+                        "Background compaction — prepare the context summary "
+                        "before the compaction threshold is crossed, without "
+                        "pausing the run (needs a compaction model different "
+                        "from the agent's model; held summaries are lost on "
+                        "restart)",
+                        value=d.background_compaction,
+                        toggle_id="ts-background-compaction",
                     )
+                    yield Label("Testing", classes="ts-section")
+                    yield ToggleRow(
+                        "Verification — the tester round: after development "
+                        "a tester verifies the task before it completes "
+                        "(off: tasks complete right after development; the "
+                        "tester's Git policy stays parked)",
+                        value=d.verification is Verification.TESTER,
+                        toggle_id="ts-verification",
+                    )
+                    yield Label("Max development rounds", classes="ts-label")
+                    yield Select(
+                        [(dev_rounds_label(n), n) for n in DEV_ROUNDS_OPTIONS],
+                        value=d.max_dev_rounds,
+                        allow_blank=False,
+                        id="ts-dev-rounds",
+                    )
+                    with Horizontal(classes="ts-row"):
+                        with Vertical(classes="ts-col"):
+                            yield Label("Nudge stalled agent after", classes="ts-label")
+                            yield Select(
+                                [(o.label, o) for o in STALL_NUDGE_OPTIONS],
+                                value=d.stall_nudge,
+                                allow_blank=False,
+                                id="ts-nudge",
+                            )
+                        with Vertical(classes="ts-col"):
+                            yield Label("ESC stop behavior", classes="ts-label")
+                            yield Select(
+                                [(o.label, o) for o in ESC_ABORT_OPTIONS],
+                                value=d.esc_abort,
+                                allow_blank=False,
+                                id="ts-esc-abort",
+                            )
+                    yield Label("Agent behavior", classes="ts-section")
+                    yield ToggleRow(
+                        "Agent creates drafts — the agents' task-creation tools "
+                        "(research: bug/feature, tester: bug) create DRAFT tasks; "
+                        "a draft does not enter the queue until you open and "
+                        "finish it",
+                        value=d.agent_creates_drafts,
+                        toggle_id="ts-agent-drafts",
+                    )
+                    yield ToggleRow(
+                        "Generate task titles — the agent names a task from its "
+                        "description on the task's first activation (once per "
+                        "task; a failure keeps the first-line title)",
+                        value=d.generate_task_titles,
+                        toggle_id="ts-generate-titles",
+                    )
+                    yield ToggleRow(
+                        "Task sizer — an LLM estimates the task's scope "
+                        "(deliverables, verification criterion, model-run "
+                        "estimate) before its first development activation; "
+                        "a split/clarify verdict pauses the task on an open "
+                        "question you answer",
+                        value=d.task_sizer is TaskSizerMode.ON,
+                        toggle_id="ts-task-sizer",
+                    )
+                    yield ToggleRow(
+                        "Redact secrets on completion — when a task turns "
+                        "COMPLETED, credential-like strings (provider tokens, "
+                        "Bearer, JWT, GUIDs) are IRREVERSIBLY masked in its "
+                        "transcripts, title, events and search/archive copies",
+                        value=d.redact_secrets_on_completion,
+                        toggle_id="ts-redact-secrets",
+                    )
+                with (
+                    TabPane("Skills", id="ts-tab-skills"),
+                    DialogScroll(id="ts-skills-body"),
+                ):
+                    yield Static(id="ts-skills-paths", classes="ts-skill-meta")
                     yield Label(
-                        "Thinking window — model exchanges whose reasoning "
-                        "stays in the history verbatim; older thinking is "
-                        "stripped in batches to cut the re-prefilled tokens "
-                        "(reasoning models only; 0 = off)",
-                        classes="ts-label",
+                        "No skills found. Create a folder holding a"
+                        " SKILL.md in .drcode/skills/<name>/ (project —"
+                        " overrides global) or in the global skills"
+                        " folder above.",
+                        id="ts-skills-empty",
+                        classes="ts-skill-meta",
                     )
-                yield ToggleRow(
-                    "Live todo tail — attach the task's live checklist to "
-                    "every model request as a trailing message (off: the "
-                    "requests are never modified; the checklist stays in "
-                    "the TUI)",
-                    value=d.todo_tail,
-                    toggle_id="ts-todo-tail",
-                )
-                with Horizontal(classes="ts-row"):
-                    yield Input(
-                        value=str(d.compaction_resume_min_tokens),
-                        id="ts-compaction-resume",
-                        placeholder="0",
-                        max_length=6,
-                    )
+                    with Vertical(id="ts-skills-list"):
+                        pass  # rows are built by the mount-time scan
                     yield Label(
-                        "Pre-run compaction threshold (tokens) — when a "
-                        "task resumes after ≥3 min idle (cache burnt out) "
-                        "and its transcript exceeds this fill, compact it "
-                        "before the first turn; below 20000 = off",
-                        classes="ts-label",
+                        "Skill changes take effect for NEW runs only.",
+                        id="ts-skills-note",
+                        classes="ts-skill-meta",
                     )
-                yield ToggleRow(
-                    "Background compaction — prepare the context summary "
-                    "before the compaction threshold is crossed, without "
-                    "pausing the run (needs a compaction model different "
-                    "from the agent's model; held summaries are lost on "
-                    "restart)",
-                    value=d.background_compaction,
-                    toggle_id="ts-background-compaction",
-                )
-                yield Label("Testing", classes="ts-section")
-                yield ToggleRow(
-                    "Verification — the tester round: after development "
-                    "a tester verifies the task before it completes "
-                    "(off: tasks complete right after development; the "
-                    "tester's Git policy stays parked)",
-                    value=d.verification is Verification.TESTER,
-                    toggle_id="ts-verification",
-                )
-                yield Label("Max development rounds", classes="ts-label")
-                yield Select(
-                    [(dev_rounds_label(n), n) for n in DEV_ROUNDS_OPTIONS],
-                    value=d.max_dev_rounds,
-                    allow_blank=False,
-                    id="ts-dev-rounds",
-                )
-                with Horizontal(classes="ts-row"):
-                    with Vertical(classes="ts-col"):
-                        yield Label("Nudge stalled agent after", classes="ts-label")
-                        yield Select(
-                            [(o.label, o) for o in STALL_NUDGE_OPTIONS],
-                            value=d.stall_nudge,
-                            allow_blank=False,
-                            id="ts-nudge",
-                        )
-                    with Vertical(classes="ts-col"):
-                        yield Label("ESC stop behavior", classes="ts-label")
-                        yield Select(
-                            [(o.label, o) for o in ESC_ABORT_OPTIONS],
-                            value=d.esc_abort,
-                            allow_blank=False,
-                            id="ts-esc-abort",
-                        )
-                yield Label("Agent behavior", classes="ts-section")
-                yield ToggleRow(
-                    "Agent creates drafts — the agents' task-creation tools "
-                    "(research: bug/feature, tester: bug) create DRAFT tasks; "
-                    "a draft does not enter the queue until you open and "
-                    "finish it",
-                    value=d.agent_creates_drafts,
-                    toggle_id="ts-agent-drafts",
-                )
-                yield ToggleRow(
-                    "Generate task titles — the agent names a task from its "
-                    "description on the task's first activation (once per "
-                    "task; a failure keeps the first-line title)",
-                    value=d.generate_task_titles,
-                    toggle_id="ts-generate-titles",
-                )
-                yield ToggleRow(
-                    "Task sizer — an LLM estimates the task's scope "
-                    "(deliverables, verification criterion, model-run "
-                    "estimate) before its first development activation; "
-                    "a split/clarify verdict pauses the task on an open "
-                    "question you answer",
-                    value=d.task_sizer is TaskSizerMode.ON,
-                    toggle_id="ts-task-sizer",
-                )
-                yield ToggleRow(
-                    "Redact secrets on completion — when a task turns "
-                    "COMPLETED, credential-like strings (provider tokens, "
-                    "Bearer, JWT, GUIDs) are IRREVERSIBLY masked in its "
-                    "transcripts, title, events and search/archive copies",
-                    value=d.redact_secrets_on_completion,
-                    toggle_id="ts-redact-secrets",
-                )
+                    yield Button("Refresh list", id="ts-skills-refresh")
             yield Vertical(id="ts-hints")
             with Horizontal(id="ts-buttons"):
                 yield Button("Apply", variant="primary", id="ts-apply")
@@ -1192,6 +1320,151 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         self.query_one("#ts-web-fetch-block-col").set_class(
             not block_visible, "ts-hidden"
         )
+        self._sync_skills_fields()
+
+    # -- Skills tab ------------------------------------------------------------
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        # The initial skills scan: a filesystem walk of two small
+        # directories, run off the event loop like the branch listing of
+        # the environment dialog; the rows appear a beat after the tab.
+        self.run_worker(self._load_skills(), exclusive=True, group="ts-skills")
+
+    async def _load_skills(self) -> None:
+        """Re-scan the skills directories and rebuild the Skills tab rows
+        (the mount-time initial pass and the "Refresh list" button)."""
+        try:
+            app = self._drcode_app()
+            skills = await asyncio.to_thread(discover_skills, app.project_root)
+        except Exception:  # noqa: BLE001 — a broken skills scan must not
+            skills = []  # kill the dialog (principle 717651f7)
+        if not self.is_mounted:  # dismissed while the scan ran
+            return
+        self._skills = skills
+        self._rebuild_skills()
+
+    def _rebuild_skills(self) -> None:
+        """Rebuild the Skills tab's rows from ``self._skills``.
+
+        One row per skill: the name, the source (project/global), the
+        short description and the warnings (invalid, shadowed by a
+        same-name project skill, contains scripts), plus a
+        research/coder/tester checkbox per role. Shadowed and invalid
+        skills render with DISABLED checkboxes (a shadowed global skill
+        never reaches a prompt, an invalid one is skipped entirely).
+        The checkbox values come from the DRAFT (``skills_enabled``), so
+        a refresh never discards un-applied toggles. Built with plain
+        constructors (not the compose ``with``-form): the rows are
+        mounted at refresh time, not compose time."""
+        list_view = self.query_one("#ts-skills-list", Vertical)
+        paths = self.query_one("#ts-skills-paths", Static)
+        try:
+            global_dir: Path | None = config._USER_CONFIG_DIR / GLOBAL_SKILLS_DIRNAME
+        except Exception:  # noqa: BLE001 — config seam must never crash
+            global_dir = None  # the dialog
+        project_dir = self._drcode_app().project_root / ".drcode" / "skills"
+        paths.update(f"Project skills: {project_dir}  ·  Global skills: {global_dir}")
+        empty = self.query_one("#ts-skills-empty", Label)
+        empty.set_class(bool(self._skills), "ts-hidden")
+        # Drop the stale rows and their id->(name, role) mapping first:
+        # the rebuild is the single source of truth for both.
+        self._skill_toggles = {}
+        list_view.remove_children()
+        rows: list[Vertical] = []
+        for i, skill in enumerate(self._skills):
+            blocked = (not skill.valid) or skill.shadowed
+            warnings_: list[Label] = []
+            if not skill.valid:
+                warnings_.append(
+                    Label(f"invalid: {skill.error}", classes="ts-skill-error")
+                )
+            if skill.shadowed:
+                warnings_.append(
+                    Label(
+                        "shadowed — overridden by a same-name project skill",
+                        classes="ts-skill-warn",
+                    )
+                )
+            if skill.has_scripts:
+                warnings_.append(
+                    Label(
+                        "contains scripts (non-markdown files) — the agent "
+                        "will be able to run them via run_bash",
+                        classes="ts-skill-warn",
+                    )
+                )
+            checks = [
+                Checkbox(
+                    role,
+                    value=skill.name in (self._draft.skills_enabled.get(role) or []),
+                    disabled=blocked,
+                    id=f"ts-skill-{i}-{role}",
+                    classes="ts-skill-check",
+                )
+                for role in ROLE_KEYS
+            ]
+            name_col = Vertical(
+                Label(f"{skill.name} — {skill.source}", classes="ts-skill-name"),
+                Label(
+                    skill.description or "no description",
+                    classes="ts-skill-meta",
+                ),
+                *warnings_,
+                classes="ts-col",
+            )
+            rows.append(
+                Vertical(
+                    Horizontal(name_col, *checks, classes="ts-row"),
+                    classes="ts-skill",
+                )
+            )
+        if rows:
+            list_view.mount(*rows)
+        # Record the fresh id->(name, role) mapping AFTER the widgets are
+        # built (mounting does not change the ids).
+        self._skill_toggles = {
+            f"ts-skill-{i}-{role}": (skill.name, role)
+            for i, skill in enumerate(self._skills)
+            for role in ROLE_KEYS
+        }
+        self._sync_skills_fields()
+
+    def _sync_skills_fields(self) -> None:
+        """Push the draft's ``skills_enabled`` into the skill checkboxes
+        (the same prevent-stale-events rule as every other field)."""
+        for cb_id, (name, role) in self._skill_toggles.items():
+            try:
+                cb = self.query_one(f"#{cb_id}", Checkbox)
+            except NoMatches:  # rows not built (yet) — nothing to sync
+                continue
+            value = name in (self._draft.skills_enabled.get(role) or [])
+            if cb.value != value:
+                with self.prevent(Checkbox.Changed):
+                    cb.value = value
+
+    @on(Checkbox.Changed, ".ts-skill-check")
+    def _skill_toggle_changed(self, event: Checkbox.Changed) -> None:
+        """A role checkbox writes straight into the dialog's DRAFT
+        (``skills_enabled``); persistence happens only on the shared
+        Apply, Cancel/ESC discards it with the rest."""
+        mapping = self._skill_toggles.get(event.checkbox.id or "")
+        if mapping is None:  # a stale row's event after a rebuild
+            return
+        name, role = mapping
+        roles = dict(self._draft.skills_enabled)
+        names = [n for n in roles.get(role, []) if n != name]
+        if event.value:
+            names.append(name)
+        if names:
+            roles[role] = names
+        else:
+            roles.pop(role, None)  # an empty role list normalizes to {}
+        self._draft.skills_enabled = roles
+
+    @on(Button.Pressed, "#ts-skills-refresh")
+    def _skills_refresh_pressed(self) -> None:
+        self.run_worker(self._load_skills(), exclusive=True, group="ts-skills")
 
     # -- widgets -> draft ------------------------------------------------------
 

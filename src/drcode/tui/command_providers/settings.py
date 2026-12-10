@@ -397,7 +397,8 @@ class AgentRuntimeCommandProvider(CommandListProvider):
     Opens the modal AgentRuntimeDialog (via
     ``action_open_agent_runtime``): the RUNTIME behavior preferences —
     subagents, web fetch, code index, context management, testing,
-    agent behavior — the "tune often" half of the former single Task
+    agent behavior — plus the Skills tab (per-role enablement of the
+    custom skills), the "tune often" half of the former single Task
     settings dialog."""
 
     def _commands(self) -> list[CommandEntry]:
@@ -408,7 +409,7 @@ class AgentRuntimeCommandProvider(CommandListProvider):
                 app.action_open_agent_runtime,
                 "Agent runtime behavior: subagents, research web "
                 "fetch, code index, context management, verification, "
-                "dev rounds, nudge",
+                "dev rounds, nudge, custom skills (per role)",
             ),
         ]
 

@@ -167,10 +167,11 @@ class SettingsLayer(DrCodeState):
     def action_open_agent_runtime(self) -> None:
         """Open the "Agent runtime…" dialog: the RUNTIME behavior
         preferences (subagents, web fetch, code index, context
-        management, testing, agent behavior) in one modal form with live
-        coupling hints and atomic Apply. Runs as the callback of a
-        palette entry — the palette has already dismissed itself by the
-        time this executes, so pushing the dialog is safe."""
+        management, testing, agent behavior) plus the per-role skills
+        enablement tab, in one modal form with live coupling hints and
+        atomic Apply. Runs as the callback of a palette entry — the
+        palette has already dismissed itself by the time this executes,
+        so pushing the dialog is safe."""
         if isinstance(self.screen, CommandPalette):
             return
         from .task_settings_dialog import AgentRuntimeDialog

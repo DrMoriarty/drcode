@@ -742,3 +742,45 @@ async def test_app_usage_dialog_shows_agent_cost_averages(
         # The day×model table above is intact: date header + 3 data rows + Σ.
         usage_table = dialog.query_one("#usage-table", DataTable)
         assert usage_table.row_count == 5
+
+
+# -- fmt_cost_compact: the task-header cost formatter's SI boundaries ------
+
+
+@pytest.mark.parametrize(
+    ("cost", "expected"),
+    [
+        (0.0, "$0"),
+        (0.0028, "$0.0028"),
+        (0.0099, "$0.0099"),
+        (0.01, "$0.01"),
+        (42.5, "$42.5"),
+        (999.99, "$999.99"),
+        (1000.0, "$1.00K"),
+        (1234.5, "$1.23K"),
+        (999999.0, "$1000.00K"),
+        (1e6, "$1.00M"),
+        (1234567.0, "$1.23M"),
+        (1e9, "$1.00B"),
+        (1.25e11, "$125.00B"),
+        (1e12, "$1000.00B"),
+    ],
+)
+def test_task_cost_header_fmt_cost_compact_boundaries(
+    cost: float, expected: str
+) -> None:
+    """The header formatter delegates sub-$1000 amounts byte-for-byte to
+    `fmt_cost` and switches to two-decimal K/M/B modifiers above that,
+    with no trailing-zero trimming inside the modifier ranges."""
+    from drcode.cost import fmt_cost_compact
+
+    assert fmt_cost_compact(cost) == expected
+
+
+def test_task_cost_header_small_amounts_match_fmt_cost() -> None:
+    """Below $1000 the compact variant and `fmt_cost` agree exactly, so
+    the header's small-amount rendering cannot drift from the dialog's."""
+    from drcode.cost import fmt_cost, fmt_cost_compact
+
+    for cost in (0.0, 0.001, 0.023, 0.5, 1.0, 42.5, 999.99):
+        assert fmt_cost_compact(cost) == fmt_cost(cost)

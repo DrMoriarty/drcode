@@ -158,6 +158,21 @@ def fmt_cost(cost: float) -> str:
     return f"${text or '0'}"
 
 
+def fmt_cost_compact(cost: float) -> str:
+    """Task-header variant of `fmt_cost`: large cumulative amounts get
+    SI-style modifiers to stay short on the status row — below $1000 it
+    delegates byte-for-byte to `fmt_cost` ("$0.0028", "$42.50"), above
+    that two fixed decimals with a K/M/B suffix ("$1.00K", "$1.00M",
+    "$1.00B")."""
+    if cost >= 1e9:
+        return f"${cost / 1e9:.2f}B"
+    if cost >= 1e6:
+        return f"${cost / 1e6:.2f}M"
+    if cost >= 1000:
+        return f"${cost / 1000:.2f}K"
+    return fmt_cost(cost)
+
+
 def reset_price_cache() -> None:
     """Drop the module-level price cache. The cache is stat-guarded, so
     production never needs this; it exists for tests that swap catalogs

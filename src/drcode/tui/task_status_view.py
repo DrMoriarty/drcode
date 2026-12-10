@@ -24,7 +24,7 @@ from ..context_layout import (
     last_agent,
     task_reports,
 )
-from ..cost import fmt_cost
+from ..cost import fmt_cost_compact
 from ..models import Task, TaskKind, TaskStatus, VerificationStatus, _now
 from ..providers import AgentRole
 from ..settings import WebFetchMode
@@ -491,7 +491,7 @@ class TaskStatusLayer(DrCodeState):
         # with no priced request renders no fragment at all); the 1 s
         # poller re-renders the row, so the figure stays live.
         if task.cost_usd > 0:
-            bits.append(f"[dim]{fmt_cost(task.cost_usd)}[/]")
+            bits.append(f"[dim]{fmt_cost_compact(task.cost_usd)}[/]")
         if task.needs_human:
             bits.append("[bold red]✋ needs human[/]")
         if task.unfinished:

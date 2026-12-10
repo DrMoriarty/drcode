@@ -36,6 +36,7 @@ uv run pytest tests/test_desktop.py -n 0  # headless desktop-shell tests
 - Verification snippets run LIVE python (no conftest sandbox): always pass explicit tmp paths (`UserModelsStore(path=...)`, `ProjectSettingsStore(root=tmp)`). A default store writes the real `~/.config/drcode/models.json` (incident ebe6ba15 wiped the catalog). `run_bash` exports `DRCODE_USER_CONFIG_DIR` to a sandbox copy as a backstop — don't rely on it.
 - Stores of user/project state never crash on corrupt files (degrade/`.bak`) and write atomically (tmp + `os.replace`) — principle 0c5910b6.
 - Context-economy defaults (compaction, eviction, read cache, todo tail, subagents, auto unloading, task sizer, …) follow the criterion and table in `docs/context-defaults.md`; changing any such default means re-walking it and updating the table.
+- Custom skills (SKILL.md folders, `docs/skills.md`): discovered by `skills.py` from `.drcode/skills` (project, shadows global) and `~/.config/drcode/skills`; enablement is `skills_enabled[role]` in `.drcode/settings.json` and EVERYTHING is OFF by default — never put a skill into a prompt the user did not enable for that role. Discovery degrades, never raises (invalid `Skill` entry + service event; symlinked escapes refused).
 
 ## Architecture rules that bite
 
@@ -47,6 +48,7 @@ uv run pytest tests/test_desktop.py -n 0  # headless desktop-shell tests
 - Tool/hook/MCP failures degrade (fixable error → `ModelRetry`, else plain tool result + service event), never kill a run (principle 717651f7). External content (web_fetch, MCP output) always gets the UNTRUSTED frame (principle 70de7caf). MCP tools bypass every `tools.py` guard.
 - Worktree isolation (`task_env/`): branch `drcode/<id>` under `.drcode/worktrees/<id>`. drcode NEVER merges into the base branch itself (principle 04bee106) — merging is the `.drcode/workflow.py` hook's or the user's job. `merge_engine` calls mutate git state; diagnostics must pass `dry_run=True`.
 - Optional team layers, enabled by file presence: `.drcode/git-workflow.md` (replaces the "never commit" sentence in coder prompts), `.drcode/workflow.py` hooks (subprocess, JSON contract; `on_review` fails closed).
+- Skill installation: `skill_install.py` is the deterministic (LLM-free) installer (TUI dialog + `--install-skill`); `skill_session.py` is the agent-driven install session for sources it cannot mine — a SHORT-LIVED dialog, NOT a task-queue entry (no `TaskManager`, no branch/worktree): every side effect goes through per-action `propose_action` UI confirmation, `skills_enabled` is never touched, an installed skill starts OFF.
 - Settings palette holds only app-level settings and global commands; project/agent/model settings go to their own dialogs (principle 0368257c).
 
 ## Testing quirks

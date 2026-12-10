@@ -10,12 +10,15 @@ and a linked SKILL.md), `.claude/skills` never read, `has_scripts`,
 the everything-off default, `enabled_skills` silently ignoring
 enabled-but-deleted names, the "Available skills" prompt block (content,
 empty block, budget truncation) and the build_agent/build_tester_agent
-injection (subagents never get it).
+injection (subagents never get it). Stage 5 hardening: an unreadable
+(permissions) skills directory degrades with an event, and a huge
+catalog keeps the prompt block within its budget.
 """
 
 from __future__ import annotations
 
 import inspect
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -383,3 +386,51 @@ def test_subagents_never_receive_skills() -> None:
         "skills_block"
         not in inspect.signature(agent_mod.build_subagent_agent).parameters
     )
+
+
+# -- hardening (stage 5) --------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root reads chmod-000 directories; the degradation is untestable",
+)
+def test_unreadable_skills_dir_degrades_with_event(
+    project_root: Path,
+) -> None:
+    """A skills directory that exists but cannot be read (permissions) is
+    'no skills' plus a service-event message — never an exception on the
+    startup or hot path (principles 0c5910b6 / 717651f7)."""
+    base = project_root / ".drcode" / "skills"
+    base.mkdir(parents=True)
+    _make_skill(base, "doomed")
+    base.chmod(0o000)
+    try:
+        log, on_event = _events()
+        skills = discover_skills(project_root, on_event=on_event)
+    finally:
+        base.chmod(0o755)  # let the tmp cleanup walk it again
+    assert skills == []
+    assert any("cannot read" in event for event in log)
+
+
+def test_large_catalog_stays_bounded(project_root: Path) -> None:
+    """A huge catalog (many valid + a few junk folders) discovers without
+    blowing up and the prompt block stays within its budget: at most
+    MAX_SKILLS_IN_PROMPT bullets plus an explicit omitted-skills note —
+    the per-request spend is bounded no matter how many skills exist."""
+    base = project_root / ".drcode" / "skills"
+    for i in range(60):
+        _make_skill(base, f"skill-{i:02d}", name=f"skill-{i:02d}")
+    (base / "junk").mkdir()
+    (base / "junk" / "SKILL.md").write_text("no frontmatter here\n")
+    discovered = discover_skills(project_root)
+    assert len([s for s in discovered if s.valid]) == 60
+    settings = ProjectSettings(
+        skills_enabled={"coder": [s.name for s in discovered if s.valid]}
+    )
+    block = skills_prompt_block(enabled_skills("coder", settings, discovered))
+    bullets = [line for line in block.splitlines() if line.startswith("- **")]
+    assert len(bullets) == MAX_SKILLS_IN_PROMPT
+    assert "omitted" in block
+    assert "no valid frontmatter" in {s.error for s in discovered if not s.valid}

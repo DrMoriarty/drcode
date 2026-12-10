@@ -1,1 +1,5 @@
-{}
+{
+  "models": {
+    "research": "vclaude/claude-opus-5-5"
+  }
+}

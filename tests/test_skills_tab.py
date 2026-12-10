@@ -25,7 +25,7 @@ from textual.widgets import Button, Checkbox, Label, Static, TabbedContent
 from drcode.settings import ProjectSettingsStore
 from drcode.skills import SKILL_FILENAME
 from drcode.tui.app import DrCodeApp
-from drcode.tui.task_settings_dialog import AgentRuntimeDialog
+from drcode.tui.task_settings_dialog import AgentRuntimeDialog, DialogScroll
 
 # The General-tab widget ids that MUST survive the tab refactor untouched.
 GENERAL_WIDGET_IDS = (
@@ -352,6 +352,64 @@ async def test_refresh_button_rescans_the_directories(
         await wait_for_skills(dialog, 2)
         names = [s.name for s in dialog._skills]
         assert names == ["first", "second"]
+
+
+# -- long descriptions and scrolling --------------------------------------------
+
+
+async def activate_skills_tab(dialog: AgentRuntimeDialog, pilot: Pilot) -> None:
+    """Switch the dialog to the Skills tab and let the layout settle."""
+    dialog.query_one("#ts-tabs", TabbedContent).active = "ts-tab-skills"
+    await pilot.pause()
+    await asyncio.sleep(0.05)
+
+
+async def test_long_description_is_capped_at_three_lines(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    make_skill(
+        project_skills_dir(project_root),
+        "verbose",
+        description=" ".join(f"word-{i}" for i in range(200)),
+    )
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 1)
+        await activate_skills_tab(dialog, pilot)
+        desc = dialog.query_one(".ts-skill-desc", Label)
+        assert desc.size.height <= 3  # the visible label never exceeds 3 lines
+        # The full text stays reachable: the tooltip carries the whole
+        # description, not just the visible prefix.
+        assert desc.tooltip is not None
+        assert "word-199" in str(desc.tooltip)  # the tail survives in the tooltip
+        assert "deploys" not in str(desc.render())  # sanity: it IS long
+
+
+async def test_many_skills_scroll_in_the_skills_body(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    for i in range(10):
+        make_skill(
+            project_skills_dir(project_root),
+            f"skill-{i}",
+            description="does things " * 20,
+        )
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 10)
+        await activate_skills_tab(dialog, pilot)
+        body = dialog.query_one("#ts-skills-body", DialogScroll)
+        # The rows container grows with its content (a 1fr Vertical here
+        # would clip the rows past the fold with no scrollbar), so the
+        # scroll area is actually scrollable and reaches the last skill.
+        assert body.max_scroll_y > 0
+        body.scroll_end()
+        await pilot.pause()
+        assert body.scroll_y > 0
 
 
 # -- corruption degradation (principle 0c5910b6) -----------------------------------

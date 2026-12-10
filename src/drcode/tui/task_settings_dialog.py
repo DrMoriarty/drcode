@@ -256,9 +256,24 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         max-height: 24;
         overflow-y: auto;
     }
+    /* The rows container: MUST be height auto. A plain Vertical defaults
+       to height 1fr + overflow hidden — inside the DialogScroll it would
+       expand to the viewport and CLIP every row past the fold with no
+       scrollbar (the scroll area would never learn its content is
+       taller). Height auto lets the rows push the scroll area's content
+       height, engaging its overflow-y scrollbar. */
+    #ts-skills-list {
+        height: auto;
+    }
     .ts-skill {
         height: auto;
         margin-top: 1;
+    }
+    /* A skill description can be arbitrarily long (the whole SKILL.md
+       frontmatter) — cap it at 3 wrapped lines and clip the rest; the
+       full text stays reachable via the label's tooltip. */
+    .ts-skill-desc {
+        max-height: 3;
     }
     .ts-skill-name {
         color: $text;
@@ -1362,7 +1377,8 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         """Rebuild the Skills tab's rows from ``self._skills``.
 
         One row per skill: the name, the source (project/global), the
-        short description and the warnings (invalid, shadowed by a
+        description (capped at 3 wrapped lines, full text on the
+        tooltip) and the warnings (invalid, shadowed by a
         same-name project skill, contains scripts), plus a
         research/coder/tester checkbox per role. Shadowed and invalid
         skills render with DISABLED checkboxes (a shadowed global skill
@@ -1418,12 +1434,18 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                 )
                 for role in ROLE_KEYS
             ]
+            description = skill.description or "no description"
+            desc_label = Label(
+                description,
+                classes="ts-skill-meta ts-skill-desc",
+            )
+            # The full text (the visible label is capped at 3 wrapped
+            # lines by .ts-skill-desc). Set as an attribute: Label's
+            # constructor does not forward the tooltip kwarg.
+            desc_label.tooltip = description
             name_col = Vertical(
                 Label(f"{skill.name} — {skill.source}", classes="ts-skill-name"),
-                Label(
-                    skill.description or "no description",
-                    classes="ts-skill-meta",
-                ),
+                desc_label,
                 *warnings_,
                 classes="ts-col",
             )

@@ -2736,7 +2736,9 @@ async def test_copy_toast_mounts_on_top_screen_over_modal(
     real_set_timer = app.set_timer
 
     def capture_set_timer(*args: Any, **kwargs: Any) -> Any:
-        captured["callback"] = kwargs.get("callback", args[1] if len(args) > 1 else None)
+        captured["callback"] = kwargs.get(
+            "callback", args[1] if len(args) > 1 else None
+        )
         return real_set_timer(*args, **kwargs)
 
     monkeypatch.setattr(app, "set_timer", capture_set_timer)

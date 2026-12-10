@@ -170,6 +170,44 @@ class PipelineCoreLayer(CoreState):
             )
         return digest_block(build, tester=tester)
 
+    def _skills_block(self, task: Task, role: AgentRole) -> str | None:
+        """The "Available skills" prompt block for a role, handed to
+        `build_agent`/`build_tester_agent(skills_block=...)` at activation
+        (stage 1 of the skills feature — see `drcode.skills`).
+
+        Gated by `ProjectSettings.skills_enabled`: the role's enabled
+        names are resolved against the DISCOVERED skills of the MAIN
+        checkout (`manager.storage.root` — the project's .drcode/skills,
+        not the task worktree's, mirroring the principles registry), the
+        global user-config skills and the project-shadows-global rule are
+        all `drcode.skills.discover_skills`'s business. NOTHING is read
+        from disk until the role has at least one enabled name — the
+        default (everything off) costs zero discovery and zero prompt
+        bytes. Discovery failures and invalid skills degrade to service
+        events (deduplicated per task via _show_event_once), never an
+        exception (principles 0c5910b6 / 717651f7). Subagents are never
+        given skills (fixed in drcode.skills); the resolver and utility
+        agents have no role key here and always get None.
+        """
+        from ..prompts import skills_prompt_block
+        from ..skills import discover_skills, enabled_skills
+
+        role_key = {
+            AgentRole.RESEARCH: "research",
+            AgentRole.CODING: "coder",
+            AgentRole.TESTER: "tester",
+        }.get(role)
+        if role_key is None:
+            return None
+        if not self.settings.skills_enabled.get(role_key):
+            return None
+        discovered = discover_skills(
+            self.manager.storage.root,
+            on_event=lambda text: self._show_event_once(task, text, kind="skills"),
+        )
+        block = skills_prompt_block(enabled_skills(role_key, self.settings, discovered))
+        return block or None
+
     def _wait_announcer(
         self, task_id: str | None, role: AgentRole
     ) -> Callable[[int, int], None] | None:

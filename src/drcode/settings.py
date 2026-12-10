@@ -1108,6 +1108,19 @@ class ProjectSettings(BaseModel):
     # invalidates it (the anchor moved). The HARD-LIMIT gate stays active
     # regardless — it is the crash-guard, not an ordinary compaction.
     background_compaction: bool = False
+    # Custom skills (SKILL.md folders, see drcode.skills): which skills are
+    # enabled per role. Keys are the role literals "research" / "coder" /
+    # "tester", values the enabled skill NAMES (frontmatter name, falling
+    # back to the folder name). The DEFAULT (an empty dict) means
+    # everything is off for every role: a skill the user has not enabled
+    # must never enter a prompt (arbitrary third-party instructions are a
+    # context and injection surface, not a freebie). Names that no longer
+    # resolve (the skill folder was deleted) are silently ignored at
+    # prompt-build time; junk in the json layer (unknown roles, non-string
+    # names, duplicates) is dropped by the validator below — a typo must
+    # not invalidate the WHOLE settings file. Edited in stage 2 by the
+    # Skills tab; until then hand-edited only.
+    skills_enabled: dict[str, list[str]] = Field(default_factory=dict)
 
     @field_validator("role_max_tokens", mode="before")
     @classmethod
@@ -1178,6 +1191,33 @@ class ProjectSettings(BaseModel):
             return 0
         return max(int(value), 0)
 
+    @field_validator("skills_enabled", mode="before")
+    @classmethod
+    def _clean_skills_enabled(cls, value: object) -> object:
+        """Normalize the per-role enabled-skills map: keep only the three
+        role keys with deduplicated, non-empty string names; everything
+        else (unknown roles, non-list values, non-string or blank names,
+        duplicates) is DROPPED, never raised — a hand-edited settings.json
+        must not invalidate the whole file (the wholesale default fallback
+        of `load()` is reserved for structural corruption). An empty
+        result normalizes to {} (everything off)."""
+        if not isinstance(value, dict):
+            return {}
+        cleaned: dict[str, list[str]] = {}
+        for role, names in value.items():
+            if role not in _SKILL_ROLE_KEYS or not isinstance(names, list):
+                continue
+            unique: list[str] = []
+            for name in names:
+                if not isinstance(name, str):
+                    continue
+                name = name.strip()
+                if name and name not in unique:
+                    unique.append(name)
+            if unique:
+                cleaned[role] = unique
+        return cleaned
+
 
 # Valid keys of the per-role int maps (ProjectSettings.role_max_tokens and
 # role_request_timeout): the AgentRole values (duplicated here as literals —
@@ -1185,6 +1225,11 @@ class ProjectSettings(BaseModel):
 _ROLE_MAX_TOKENS_KEYS: frozenset[str] = frozenset(
     {"coding", "research", "tester", "compaction", "resolver"}
 )
+
+# Valid keys of ProjectSettings.skills_enabled (drcode.skills.ROLE_KEYS,
+# duplicated as literals — settings.py must not import providers.py, and
+# skills.py importing settings.py must not close a cycle either).
+_SKILL_ROLE_KEYS: frozenset[str] = frozenset({"research", "coder", "tester"})
 
 
 def _clean_role_int_map(value: object) -> object:

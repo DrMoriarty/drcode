@@ -486,6 +486,7 @@ def build_agent(
     mcp_toolsets: Sequence[AbstractToolset] | None = None,
     request_turns: Callable[[], int] | None = None,
     principles_digest: str | None = None,
+    skills_block: str | None = None,
 ) -> Agent[AgentDeps, str]:
     """Build the coding agent. Every task kind gets a dedicated system prompt:
     bug tasks instruct minimal changes, feature tasks encourage refactoring and
@@ -605,6 +606,14 @@ def build_agent(
     the `read_principle` tool for the full text of one principle (the
     research agent has it from stage 1 anyway — the tool is registered
     here only for bug/feature kinds, research keeps its own).
+
+    `skills_block` (the "Available skills" prompt block, rendered by
+    `drcode.prompts.skills_prompt_block` from the pipeline's
+    `skills_enabled` gating at activation — see `drcode.skills`): when not
+    None/empty, appended after the principles digest. Subagents NEVER get
+    a skills block: `build_subagent_agent` accepts none — skills are not
+    inherited by `delegate_research` (fixed in `drcode.skills`'s
+    docstring).
     """
     scratch = _scratch_desc(task_id)
     model = agent_model.build_model(config, announce_wait)
@@ -685,6 +694,8 @@ def build_agent(
             )
     if principles_digest:
         instructions = f"{instructions}\n\n{principles_digest}"
+    if skills_block:
+        instructions = f"{instructions}\n\n{skills_block}"
     agent = Agent(
         model,
         instructions=instructions,
@@ -1736,6 +1747,7 @@ def build_tester_agent(
     announce_wait: agent_model.WaitAnnouncer | None = None,
     mcp_toolsets: Sequence[AbstractToolset] | None = None,
     principles_digest: str | None = None,
+    skills_block: str | None = None,
 ) -> Agent[TesterDeps, str]:
     """Build the QA tester agent.
 
@@ -1777,6 +1789,10 @@ def build_tester_agent(
     principle is a retry_here failure carrying `violated_principle`) and
     the tester gets the `read_principle` tool for the full text of one
     principle.
+
+    `skills_block` — see `build_agent`: the "Available skills" block for
+    the tester role (rendered by the pipeline at activation); subagents
+    never receive one (skills are not inherited).
     """
     scratch = _scratch_desc(task_id)
     model = agent_model.build_model(config, announce_wait)
@@ -1791,6 +1807,8 @@ def build_tester_agent(
             )
     if principles_digest:
         instructions = f"{instructions}\n\n{principles_digest}"
+    if skills_block:
+        instructions = f"{instructions}\n\n{skills_block}"
     agent = Agent(
         model,
         instructions=instructions,

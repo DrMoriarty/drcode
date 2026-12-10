@@ -594,3 +594,68 @@ def test_hints_subagents_without_usage_data_is_silent() -> None:
     assert task_settings_hints(on, git_available=True) == []
     usage = SubagentUsageSummary(total_spawns=0, recent_spawns=0)
     assert task_settings_hints(on, git_available=True, subagent_usage=usage)
+
+
+# -- skills_enabled ------------------------------------------------------------------
+
+
+def test_skills_enabled_default_empty() -> None:
+    """No skills enabled by default: every role is off (a skill must never
+    enter a prompt the user has not opted in)."""
+    assert ProjectSettings().skills_enabled == {}
+
+
+def test_skills_enabled_junk_dropped_not_raised() -> None:
+    """Unknown roles, non-list values, non-string/blank names and
+    duplicates are dropped by the validator — a hand-edited settings.json
+    must not invalidate the WHOLE file."""
+    settings = ProjectSettings(
+        skills_enabled={
+            "coder": ["deploy", "deploy", "", 42, None],  # type: ignore[list-item]
+            "research": "deploy",  # type: ignore[dict-item]
+            "tester": ["ok"],
+            "resolver": ["nope"],  # not a skill role
+            "nonsense-role": ["x"],
+        }
+    )
+    assert settings.skills_enabled == {"coder": ["deploy"], "tester": ["ok"]}
+
+
+def test_skills_enabled_non_dict_becomes_empty() -> None:
+    assert ProjectSettings(skills_enabled="deploy").skills_enabled == {}  # type: ignore[arg-type]
+    assert ProjectSettings(skills_enabled=None).skills_enabled == {}  # type: ignore[arg-type]
+
+
+def test_skills_enabled_names_stripped_and_deduped() -> None:
+    settings = ProjectSettings(skills_enabled={"coder": ["  deploy  ", "deploy", "x"]})
+    assert settings.skills_enabled == {"coder": ["deploy", "x"]}
+
+
+def test_store_skills_enabled_roundtrip(project_root: Path) -> None:
+    store = ProjectSettingsStore(project_root)
+    settings = ProjectSettings(
+        skills_enabled={"coder": ["deploy"], "tester": ["check"]}
+    )
+    store.save(settings)
+    loaded = store.load()
+    assert loaded.skills_enabled == {"coder": ["deploy"], "tester": ["check"]}
+
+
+def test_store_skills_enabled_stale_entries_dropped(project_root: Path) -> None:
+    """The same filtering runs on the raw json layer: junk keys/values in
+    the persisted file never poison the load (and never reset the whole
+    file — the other preferences survive)."""
+    store = _write_raw_settings(
+        project_root,
+        {
+            "skills_enabled": {
+                "coder": ["deploy", 7, ""],
+                "weird": ["x"],
+                "tester": "not-a-list",
+            },
+            "max_dev_rounds": 5,
+        },
+    )
+    loaded = store.load()
+    assert loaded.skills_enabled == {"coder": ["deploy"]}
+    assert loaded.max_dev_rounds == 5

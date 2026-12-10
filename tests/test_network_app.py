@@ -215,6 +215,7 @@ async def test_research_task_builds_agent_with_research_role_config(
         mcp_toolsets: Any = None,
         request_turns: Any = None,
         principles_digest: Any = None,
+        skills_block: Any = None,
     ):
         seen.append((kind.value, config.model, config.base_url))
         kwargs = {"kind": kind, "root": root}
@@ -240,6 +241,8 @@ async def test_research_task_builds_agent_with_research_role_config(
             kwargs["announce_wait"] = announce_wait
         if principles_digest is not None:
             kwargs["principles_digest"] = principles_digest
+        if skills_block is not None:
+            kwargs["skills_block"] = skills_block
         return real_build_agent(config, **kwargs)
 
     monkeypatch.setattr(pipeline_agent_run, "build_agent", spy_build_agent)

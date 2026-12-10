@@ -452,6 +452,9 @@ class PipelineTesterLayer(CoreState):
                 # and no principle violation can be recorded (the
                 # ordinary failure mechanics are untouched).
                 principles_digest=self._principles_digest(task, tester=True),
+                # The "Available skills" block for the tester role
+                # (project setting skills_enabled): None = not injected.
+                skills_block=self._skills_block(task, AgentRole.TESTER),
             )
             deps = TesterDeps(
                 root=root,

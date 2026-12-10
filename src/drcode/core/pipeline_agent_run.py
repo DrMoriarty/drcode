@@ -1045,6 +1045,11 @@ class PipelineAgentRunLayer(CoreState):
             # Built at activation from the MAIN checkout's registry, so a
             # registry/status change reaches the next run of each task.
             principles_digest=self._principles_digest(task, tester=False),
+            # The "Available skills" block (project setting skills_enabled
+            # for this role): None = not injected (nothing enabled for
+            # the role — the default — costs no disk read at all). Built
+            # at activation from the MAIN checkout's skills dir.
+            skills_block=self._skills_block(task, role),
             # External MCP servers (docs/mcp-client-design.md §2): read at
             # activation from the user + project mcp-servers.json layers,
             # gated by the roles matrix (empty = none, the safe default).

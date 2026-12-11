@@ -139,7 +139,6 @@ dev = [
     # Verified at 13.0.0; Pillow majors routinely REMOVE deprecated APIs
     # (Image constants, mode handling) — capped before the next major.
     "Pillow>=10.0,<14",
-    "pytest-timeout>=2.3,<3",
 ]
 build = [
     # Verified at 6.22.3; cap before the next major — PyInstaller majors

@@ -1426,7 +1426,16 @@ class TaskManager:
         (the pipeline's dynamic gate: not COMPLETED, or work not merged
         into the base branch — re-evaluated by the caller at every
         attempt, exactly like the hold skip: a manual merge unblocks the
-        dependents without any drcode action)."""
+        dependents without any drcode action).
+
+        The STATUS half of the gate (a dependency task exists and is not
+        COMPLETED) is additionally re-checked here at the activation
+        moment, independent of `blocked`: the caller's set is a snapshot
+        that may predate tasks which entered the queue while the gate's
+        off-loop git check was in flight (a draft converted by
+        finish_draft, an externally dropped task picked up by
+        reload_new_tasks) — the sort-only sinking in queued() must not be
+        the last word on blockedness (the stale-snapshot race)."""
         # New tasks may have appeared on disk since the last look (created
         # by another process, e.g. drcode --feature-request): pick them up
         # before searching the queue, so the promotion acts on the full
@@ -1439,6 +1448,7 @@ class TaskManager:
                 (t.pending_input or t.unfinished)
                 and (exclude is None or t.id not in exclude)
                 and (blocked is None or t.id not in blocked)
+                and not self._status_blocked(t)
             ):
                 t.status = TaskStatus.ACTIVE
                 t.queue_head = False

@@ -103,7 +103,7 @@ from . import agent_model, task_search, tools
 from .code_index.agent_tools import register_code_index_tools
 from .providers import AgentRole
 from .service_events import log_service_event
-from .tool_runtime import _run_tool, attach_batch_guard
+from .tool_runtime import _run_tool, _run_tool_logged, attach_batch_guard
 from .web_fetch import (
     MAX_OUTPUT_CHARS,
     SUBAGENT_FETCHES_PER_RUN,
@@ -296,6 +296,11 @@ class SubagentDeps:
     parent_task_id: str
     manager: TaskManager
     web_fetch_gate: WebFetchGate | None = None
+    # The parent run's hard-sandbox decision and scratch directory: the
+    # subagent's read_file/glob_files obey the same perimeter (a subagent
+    # must not be a way around the jail). Off = historical behavior.
+    hard_sandbox: bool = False
+    scratch: Path | None = None
 
     @property
     def task_id(self) -> str:
@@ -400,12 +405,30 @@ def build_subagent_agent(
         """Read a text file from anywhere on the filesystem (relative paths resolve
         against the project root). Lines are numbered, starting from `offset`
         (1-based), up to `limit` lines."""
-        return await _run_tool(tools.read_file, ctx.deps.root, path, offset, limit)
+        return await _run_tool_logged(
+            ctx.deps,  # type: ignore[arg-type]  # duck-typed: manager + task_id
+            "read_file",
+            tools.read_file,
+            ctx.deps.root,
+            path,
+            offset,
+            limit,
+            hard_sandbox=ctx.deps.hard_sandbox,
+            extra_writable=ctx.deps.scratch,
+        )
 
     @agent.tool
     async def glob_files(ctx: RunContext[SubagentDeps], pattern: str) -> list[str]:
         """Find files by glob pattern relative to project root, e.g. 'src/**/*.py'."""
-        return await _run_tool(tools.glob_files, ctx.deps.root, pattern)
+        return await _run_tool_logged(
+            ctx.deps,  # type: ignore[arg-type]  # duck-typed: manager + task_id
+            "glob_files",
+            tools.glob_files,
+            ctx.deps.root,
+            pattern,
+            hard_sandbox=ctx.deps.hard_sandbox,
+            extra_writable=ctx.deps.scratch,
+        )
 
     @agent.tool
     async def grep_search(
@@ -663,6 +686,8 @@ async def run_delegate_tool(deps: AgentDeps, config: Config, brief: str) -> str:
             parent_task_id=deps.task_id,
             manager=deps.manager,
             web_fetch_gate=subagent_web_fetch_gate,
+            hard_sandbox=deps.hard_sandbox,
+            scratch=deps.scratch,
         )
         try:
             async with agent.iter(

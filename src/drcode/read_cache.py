@@ -170,6 +170,8 @@ def read_file_cached(
     current_usage: int = tools.DEFAULT_CURRENT_USAGE,
     max_context_tokens: int = tools.DEFAULT_MAX_CONTEXT_TOKENS,
     compaction_threshold: int = tools.DEFAULT_COMPACTION_THRESHOLD,
+    hard_sandbox: bool = False,
+    extra_writable: Path | None = None,
 ) -> str:
     """read_file with per-run deduplication (see the module docstring).
 
@@ -179,7 +181,9 @@ def read_file_cached(
     cache=None or a refused read degrades to the plain tools.read_file
     behavior with no cache bookkeeping."""
 
-    p = tools.resolve_read_path(root, path)
+    p = tools.resolve_read_path(
+        root, path, hard_sandbox=hard_sandbox, extra_writable=extra_writable
+    )
     key = str(p)
     previous = cache.get(key) if cache is not None else None
     # The raw content is read either way: the change test is the sha of

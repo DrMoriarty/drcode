@@ -2756,3 +2756,178 @@ async def test_salvage_single_truncated_call_keeps_old_behavior(
         for part in msg.get("parts", []):
             content = str(part.get("content") or "") if isinstance(part, dict) else ""
             assert "output-token limit" not in content
+
+
+# -- hard sandbox (strict read/glob/redirect/writer-command perimeter) ---------
+
+
+@pytest.fixture
+def hs(project_root: Path, tmp_path: Path) -> tuple[Path, Path, Path]:
+    """(root, scratch, outside file) — outside lives beside the project."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret\n")
+    (project_root / "a.txt").write_text("inside\n")
+    return project_root, scratch, outside
+
+
+def test_hard_sandbox_read_file_denied_outside(hs: tuple[Path, Path, Path]) -> None:
+    root, scratch, outside = hs
+    target = str(outside / "secret.txt")
+    with pytest.raises(PathViolation, match="Allowed locations"):
+        read_file(root, target, hard_sandbox=True, extra_writable=scratch)
+    with pytest.raises(PathViolation):
+        read_file(root, "../outside/secret.txt", hard_sandbox=True)
+    with pytest.raises(PathViolation):
+        read_file(root, "~/.bashrc", hard_sandbox=True, extra_writable=scratch)
+
+
+def test_hard_sandbox_read_file_allowed_inside(hs: tuple[Path, Path, Path]) -> None:
+    root, scratch, _ = hs
+    (scratch / "s.txt").write_text("scratchy\n")
+    assert "inside" in read_file(root, "a.txt", hard_sandbox=True)
+    assert "scratchy" in read_file(
+        root, str(scratch / "s.txt"), hard_sandbox=True, extra_writable=scratch
+    )
+
+
+def test_hard_sandbox_read_file_symlink_escape(hs: tuple[Path, Path, Path]) -> None:
+    root, scratch, outside = hs
+    (root / "link.txt").symlink_to(outside / "secret.txt")
+    (root / "linkdir").symlink_to(outside, target_is_directory=True)
+    (outside / "back.txt").symlink_to(root / "a.txt")
+    with pytest.raises(PathViolation):
+        read_file(root, "link.txt", hard_sandbox=True, extra_writable=scratch)
+    with pytest.raises(PathViolation):
+        read_file(root, "linkdir/secret.txt", hard_sandbox=True)
+    # a symlink pointing from outside INTO the perimeter resolves inside
+    assert "inside" in read_file(root, str(outside / "back.txt"), hard_sandbox=True)
+
+
+def test_hard_sandbox_off_reads_anywhere(hs: tuple[Path, Path, Path]) -> None:
+    root, _, outside = hs
+    assert "secret" in read_file(root, str(outside / "secret.txt"))
+    assert "secret" in read_file(root, str(outside / "secret.txt"), hard_sandbox=False)
+
+
+def test_hard_sandbox_glob_refuses_dotdot_and_absolute(
+    hs: tuple[Path, Path, Path],
+) -> None:
+    root, scratch, outside = hs
+    for pattern in ("../*", "src/../../*", "{a,..}/*", "/etc/*", f"{outside}/*", "~/*"):
+        with pytest.raises(PathViolation, match="Allowed locations"):
+            glob_files(root, pattern, hard_sandbox=True, extra_writable=scratch)
+    assert glob_files(root, "*.txt", hard_sandbox=True) == ["a.txt"]
+
+
+def test_hard_sandbox_glob_drops_symlink_escapes(hs: tuple[Path, Path, Path]) -> None:
+    root, _, outside = hs
+    (root / "linkdir").symlink_to(outside, target_is_directory=True)
+    assert "linkdir/secret.txt" in glob_files(root, "linkdir/*")  # off: as before
+    assert glob_files(root, "linkdir/*", hard_sandbox=True) == []
+
+
+def test_hard_sandbox_off_glob_dotdot_unchanged(hs: tuple[Path, Path, Path]) -> None:
+    root, _, _ = hs
+    assert glob_files(root, "../outside/*") == glob_files(
+        root, "../outside/*", hard_sandbox=False
+    )
+
+
+def test_hard_sandbox_redirect_denied_outside(hs: tuple[Path, Path, Path]) -> None:
+    root, scratch, outside = hs
+    for cmd in (
+        "echo x > ~/x",
+        "echo x >> ~/x",
+        f"echo x >{outside}/f",
+        f"echo x 2> {outside}/f",
+        f"cat < {outside}/secret.txt",
+        f"ls && echo x > {outside}/f",
+        "echo x > ../outside/f",
+        "echo x > $HOME/f",
+    ):
+        with pytest.raises(PathViolation):
+            check_command(root, cmd, scratch, hard_sandbox=True)
+
+
+def test_hard_sandbox_redirect_allowed_inside(hs: tuple[Path, Path, Path]) -> None:
+    root, scratch, _ = hs
+    for cmd in (
+        "echo x > out.txt",
+        f"echo x >> {scratch}/log",
+        "echo x > /dev/null 2>&1",
+        "echo x 2>/dev/null",
+        "cat <<EOF\nhi\nEOF",
+        "cat < a.txt",
+        "echo hi >&2",
+    ):
+        check_command(root, cmd, scratch, hard_sandbox=True)
+
+
+def test_hard_sandbox_off_redirect_unchanged(hs: tuple[Path, Path, Path]) -> None:
+    root, scratch, _ = hs
+    check_command(root, "echo x > ~/x", scratch)
+    check_command(root, "echo x > ~/x", scratch, hard_sandbox=False)
+    check_command(root, "tee ~/x", scratch)
+    check_command(root, "dd if=/dev/zero of=/tmp/zz", scratch)
+
+
+@pytest.mark.parametrize(
+    ("outside_cmd", "inside_cmd"),
+    [
+        ("tee {out}/f", "tee f.txt"),
+        ("tee -a {out}/f", "tee -a f.txt"),
+        ("dd if=a.txt of={out}/f", "dd if=a.txt of=b.txt"),
+        ("dd if={out}/secret.txt of=b.txt", "dd if=a.txt of=b.txt bs=1"),
+        ("truncate -s 0 {out}/secret.txt", "truncate -s 0 a.txt"),
+        ("ln -s a.txt {out}/l", "ln -s a.txt l"),
+        ("ln -s {out}/secret.txt l", "ln a.txt l2"),
+        ("install -m 644 a.txt {out}/f", "install -m 644 a.txt b.txt"),
+        ("rsync -a a.txt {out}/", "rsync -a a.txt b.txt"),
+        ("rsync -a a.txt host:/tmp/x", "rsync a.txt b.txt"),
+        ("sudo tee {out}/f", "sudo tee f.txt"),
+        ("/usr/bin/tee {out}/f", "/usr/bin/tee f.txt"),
+        ("echo x | tee {out}/f", "echo x | tee f.txt"),
+    ],
+)
+def test_hard_sandbox_write_commands(
+    hs: tuple[Path, Path, Path], outside_cmd: str, inside_cmd: str
+) -> None:
+    root, scratch, outside = hs
+    with pytest.raises(PathViolation):
+        check_command(root, outside_cmd.format(out=outside), scratch, hard_sandbox=True)
+    check_command(root, inside_cmd.format(out=outside), scratch, hard_sandbox=True)
+    # flag off: the historical guard lets all of them through
+    check_command(root, outside_cmd.format(out=outside), scratch)
+
+
+def test_hard_sandbox_write_command_symlink_escape(
+    hs: tuple[Path, Path, Path],
+) -> None:
+    root, scratch, outside = hs
+    (root / "linkdir").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(PathViolation):
+        check_command(root, "tee linkdir/f", scratch, hard_sandbox=True)
+
+
+async def test_hard_sandbox_run_bash_refuses_redirect(
+    hs: tuple[Path, Path, Path],
+) -> None:
+    root, scratch, outside = hs
+    with pytest.raises(PathViolation):
+        await run_bash(
+            root,
+            f"echo x > {outside}/f",
+            extra_writable=scratch,
+            hard_sandbox=True,
+        )
+    assert not (outside / "f").exists()
+    out = await run_bash(
+        root,
+        "echo ok > in.txt && cat in.txt",
+        extra_writable=scratch,
+        hard_sandbox=True,
+    )
+    assert "ok" in out

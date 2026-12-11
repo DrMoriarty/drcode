@@ -183,13 +183,47 @@ def _state_dir_violation(command: str, cmd: str, path: str | None) -> PathViolat
     )
 
 
-def resolve_read_path(root: Path, path: str) -> Path:
+def _read_violation(
+    root: Path, path: str, extra_writable: Path | None
+) -> PathViolation:
+    return PathViolation(
+        f"Permission denied: cannot read '{path}' — the hard sandbox is on, so "
+        f"reads are confined to the same perimeter as writes (symlinks are "
+        f"resolved first). {_writable_hint(root, extra_writable)}"
+    )
+
+
+def _glob_violation(
+    root: Path, pattern: str, reason: str, extra_writable: Path | None
+) -> PathViolation:
+    return PathViolation(
+        f"Permission denied: glob pattern '{pattern}' {reason} — the hard "
+        f"sandbox is on, so patterns must stay inside the perimeter (no '..' "
+        f"segments, no absolute patterns). {_writable_hint(root, extra_writable)}"
+    )
+
+
+def resolve_read_path(
+    root: Path,
+    path: str,
+    *,
+    hard_sandbox: bool = False,
+    extra_writable: Path | None = None,
+) -> Path:
     """Reading is unrestricted: any path on the filesystem works.
-    Relative paths are resolved against the project root."""
+    Relative paths are resolved against the project root.
+
+    With `hard_sandbox` the resolved path (symlinks followed, like
+    `resolve_edit_path`) must lie inside the write perimeter — the project
+    root plus the task's scratch directory `extra_writable` — else
+    PathViolation. Off (the default) nothing changes."""
     p = Path(path).expanduser()
     if not p.is_absolute():
         p = root / p
-    return p.resolve()
+    p = p.resolve()
+    if hard_sandbox and not is_writable(root, p, extra_writable):
+        raise _read_violation(root, path, extra_writable)
+    return p
 
 
 def is_writable(root: Path, p: Path, extra_writable: Path | None = None) -> bool:
@@ -421,9 +455,12 @@ def read_file(
     current_usage: int = DEFAULT_CURRENT_USAGE,
     max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS,
     compaction_threshold: int = DEFAULT_COMPACTION_THRESHOLD,
+    hard_sandbox: bool = False,
+    extra_writable: Path | None = None,
 ) -> str:
     """Read a text file from anywhere on the filesystem (relative paths resolve
-    against the project root). Lines are numbered, starting from `offset`
+    against the project root; with `hard_sandbox` only inside the project root
+    and the scratch directory). Lines are numbered, starting from `offset`
     (1-based), up to `limit` lines.
 
     A read that risks blowing up the model context is truncated, never refused:
@@ -433,7 +470,9 @@ def read_file(
     the compaction threshold is refused — the token estimate of the (possibly
     truncated) piece is checked against the current context usage and the
     current compaction threshold (default 80% of the context window)."""
-    p = resolve_read_path(root, path)
+    p = resolve_read_path(
+        root, path, hard_sandbox=hard_sandbox, extra_writable=extra_writable
+    )
     return _read_file_text(
         p,
         path,
@@ -604,10 +643,31 @@ def _expand_braces(pattern: str) -> list[str]:
     return combos or [pattern]
 
 
-def glob_files(root: Path, pattern: str) -> list[str]:
+def glob_files(
+    root: Path,
+    pattern: str,
+    *,
+    hard_sandbox: bool = False,
+    extra_writable: Path | None = None,
+) -> list[str]:
+    expanded = _expand_braces(pattern)
+    if hard_sandbox:
+        # Refuse BEFORE walking anything: an absolute pattern or a `..`
+        # segment (in any brace alternative) leaves the project root.
+        for sub in expanded:
+            if sub.startswith(("/", "~")) or Path(sub).is_absolute():
+                raise _glob_violation(root, pattern, "is absolute", extra_writable)
+            if ".." in sub.replace("\\", "/").split("/"):
+                raise _glob_violation(
+                    root, pattern, "contains a '..' segment", extra_writable
+                )
     results: set[Path] = set()
-    for sub in _expand_braces(pattern):
+    for sub in expanded:
         results.update(p for p in root.glob(sub) if p.is_file())
+    if hard_sandbox:
+        # A symlink inside the project may lead out of it (`link/*`): drop
+        # every hit whose resolved location is outside the perimeter.
+        results = {p for p in results if is_writable(root, p.resolve(), extra_writable)}
     return sorted(str(p.relative_to(root)) for p in results)[:200]
 
 
@@ -1053,6 +1113,17 @@ def sanitized_env() -> dict[str, str]:
 # Destructive/overwriting commands whose path arguments must stay inside the
 # writable area (project root + /tmp).
 DESTRUCTIVE_COMMANDS = {"rm", "mv", "cp"}
+# Additional WRITING commands, inspected like rm/mv/cp ONLY under the hard
+# sandbox (`deps.hard_sandbox`): with the flag off the guard is byte-for-byte
+# the historical one. `dd` takes `if=`/`of=` operands, `rsync` may name a
+# remote `host:path` (refused: it cannot be shown to be inside the perimeter).
+HARD_SANDBOX_WRITE_COMMANDS = frozenset(
+    {"tee", "dd", "truncate", "ln", "install", "rsync"}
+)
+# Redirection targets that are not files on disk.
+_REDIRECT_DEVICE_OK = frozenset(
+    {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}
+)
 # Common wrappers that may prefix the actual command.
 COMMAND_WRAPPERS = {"sudo", "nohup", "nice", "env", "command", "time"}
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -1102,6 +1173,10 @@ def _split_segments(command: str) -> list[str]:
 
 
 _DESTRUCTIVE_WORD = re.compile(r"(?:^|[\s;&|(])(sudo\s+)?(rm|mv|cp)\b")
+# Hard-sandbox variant of the fallback: the extra writing commands too.
+_HARD_DESTRUCTIVE_WORD = re.compile(
+    r"(?:^|[\s;&|(])(sudo\s+)?(rm|mv|cp|tee|dd|truncate|ln|install|rsync)\b"
+)
 # Conservative fallback for unparsable segments: any `git … stash …` in there.
 _GIT_STASH_WORD = re.compile(r"\bgit\b[^;&|]*\bstash\b")
 # … and a whole-disk filesystem scan (only the unmistakable leading-root
@@ -1949,6 +2024,86 @@ def _check_network_command(
             )
 
 
+def _check_sandbox_path(
+    root: Path,
+    command: str,
+    cmd: str,
+    raw: str,
+    extra_writable: Path | None,
+    *,
+    what: str = "",
+) -> None:
+    """Hard-sandbox perimeter test of ONE path word of a shell command.
+
+    The word is resolved like `resolve_edit_path` does (`~` expanded,
+    relative to the root, symlinks followed) and must pass `is_writable`.
+    A word with shell expansion (`$VAR`, `$(…)`, backticks) cannot be
+    resolved statically — it would be read as a harmless relative name — so
+    it is refused outright.
+    """
+    if raw in _REDIRECT_DEVICE_OK:
+        return
+    label = what or cmd
+    if "$" in raw or "`" in raw:
+        raise PathViolation(
+            f"Command refused: '{command}': {label} with path '{raw}' uses shell "
+            f"expansion, so it cannot be shown to stay inside the hard "
+            f"sandbox perimeter — spell out the path. "
+            f"{_writable_hint(root, extra_writable)}"
+        )
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        p = root / p
+    p = p.resolve()
+    if not is_writable(root, p, extra_writable):
+        raise _bash_violation(root, command, label, raw, extra_writable)
+
+
+def _check_redirections(
+    root: Path, command: str, words: list[str], extra_writable: Path | None
+) -> None:
+    """Hard sandbox: every file operand of a shell redirection (`>`, `>>`,
+    `<`, with or without an fd prefix, glued or as the next token) must lie
+    inside the perimeter. Heredocs/herestrings (`<<`), fd duplications
+    (`>&2`) and process substitutions (`<(…)`) are not file operands."""
+    i = 0
+    n = len(words)
+    while i < n:
+        match = _REDIRECTION.match(words[i])
+        i += 1
+        if match is None:
+            continue
+        op = match.group("op")
+        rest = match.group("rest")
+        if op == "<<":
+            continue
+        if rest:
+            target = rest
+        elif i < n:
+            target = words[i]
+            i += 1
+        else:
+            continue
+        if target.startswith(("&", "(", "<")):
+            continue
+        _check_sandbox_path(
+            root,
+            command,
+            op,
+            target,
+            extra_writable,
+            what=f"redirection '{op}'",
+        )
+
+
+def _dd_operand(word: str) -> str | None:
+    """The path of a dd `if=`/`of=` operand, None for any other operand."""
+    for prefix in ("if=", "of="):
+        if word.startswith(prefix):
+            return word[len(prefix) :]
+    return None
+
+
 def check_command(
     root: Path,
     command: str,
@@ -1956,6 +2111,7 @@ def check_command(
     *,
     web_fetch_available: bool = False,
     network_unrestricted: bool = False,
+    hard_sandbox: bool = False,
 ) -> None:
     """Refuse rm/mv/cp whose path arguments escape the writable area.
 
@@ -2002,6 +2158,14 @@ def check_command(
     host, redirect flags are allowed and the conservative unparsable-quoting
     refusal for a network command is dropped. The destructive-command, git
     stash and filesystem-scan checks apply unchanged.
+
+    `hard_sandbox` (the project's hard-sandbox setting) tightens the PATH
+    half only: the targets of shell redirections (`>`, `>>`, `<`) must lie
+    inside the perimeter (project root + `extra_writable`), and
+    HARD_SANDBOX_WRITE_COMMANDS (`tee`, `dd`, `truncate`, `ln`, `install`,
+    `rsync`) are inspected like rm/mv/cp. Interpreters (`python -c`,
+    `bash -c`, `xargs`) are NOT analysed — that is the OS layer's job.
+    Off, nothing changes.
     """
     state_dir = (root / PROJECT_STATE_DIRNAME).resolve()
     for segment in _split_segments(command):
@@ -2017,6 +2181,16 @@ def check_command(
                 raise _bash_violation(
                     root, command, "rm/mv/cp", None, extra_writable
                 ) from None
+            if hard_sandbox and (
+                _HARD_DESTRUCTIVE_WORD.search(segment) or re.search(r"[<>]", segment)
+            ):
+                raise _bash_violation(
+                    root,
+                    command,
+                    "a writing command or redirection (unparsable)",
+                    None,
+                    extra_writable,
+                ) from None
             if _GIT_STASH_WORD.search(segment):
                 raise _stash_violation(command) from None
             if _NETWORK_WORD.search(segment) and not network_unrestricted:
@@ -2031,6 +2205,8 @@ def check_command(
             if _SCAN_ROOT_WORD.search(segment):
                 raise _scan_violation(command, "find/fd/du", segment, root) from None
             continue
+        if hard_sandbox:
+            _check_redirections(root, command, words, extra_writable)
         i = 0
         # Strip leading env assignments and wrappers in any order
         # (`VAR=1 env -i sudo rm …`).
@@ -2061,7 +2237,8 @@ def check_command(
         if base in SCAN_ROOT_COMMANDS:
             _check_scan_command(root, command, base, words[i + 1 :], extra_writable)
             continue
-        if base not in DESTRUCTIVE_COMMANDS:
+        strict_cmd = hard_sandbox and base in HARD_SANDBOX_WRITE_COMMANDS
+        if base not in DESTRUCTIVE_COMMANDS and not strict_cmd:
             continue
         paths: list[str] = []
         after_dashdash = False
@@ -2069,8 +2246,21 @@ def check_command(
             if not after_dashdash and w == "--":
                 after_dashdash = True
             elif after_dashdash or not w.startswith("-"):
+                if base == "dd":
+                    operand = _dd_operand(w)
+                    if operand is not None:
+                        paths.append(operand)
+                    continue
+                if base == "rsync" and (
+                    w.startswith("rsync://") or re.match(r"^[^/]*:", w)
+                ):
+                    raise _bash_violation(
+                        root, command, "rsync to/from a remote", w, extra_writable
+                    )
                 paths.append(w)
         for raw in paths:
+            if strict_cmd:
+                _check_sandbox_path(root, command, base, raw, extra_writable)
             p = Path(raw).expanduser()
             if not p.is_absolute():
                 p = root / p
@@ -2254,6 +2444,7 @@ async def _check_command_async(
     *,
     web_fetch_available: bool,
     network_unrestricted: bool = False,
+    hard_sandbox: bool = False,
 ) -> None:
     """`check_command` off the event loop.
 
@@ -2271,6 +2462,7 @@ async def _check_command_async(
                 extra_writable,
                 web_fetch_available=web_fetch_available,
                 network_unrestricted=network_unrestricted,
+                hard_sandbox=hard_sandbox,
             ),
             timeout=_NETWORK_CHECK_TIMEOUT,
         )
@@ -2297,6 +2489,7 @@ async def run_bash(
     task_id: str | None = None,
     web_fetch_available: bool = False,
     network_unrestricted: bool = False,
+    hard_sandbox: bool = False,
 ) -> str:
     await _check_command_async(
         root,
@@ -2304,6 +2497,7 @@ async def run_bash(
         extra_writable,
         web_fetch_available=web_fetch_available,
         network_unrestricted=network_unrestricted,
+        hard_sandbox=hard_sandbox,
     )
     effective = clamp_bash_timeout(timeout)
     env = sanitized_env()

@@ -41,20 +41,10 @@ from drcode.task_env import TaskEnvironment
 from drcode.task_manager import TaskManager
 
 # -- fixtures --------------------------------------------------------------------
+# `git_root` and `_git` come from tests/conftest.py (the consolidated
+# single instance; the fixture resolves automatically, `_git` is imported
+# below for direct use).
 from tests.conftest import _git
-
-
-@pytest.fixture
-def git_root(project_root: Path) -> Path:
-    """A project root that is a real git repository with one commit."""
-    _git(project_root, "init", "-q")
-    _git(project_root, "config", "user.email", "test@example.com")
-    _git(project_root, "config", "user.name", "Test")
-    (project_root / ".gitignore").write_text(".drcode/tasks/\n.drcode/worktrees/\n")
-    (project_root / "README.md").write_text("hello")
-    _git(project_root, "add", "-A")
-    _git(project_root, "commit", "-q", "-m", "init")
-    return project_root
 
 
 @pytest.fixture

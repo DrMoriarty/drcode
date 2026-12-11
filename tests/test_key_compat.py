@@ -20,14 +20,24 @@ from drcode.tui.key_compat import apply_alt_enter_fix
 
 
 def _parse_keys(data: str) -> list[str]:
-    """Feed bytes to the parser, let the escape timeout elapse, tick, and
-    return the decoded key names."""
+    """Feed bytes to the parser and wait for the escape timeout to elapse,
+    then tick, and return the decoded key names.
+
+    No fixed sleep past textual's ESCAPE_DELAY (100 ms default): tick() is
+    polled until it yields the pending key (feed() returns the unambiguous
+    keys immediately, so the common case pays no delay at all), bounded by
+    a deadline so a regression can hang only briefly.
+    """
     # No debug flag: a truthy second argument makes textual open keys.log
     # in the CWD and write a line per token.
     parser = XTermParser()
     tokens = list(parser.feed(data))
-    time.sleep(0.2)  # past textual's ESCAPE_DELAY (100 ms default)
-    tokens.extend(parser.tick())
+    deadline = time.monotonic() + 5
+    while not any(isinstance(t, events.Key) for t in tokens):
+        if time.monotonic() > deadline:
+            break
+        time.sleep(0.01)
+        tokens.extend(parser.tick())
     return [event.key for event in tokens if isinstance(event, events.Key)]
 
 

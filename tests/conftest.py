@@ -8,6 +8,7 @@ touch the developer's real configuration, and the repo's own `.env` /
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,16 @@ import pytest
 import drcode.config as config_module
 import drcode.tools as tools_module
 from drcode.config import Config
+
+# Per-test timeout override for slow machines, mapped BEFORE any plugin's
+# pytest_configure runs (conftest is imported during option parsing, before
+# the configure hooks fire). pytest-timeout's precedence is CLI --timeout >
+# PYTEST_TIMEOUT env > ini timeout, so the mapped env beats the 120 s ini
+# default from pyproject.toml. Style follows DRCODE_TEST_WAIT_TIMEOUT: an
+# env an operator can raise without touching the code.
+_DRCODE_TEST_TIMEOUT = os.environ.get("DRCODE_TEST_TIMEOUT")
+if _DRCODE_TEST_TIMEOUT and not os.environ.get("PYTEST_TIMEOUT"):
+    os.environ["PYTEST_TIMEOUT"] = _DRCODE_TEST_TIMEOUT
 
 
 @pytest.fixture(autouse=True)

@@ -69,6 +69,11 @@ drcode-mcp = "drcode.mcp_proxy:main"
 testpaths = ["tests"]
 asyncio_mode = "auto"
 addopts = "-n auto"
+# Per-test timeout (pytest-timeout): a hung test fails with a stack dump
+# instead of blocking an xdist worker forever. Precedence is CLI > env >
+# ini, so slow machines raise it via DRCODE_TEST_TIMEOUT (mapped onto the
+# plugin's native PYTEST_TIMEOUT in tests/conftest.py) or `--timeout`.
+timeout = 120
 
 [build-system]
 requires = ["hatchling>=1.26"]
@@ -102,6 +107,13 @@ dev = [
     "pytest-asyncio>=1.4.0,<2",
     # xdist: majors change worker/communication protocol; verified at 3.8.0.
     "pytest-xdist>=3.8,<4",
+    # Per-test timeout: no test may block an xdist worker indefinitely —
+    # a hung test must fail with a stack dump instead. The default (120 s)
+    # lives in [tool.pytest.ini_options]; slow machines raise it via the
+    # DRCODE_TEST_TIMEOUT env (mapped onto the plugin's native
+    # PYTEST_TIMEOUT in tests/conftest.py) or --timeout on the CLI.
+    # Verified at 2.4.0; capped before the next major.
+    "pytest-timeout>=2.4.0,<3",
     # 0.x package: every minor adds/moves lint rules and can flip the
     # formatting of untouched code; verified at 0.17.1 — capped at the
     # next minor.
@@ -127,6 +139,7 @@ dev = [
     # Verified at 13.0.0; Pillow majors routinely REMOVE deprecated APIs
     # (Image constants, mode handling) — capped before the next major.
     "Pillow>=10.0,<14",
+    "pytest-timeout>=2.3,<3",
 ]
 build = [
     # Verified at 6.22.3; cap before the next major — PyInstaller majors

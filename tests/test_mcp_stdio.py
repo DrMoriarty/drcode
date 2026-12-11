@@ -255,9 +255,20 @@ def test_call_on_dead_connection_is_model_retry(tmp_path: Path) -> None:
             tool = tools["echo_echo"]
             pid = _await_pidfile(pidfile)
             os.kill(pid, signal.SIGKILL)
-            await asyncio.sleep(0.5)  # let the transport notice the EOF
-            with pytest.raises(ModelRetry):
-                await safe.call_tool("echo_echo", {"text": "x"}, _ctx(), tool)
+            # No fixed sleep for "let the transport notice the EOF": poll
+            # the call until the dead pipe actually surfaces. The first
+            # attempt that runs after the transport read the EOF raises
+            # ModelRetry; a not-yet-noticed attempt is bounded by the
+            # record's call_timeout, so the loop cannot hang either.
+            deadline = time.monotonic() + 20.0
+            while True:
+                try:
+                    await safe.call_tool("echo_echo", {"text": "x"}, _ctx(), tool)
+                except ModelRetry:
+                    break
+                if time.monotonic() > deadline:
+                    pytest.fail("call on a killed connection never raised ModelRetry")
+                await asyncio.sleep(0.05)
             return pid
 
     pid = asyncio.run(scenario())
@@ -270,6 +281,10 @@ def test_abort_mid_call_leaves_no_zombie(tmp_path: Path) -> None:
     """Cancelling the run (stall-nudge / ESC) cascades through the session:
     the stdio child is terminated and reaped (§5, "никаких зомби")."""
     record, pidfile = _server_record(tmp_path)
+    # The fixture writes this marker the moment the slow call enters: the
+    # cancel below must land while the call is genuinely in flight.
+    slow_marker = tmp_path / "slow.started"
+    record["env"]["ECHO_SLOW_MARKER"] = str(slow_marker)
     safe = _safe_toolset(record, [])
     inner = _innermost(safe)
 
@@ -284,7 +299,12 @@ def test_abort_mid_call_leaves_no_zombie(tmp_path: Path) -> None:
             await asyncio.sleep(0.1)
         assert pidfile.exists(), "server never started"
         pid = int(pidfile.read_text().strip())
-        await asyncio.sleep(1.0)  # the slow call is now in flight
+        # Event wait instead of a fixed sleep: the marker appears when the
+        # slow call body starts, so the cancel hits an in-flight call.
+        marker_deadline = time.monotonic() + 20
+        while not slow_marker.exists() and time.monotonic() < marker_deadline:
+            await asyncio.sleep(0.02)
+        assert slow_marker.exists(), "slow call never started"
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task

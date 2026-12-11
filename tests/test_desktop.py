@@ -39,6 +39,7 @@ from server import (  # type: ignore[import-not-found]
     COALESCE_WINDOW_SECONDS,
     FRAME_MAX_BYTES,
     ShellContext,
+    TabState,
     run_server,
 )
 
@@ -855,6 +856,32 @@ async def test_server_ws_single_input_latency_bounded(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+async def _wait_pause_applied(
+    ws: aiohttp.ClientWebSocketResponse, state: TabState
+) -> None:
+    """Wait until the pump has ACTUALLY applied the client's pause.
+
+    The `{"type": "pause"}` flow message reaches the pump through the same
+    out_queue as the json events, in FIFO order — so once a marker event
+    sent AFTER the pause arrives at the client, the pause has been
+    processed. This replaces a fixed `asyncio.sleep(0.3)`: no race on a
+    loaded machine, no wasted time on a fast one.
+    """
+    marker = {"event": "error", "message": "pause-applied", "tab": "default"}
+    state.event_sink(marker)
+    deadline = time.monotonic() + 5
+    while True:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, "the pump never applied the pause (marker lost)"
+        msg = await asyncio.wait_for(ws.receive(), timeout=remaining)
+        if msg.type == aiohttp.WSMsgType.TEXT and json.loads(msg.data) == marker:
+            return
+        if msg.type in (aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSE):
+            raise AssertionError("ws closed while waiting for the pause to apply")
+        if msg.type == aiohttp.WSMsgType.BINARY:
+            raise AssertionError("binary frame leaked before the pause applied")
+
+
 async def test_server_ws_flow_control_pause_resume(tmp_path: Path) -> None:
     """pause stops binary frames (JSON events still flow); resume releases
     the withheld bytes with neither loss nor reordering — including bytes
@@ -867,9 +894,9 @@ async def test_server_ws_flow_control_pause_resume(tmp_path: Path) -> None:
             assert sink is not None
 
             await ws.send_json({"type": "pause"})
-            # Give the pump time to apply the pause (the frame must be
-            # received and queued before the test-side bytes are).
-            await asyncio.sleep(0.3)
+            # The frame must be received and queued before the test-side
+            # bytes are — waited for as an event, not a fixed sleep.
+            await _wait_pause_applied(ws, state)
 
             sink(b"held-A")
             sink(b"held-B")
@@ -907,7 +934,7 @@ async def test_server_ws_flow_control_json_not_blocked(tmp_path: Path) -> None:
         http, ws, state = await _connect_with_sinks(ctx, base_url)
         try:
             await ws.send_json({"type": "pause"})
-            await asyncio.sleep(0.3)
+            await _wait_pause_applied(ws, state)
             state.frame_sink(b"held")  # type: ignore[union-attr]
 
             sink_event = state.event_sink
@@ -930,9 +957,9 @@ async def test_server_ws_flow_control_resets_on_reconnect(tmp_path: Path) -> Non
     the same tab is never stuck paused."""
     ctx, runner, base_url = await _start_server(str(tmp_path / "unused"), tmp_path)
     try:
-        http1, ws1, _state = await _connect_with_sinks(ctx, base_url)
+        http1, ws1, state1 = await _connect_with_sinks(ctx, base_url)
         await ws1.send_json({"type": "pause"})
-        await asyncio.sleep(0.3)
+        await _wait_pause_applied(ws1, state1)
         await http1.close()
 
         http2, ws2, state2 = await _connect_with_sinks(ctx, base_url)
@@ -965,7 +992,7 @@ async def test_server_ws_flow_control_cap_overflow_resumes(
             assert sink is not None
 
             await ws.send_json({"type": "pause"})
-            await asyncio.sleep(0.3)
+            await _wait_pause_applied(ws, state)
 
             chunk_a = b"a" * 600
             chunk_b = b"b" * 600  # 1200 held > 1000 cap → overflow → resume

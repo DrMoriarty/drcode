@@ -37,7 +37,16 @@ def env_probe(name: str) -> str:
 
 @server.tool()
 def slow(seconds: float) -> str:
-    """Sleep for the given number of seconds, then return."""
+    """Sleep for the given number of seconds, then return.
+
+    When `ECHO_SLOW_MARKER` is set, a "call started" marker file is written
+    the moment the tool body is entered — tests use it to observe that the
+    call is genuinely in flight (instead of a fixed sleep).
+    """
+    marker = os.environ.get("ECHO_SLOW_MARKER")
+    if marker:
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write("started")
     time.sleep(seconds)
     return "woke up"
 

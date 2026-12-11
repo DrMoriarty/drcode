@@ -270,6 +270,34 @@ async def _run_bash_logged(
 ) -> str:
     from pydantic_ai.exceptions import ModelRetry
 
+    # OS write sandbox (hard_sandbox chain): the plan wraps every child of
+    # run_bash in a kernel-enforced write jail (see `drcode.sandbox_os`).
+    # When no mechanism exists on this platform the run DEGRADES to the
+    # static tool-layer guard — never killed (principle 717651f7) — with ONE
+    # deduplicated service event per run: the flag lives on the deps object,
+    # which is rebuilt per run and shared by all of the run's tool calls.
+    sandbox_plan = None
+    if hard_sandbox_enabled(deps):
+        from . import sandbox_os
+
+        sandbox_plan = sandbox_os.plan_write_sandbox(
+            root=root, extra_writable=deps.scratch
+        )
+        if sandbox_plan is None and not getattr(
+            deps, "_os_write_sandbox_degraded", False
+        ):
+            deps._os_write_sandbox_degraded = True
+            reason = sandbox_os.sandbox_unavailable_reason() or (
+                "no supported mechanism on this platform"
+            )
+            log_service_event(
+                deps,
+                "sandbox",
+                "hard sandbox: run_bash children run WITHOUT the OS-level"
+                f" write sandbox ({reason}) — the static tool-layer guard"
+                " still applies, but arbitrary code inside a command can"
+                " write outside the project perimeter",
+            )
     try:
         return await tools.run_bash(
             root,
@@ -288,6 +316,9 @@ async def _run_bash_logged(
             # Hard sandbox: redirect targets and the extra writing commands
             # must stay inside the perimeter (see `tools.check_command`).
             hard_sandbox=hard_sandbox_enabled(deps),
+            # The OS write sandbox plan (None = flag off or platform
+            # unsupported — the degradation was logged above).
+            sandbox_plan=sandbox_plan,
         )
     except PathViolation as e:
         log_violation(deps, "run_bash", str(e))

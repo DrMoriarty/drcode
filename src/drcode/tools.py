@@ -19,6 +19,14 @@ Permission model:
   default-constructed stores (`UserModelsStore()`, `Config()`) then read
   and write the sandbox copy, never the real `~/.config/drcode` (incident
   ebe6ba15: such a snippet wiped the user's model catalog);
+- under the project's `hard_sandbox` setting, every child of run_bash
+  additionally runs under an OS-level WRITE sandbox (Seatbelt on macOS,
+  Landlock on Linux — see `drcode.sandbox_os`): arbitrary code inside the
+  command (`python -c "open('/x','w')"`, pip, build scripts) can only write
+  inside the perimeter. Reads stay unrestricted; a write outside the
+  perimeter fails with the child's own EPERM, which drcode does not
+  interpret. On platforms without a mechanism the run degrades to the
+  static argv guard with one deduplicated service event (never killed).
 - run_bash is also LOCAL-ONLY on the network: a shell command may talk to
   the loopback interface (localhost, 127.0.0.0/8, ::1 — a dev server or a
   test fixture started inside the project), while an outbound request of a
@@ -46,12 +54,13 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from . import config as _config
+from . import sandbox_os
 from .config import PROJECT_STATE_DIRNAME
 
 MAX_TOOL_OUTPUT = 10_000
@@ -2297,7 +2306,9 @@ def _nice_child() -> None:
         pass
 
 
-def child_priority_kwargs() -> dict[str, Any]:
+def child_priority_kwargs(
+    sandbox_preexec: Callable[[], None] | None = None,
+) -> dict[str, Any]:
     """subprocess kwargs that spawn the child BELOW the parent's priority.
 
     Merge into every subprocess spawn of background work (both the sync
@@ -2309,6 +2320,11 @@ def child_priority_kwargs() -> dict[str, Any]:
     run_bash command line is inspected verbatim (COMMAND_WRAPPERS) and a
     wrapper would distort that inspection. Windows uses
     BELOW_NORMAL_PRIORITY_CLASS. Unknown platforms get no kwargs.
+
+    `sandbox_preexec` (the OS write sandbox of a hard_sandbox run, see
+    `drcode.sandbox_os`) is chained AFTER the nice call inside the same
+    preexec: the Landlock setup must not change the nice behavior and both
+    must run in the single preexec window between fork and exec.
     """
     if os.name == "nt":
         # The constant only exists in subprocess on Windows; the fallback
@@ -2327,6 +2343,21 @@ def child_priority_kwargs() -> dict[str, Any]:
         # open as competing stdin readers (the input-stealing incident).
         return {"preexec_fn": _nice_child, "start_new_session": True}
     return {}
+
+
+def _sandboxed_priority_kwargs(
+    sandbox_preexec: Callable[[], None],
+) -> dict[str, Any]:
+    """`child_priority_kwargs` with the sandbox preexec chained in."""
+
+    def _preexec() -> None:
+        _nice_child()
+        sandbox_preexec()
+
+    kwargs = child_priority_kwargs(sandbox_preexec=None)
+    if os.name == "posix":
+        kwargs["preexec_fn"] = _preexec
+    return kwargs
 
 
 # -- macOS malloc-stack-logging noise -------------------------------------------
@@ -2490,6 +2521,7 @@ async def run_bash(
     web_fetch_available: bool = False,
     network_unrestricted: bool = False,
     hard_sandbox: bool = False,
+    sandbox_plan: sandbox_os.WriteSandboxPlan | None = None,
 ) -> str:
     await _check_command_async(
         root,
@@ -2527,38 +2559,69 @@ async def run_bash(
         env.pop("DRCODE_TASK_ID", None)
         env.pop("DRCODE_WORKTREE", None)
         env.pop("DRCODE_USER_CONFIG_DIR", None)
-    proc = await asyncio.create_subprocess_shell(
-        command,
-        cwd=root,
-        env=env,
-        # stdin is DEVNULL, never the inherited tty: run_bash offers no
-        # interactive input anyway, and a child that would block on a prompt
-        # (npm exec's "Ok to proceed? (y)") instead gets EOF and dies fast —
-        # it must not sit forever reading the TUI's keystrokes (the
-        # input-stealing incident).
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        **child_priority_kwargs(),
-    )
+    # OS write sandbox (hard_sandbox chain): `sandbox_plan` is built by the
+    # caller (tool_runtime) from `hard_sandbox` — None means the flag is off
+    # or the platform has no mechanism (the static guard above still ran).
+    # Seatbelt replaces the shell-string spawn with a sandbox-exec argv;
+    # Landlock rides in the preexec chain. The plan's profile file is removed
+    # once the child is done; a spawn failure under a plan fails the call
+    # (fail-closed — see sandbox_os).
+    spawn_kwargs: dict[str, Any] = child_priority_kwargs()
+    child_argv: list[str] | None = None
+    if sandbox_plan is not None:
+        if sandbox_plan.command_argv is not None:
+            child_argv = [*sandbox_plan.command_argv, command]
+        elif sandbox_plan.preexec is not None:
+            spawn_kwargs = _sandboxed_priority_kwargs(sandbox_plan.preexec)
     try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=effective)
-    except TimeoutError:
-        _kill_proc(proc)
-        await proc.wait()
-        return f"exit=-1\n(command timed out after {effective}s)"
-    except asyncio.CancelledError:
-        # The run was aborted or the app is quitting: the child process must
-        # not outlive the tool call. Kill it and let the event loop reap it
-        # and close its transport — otherwise the transport's __del__ later
-        # tries to close pipes on an already-closed loop and prints
-        # "RuntimeError: Event loop is closed" to the console.
-        _kill_proc(proc)
+        if child_argv is not None:
+            proc = await asyncio.create_subprocess_exec(
+                *child_argv,
+                cwd=root,
+                env=env,
+                # stdin is DEVNULL, never the inherited tty: run_bash offers
+                # no interactive input anyway, and a child that would block
+                # on a prompt (npm exec's "Ok to proceed? (y)") instead gets
+                # EOF and dies fast — it must not sit forever reading the
+                # TUI's keystrokes (the input-stealing incident).
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                **spawn_kwargs,
+            )
+        else:
+            proc = await asyncio.create_subprocess_shell(
+                command,
+                cwd=root,
+                env=env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                **spawn_kwargs,
+            )
         try:
-            await asyncio.shield(proc.wait())
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=effective
+            )
+        except TimeoutError:
+            _kill_proc(proc)
+            await proc.wait()
+            return f"exit=-1\n(command timed out after {effective}s)"
         except asyncio.CancelledError:
-            pass
-        raise
+            # The run was aborted or the app is quitting: the child process
+            # must not outlive the tool call. Kill it and let the event loop
+            # reap it and close its transport — otherwise the transport's
+            # __del__ later tries to close pipes on an already-closed loop
+            # and prints "RuntimeError: Event loop is closed" to the console.
+            _kill_proc(proc)
+            try:
+                await asyncio.shield(proc.wait())
+            except asyncio.CancelledError:
+                pass
+            raise
+    finally:
+        if sandbox_plan is not None:
+            sandbox_plan.cleanup()
     # Normal completion: the shell exited, but grandchildren that outlive it
     # (a backgrounded daemon, a pty harness) stay in its process group and
     # reparent to init — the group still exists while any member lives, so a

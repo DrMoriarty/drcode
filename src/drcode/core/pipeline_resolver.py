@@ -655,6 +655,9 @@ class PipelineResolverLayer(CoreState):
                 network_unrestricted=(
                     self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
                 ),
+                # The project's hard-sandbox flag for this round (see
+                # AgentDeps): at the OFF default nothing changes.
+                hard_sandbox=self.settings.hard_sandbox,
                 # Per-round read_file dedup (see read_cache.ReadCache).
                 read_cache=ReadCache(),
             )
@@ -1043,6 +1046,8 @@ class PipelineResolverLayer(CoreState):
             network_unrestricted=(
                 self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
             ),
+            # The project's hard-sandbox flag for this pass (see AgentDeps).
+            hard_sandbox=self.settings.hard_sandbox,
             # Per-pass read_file dedup (see read_cache.ReadCache).
             read_cache=ReadCache(),
         )

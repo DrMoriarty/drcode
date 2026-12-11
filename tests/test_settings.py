@@ -659,3 +659,99 @@ def test_store_skills_enabled_stale_entries_dropped(project_root: Path) -> None:
     loaded = store.load()
     assert loaded.skills_enabled == {"coder": ["deploy"]}
     assert loaded.max_dev_rounds == 5
+
+
+# -- hard_sandbox ---------------------------------------------------------------
+
+
+def test_hard_sandbox_default_false() -> None:
+    """Stage 1 of the hard-sandbox chain: the flag is OFF by default —
+    an absent key (an old settings.json) must degrade to False."""
+    assert ProjectSettings().hard_sandbox is False
+
+
+def test_store_hard_sandbox_missing_key_defaults_false(
+    project_root: Path,
+) -> None:
+    store = _write_raw_settings(project_root, {"max_dev_rounds": 5})
+    loaded = store.load()
+    assert loaded.max_dev_rounds == 5
+    assert loaded.hard_sandbox is False
+
+
+def test_store_hard_sandbox_corrupted_json_defaults_false(
+    project_root: Path,
+) -> None:
+    """A corrupt settings.json degrades to the defaults (principle
+    0c5910b6) — hard_sandbox included."""
+    path = project_root / ".drcode" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{broken")
+    store = ProjectSettingsStore(project_root)
+    assert store.load().hard_sandbox is False
+
+
+def test_store_hard_sandbox_roundtrip(project_root: Path) -> None:
+    store = ProjectSettingsStore(project_root)
+    store.save(ProjectSettings(hard_sandbox=True))
+    assert store.load().hard_sandbox is True
+    store.save(ProjectSettings(hard_sandbox=False))
+    assert store.load().hard_sandbox is False
+
+
+def test_deps_carry_hard_sandbox() -> None:
+    """The flag rides the run deps next to network_unrestricted: every
+    role's deps dataclass accepts it and defaults to False (the OFF
+    default keeps the tool layer byte-for-byte identical)."""
+    from typing import Any, cast
+
+    from drcode.agent_build import AgentDeps, ResolverDeps, TesterDeps
+
+    for cls in (AgentDeps, TesterDeps, ResolverDeps):
+        deps = cls(
+            root=Path("."),
+            manager=cast(Any, None),
+            task_id="t1",
+            scratch=Path("/tmp"),
+        )
+        assert deps.hard_sandbox is False
+        assert deps.network_unrestricted is False
+        deps = cls(
+            root=Path("."),
+            manager=cast(Any, None),
+            task_id="t1",
+            scratch=Path("/tmp"),
+            hard_sandbox=True,
+        )
+        assert deps.hard_sandbox is True
+
+
+async def test_hard_sandbox_toggle_in_project_environment_dialog(
+    project_root: Path,
+) -> None:
+    """The Project-environment dialog carries the hard-sandbox toggle
+    (project infrastructure — principle 0368257c): it reflects the
+    settings value and Apply persists the flipped value."""
+    from textual.widgets import Button, RadioButton
+
+    from drcode.tui.app import DrCodeApp
+    from drcode.tui.task_settings_dialog import ProjectEnvironmentDialog
+
+    app = DrCodeApp(project_root)
+    async with app.run_test() as pilot:
+        await pilot.press("escape")  # skip the first-start setup dialog
+        await pilot.pause()
+        app.action_open_project_environment()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, ProjectEnvironmentDialog)
+        toggle = dialog.query_one("#ts-hard-sandbox", RadioButton)
+        assert toggle.value is False
+        toggle.value = True
+        await pilot.pause()
+        assert dialog._draft.hard_sandbox is True
+        assert dialog._original.hard_sandbox is False
+        dialog.query_one("#ts-apply", Button).press()
+        await pilot.pause()
+        assert app.settings.hard_sandbox is True
+        assert ProjectSettingsStore(project_root).load().hard_sandbox is True

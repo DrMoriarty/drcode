@@ -226,7 +226,11 @@ class AgentDeps:
     `network_unrestricted` mirrors the project's `unrestricted` web-fetch
     mode: the run_bash network guard is lifted for this run (any host,
     redirect flags included). The SSRF guard of the managed `web_fetch`
-    tool is NOT affected — see `drcode.web_fetch`."""
+    tool is NOT affected — see `drcode.web_fetch`.
+
+    `hard_sandbox` mirrors the project's `hard_sandbox` setting for THIS
+    run (any role — a project-level decision): the hardened-sandbox chain
+    reads it from here; at the OFF default nothing changes."""
 
     root: Path
     manager: TaskManager
@@ -238,6 +242,7 @@ class AgentDeps:
     record_usage: Callable[[RunUsage], None] | None = None
     web_fetch_gate: WebFetchGate | None = None
     network_unrestricted: bool = False
+    hard_sandbox: bool = False
     wait_announcer: agent_model.WaitAnnouncer | None = None
     code_index: bool = False
     input_hooks: InputDeliveryHooks | None = None
@@ -292,7 +297,10 @@ class TesterDeps:
 
     `network_unrestricted` mirrors the project's `unrestricted` web-fetch
     mode: the run_bash network guard is lifted for this run — see the
-    AgentDeps note."""
+    AgentDeps note.
+
+    `hard_sandbox` mirrors the project's `hard_sandbox` setting for this
+    round — see the AgentDeps note."""
 
     root: Path
     manager: TaskManager
@@ -302,6 +310,7 @@ class TesterDeps:
     max_dev_rounds: int = 3
     agent_creates_drafts: bool = False
     network_unrestricted: bool = False
+    hard_sandbox: bool = False
     input_hooks: InputDeliveryHooks | None = None
     # Per-run read_file dedup (see read_cache.ReadCache); one fresh cache
     # per tester round. None = plain uncached reads.
@@ -321,6 +330,9 @@ class ResolverDeps:
     `network_unrestricted` mirrors the project's `unrestricted` web-fetch
     mode: the run_bash network guard is lifted for this run — see the
     AgentDeps note.
+
+    `hard_sandbox` mirrors the project's `hard_sandbox` setting for this
+    round / reviewer pass — see the AgentDeps note.
     """
 
     root: Path
@@ -329,6 +341,7 @@ class ResolverDeps:
     scratch: Path
     verdicts: list[ResolutionVerdict] = field(default_factory=list)
     network_unrestricted: bool = False
+    hard_sandbox: bool = False
     # Per-run read_file dedup (see read_cache.ReadCache); one fresh cache
     # per resolver round / reviewer pass. None = plain uncached reads.
     read_cache: ReadCache | None = None

@@ -812,6 +812,16 @@ class ProjectSettings(BaseModel):
     # and over the "blacklist" mode). The private-network / metadata-address
     # guard of `drcode.web_fetch` applies in every mode regardless.
     web_fetch_block_hosts: list[str] = Field(default_factory=list)
+    # Hard sandbox (the "hardened sandbox" chain, stage 1 — the flag and
+    # its plumbing only): when on, the agents' tool layer and the OS
+    # layer of the child processes are expected to run in their hardened
+    # modes. OFF (the default) keeps every tool byte-for-byte identical
+    # to the historical behavior — the flag rides the run deps
+    # (`AgentDeps.hard_sandbox` and the tester/resolver counterparts)
+    # without changing anything yet; the tool-layer and OS-layer stages
+    # of the chain read it from there. Project infrastructure (the
+    # Project-environment dialog), not a global Settings entry.
+    hard_sandbox: bool = False
     # Agent-created task drafts: when on, the agents' task-creation tools
     # (research: create_bug_report / create_feature_request /
     # create_research_task, tester:

@@ -450,6 +450,9 @@ class PipelineAgentRunLayer(CoreState):
             network_unrestricted=(
                 self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
             ),
+            # The project's hard-sandbox flag for THIS run (see AgentDeps):
+            # at the OFF default the tool layer behaves exactly as before.
+            hard_sandbox=self.settings.hard_sandbox,
             # The code-index decision for THIS run: the nested
             # delegate_research subagents inherit it (they are the index's
             # main beneficiaries).

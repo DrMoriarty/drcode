@@ -213,7 +213,10 @@ def test_other_unfinished_statuses_still_warn(manager: TaskManager) -> None:
         "Fix src/drcode/core/pipeline_resolver.py and merge_resolver.py",
         exclude_id="nonexistent",
     )
-    assert [o.task_id for o in overlaps] == [queued.id, draft.id]
+    # find_file_overlaps sorts by (-len(files), task_id); both tasks
+    # overlap exactly one file, so the order is decided by random
+    # uuid4-hex ids — assert membership, not creation order.
+    assert {o.task_id for o in overlaps} == {queued.id, draft.id}
 
 
 def test_depends_on_tasks_are_excluded(manager: TaskManager) -> None:

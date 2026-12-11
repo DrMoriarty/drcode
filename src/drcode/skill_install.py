@@ -40,7 +40,9 @@ Safety:
   (staging folder next to the target + ``os.replace``), with a
   rollback of the whole plan when any step fails, and NEVER touches
   ``skills_enabled`` — an installed skill stays OFF for every role
-  until the user enables it (stage 2's Skills tab).
+  until the user enables it (stage 2's Skills tab). After a successful
+  PROJECT-scope install the project's ``.gitignore`` is idempotently
+  ensured to ignore ``.drcode/skills/`` (a degrading best effort).
 
 Every failure is a :class:`SkillInstallError` (a ``ValueError``
 subclass) or an :class:`AgentNeeded` — both catchable by the caller;
@@ -62,6 +64,7 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -69,7 +72,7 @@ from urllib.parse import unquote, urlparse
 import httpx
 
 from . import config
-from .skills import SKILL_FILENAME, _parse_frontmatter
+from .skills import SKILL_FILENAME, _parse_frontmatter, ensure_skills_gitignored
 from .web_fetch import (
     WebFetchError,
     _forbidden_address_reason,
@@ -773,6 +776,7 @@ class InstallPlan:
     skills: list[SkillPlan]
     staging: Path  # the temp tree holding the downloads; cleanup() it
     skipped: list[tuple[str, str]] = field(default_factory=list)
+    project_root: Path | None = None  # the gitignore guarantee for project scope
 
     def cleanup(self) -> None:
         shutil.rmtree(self.staging, ignore_errors=True)
@@ -821,7 +825,12 @@ def build_plan(
         )
     target = skills_dir_for(project_root, scope, user_config_dir)
     return InstallPlan(
-        scope=scope, target_dir=target, skills=skills, staging=staging, skipped=skipped
+        scope=scope,
+        target_dir=target,
+        skills=skills,
+        staging=staging,
+        skipped=skipped,
+        project_root=Path(project_root),
     )
 
 
@@ -852,7 +861,12 @@ def _copy_plan_files(plan: SkillPlan, dest: Path) -> None:
             target.chmod(0o755)
 
 
-def apply_plan(plan: InstallPlan, *, replace: bool = False) -> list[AppliedSkill]:
+def apply_plan(
+    plan: InstallPlan,
+    *,
+    replace: bool = False,
+    on_event: Callable[[str], None] | None = None,
+) -> list[AppliedSkill]:
     """Atomically copy every planned skill into the catalog — all or
     nothing.
 
@@ -862,6 +876,13 @@ def apply_plan(plan: InstallPlan, *, replace: bool = False) -> list[AppliedSkill
     failure — a failed install never leaves a half-written catalog).
     ``skills_enabled`` is deliberately NOT touched: the skill is
     installed OFF for every role.
+
+    After a successful PROJECT-scope install the project's
+    ``.gitignore`` is (idempotently) ensured to ignore
+    ``.drcode/skills/`` — :func:`drcode.skills.ensure_skills_gitignored`.
+    This is degrading, never fatal (principle 717651f7): a failure is
+    reported through ``on_event`` and the installed skills stand;
+    ``on_event`` may be None (then a gitignore problem stays silent).
     """
     conflicts = plan.conflicts
     if conflicts and not replace:
@@ -914,6 +935,12 @@ def apply_plan(plan: InstallPlan, *, replace: bool = False) -> list[AppliedSkill
     finally:
         for backup in backups.values():
             shutil.rmtree(backup, ignore_errors=True)
+    if plan.scope == "project" and plan.project_root is not None:
+        try:
+            ensure_skills_gitignored(plan.project_root, on_event=on_event)
+        except OSError as exc:  # belt and suspenders: never kill an install
+            if on_event is not None:
+                on_event(f"Skills: .gitignore check failed: {exc}")
     return installed
 
 

@@ -12,7 +12,9 @@ enabled-but-deleted names, the "Available skills" prompt block (content,
 empty block, budget truncation) and the build_agent/build_tester_agent
 injection (subagents never get it). Stage 5 hardening: an unreadable
 (permissions) skills directory degrades with an event, and a huge
-catalog keeps the prompt block within its budget.
+catalog keeps the prompt block within its budget. Git hygiene: the
+discovery-time .gitignore guarantee (`.drcode/skills/` appended
+idempotently; commented/negated entries win; write failures degrade).
 """
 
 from __future__ import annotations
@@ -277,6 +279,109 @@ def test_enabled_skills_respects_role(project_root: Path, tmp_path: Path) -> Non
     assert [s.name for s in enabled_skills("coder", settings, skills)] == ["s"]
     assert enabled_skills("research", settings, skills) == []
     assert enabled_skills("tester", settings, skills) == []
+
+
+# -- .gitignore guarantee -------------------------------------------------------------
+
+
+def test_discovery_without_gitignore_creates_it(
+    project_root: Path, tmp_path: Path
+) -> None:
+    """A project without a .gitignore gets one with the skills entry when
+    the first project skill is discovered."""
+    _make_skill(project_root / ".drcode" / "skills", "proj", name="s")
+    log, on_event = _events()
+
+    discover_skills(project_root, tmp_path, on_event=on_event)
+
+    gitignore = project_root / ".gitignore"
+    assert gitignore.is_file()
+    assert ".drcode/skills/" in gitignore.read_text(encoding="utf-8")
+    assert any(".gitignore" in event for event in log)
+
+
+def test_gitignore_entry_appended_content_preserved(
+    project_root: Path, tmp_path: Path
+) -> None:
+    original = ".DS_Store\nbuild/\n# keep this trailing note"  # no trailing \n
+    (project_root / ".gitignore").write_text(original, encoding="utf-8")
+    _make_skill(project_root / ".drcode" / "skills", "proj", name="s")
+
+    discover_skills(project_root, tmp_path)
+
+    text = (project_root / ".gitignore").read_text(encoding="utf-8")
+    assert text.startswith(original)  # user content (incl. comments) untouched
+    assert text.endswith("\n.drcode/skills/\n")
+    assert text.count(".drcode/skills") == 1
+
+
+def test_gitignore_active_entry_not_duplicated(
+    project_root: Path, tmp_path: Path
+) -> None:
+    original = "build/\n.drcode/skills/\n"
+    (project_root / ".gitignore").write_text(original, encoding="utf-8")
+    _make_skill(project_root / ".drcode" / "skills", "proj", name="s")
+
+    discover_skills(project_root, tmp_path)
+
+    assert (project_root / ".gitignore").read_text(encoding="utf-8") == original
+
+
+def test_gitignore_commented_entry_is_user_decision(
+    project_root: Path, tmp_path: Path
+) -> None:
+    """A commented-out entry means the user manages it by hand — the file
+    stays exactly as they wrote it."""
+    original = "# .drcode/skills/ — shared through git on purpose\n"
+    (project_root / ".gitignore").write_text(original, encoding="utf-8")
+    _make_skill(project_root / ".drcode" / "skills", "proj", name="s")
+
+    discover_skills(project_root, tmp_path)
+
+    assert (project_root / ".gitignore").read_text(encoding="utf-8") == original
+
+
+def test_gitignore_negation_is_user_decision(
+    project_root: Path, tmp_path: Path
+) -> None:
+    original = "!.drcode/skills/\n"
+    (project_root / ".gitignore").write_text(original, encoding="utf-8")
+    _make_skill(project_root / ".drcode" / "skills", "proj", name="s")
+
+    discover_skills(project_root, tmp_path)
+
+    assert (project_root / ".gitignore").read_text(encoding="utf-8") == original
+
+
+def test_no_project_skills_no_gitignore(project_root: Path, tmp_path: Path) -> None:
+    """Discovery that finds no project skills never creates a .gitignore."""
+    _make_skill(tmp_path / "skills", "glob", name="glob-skill")
+
+    assert discover_skills(project_root, tmp_path) != []
+    assert not (project_root / ".gitignore").exists()
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root writes chmod-444 files; the degradation is untestable",
+)
+def test_readonly_gitignore_degrades_with_event(
+    project_root: Path, tmp_path: Path
+) -> None:
+    """An unwritable .gitignore must not break discovery: the skills come
+    back fine and a service-event message reports the gitignore problem
+    (principle 717651f7)."""
+    gitignore = project_root / ".gitignore"
+    gitignore.write_text("build/\n", encoding="utf-8")
+    _make_skill(project_root / ".drcode" / "skills", "proj", name="s")
+    gitignore.chmod(0o444)
+    try:
+        log, on_event = _events()
+        skills = discover_skills(project_root, tmp_path, on_event=on_event)
+    finally:
+        gitignore.chmod(0o644)  # let the tmp cleanup remove it again
+    assert len(skills) == 1 and skills[0].valid
+    assert any("gitignore" in event for event in log)
 
 
 def test_invalid_enabled_skill_is_ignored(project_root: Path, tmp_path: Path) -> None:

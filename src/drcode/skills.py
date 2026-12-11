@@ -40,6 +40,12 @@ INHERITANCE: subagents explicitly do NOT inherit skills. The
 for one) — a parent's enabled skills stay the parent's own context,
 unless a future stage opts a role in explicitly.
 
+GIT HYGIENE: when a discovery pass finds project skills,
+:func:`ensure_skills_gitignored` idempotently adds ``.drcode/skills/``
+to the project's ``.gitignore`` (commented/negated user entries win;
+errors degrade to an event) — skills are machine-local by default and
+task worktree checkouts must not pick them up unpredictably.
+
 Cold start: the module imports only stdlib plus the (already-loaded,
 stdlib-only-resolved) ``drcode.config`` for the user-config-dir seam; no
 pydantic_ai, textual, tree-sitter or network code is touched.
@@ -76,6 +82,13 @@ MAX_DESCRIPTION_CHARS = 200
 MAX_SKILL_FILE_BYTES = 64 * 1024
 
 SKILL_FILENAME = "SKILL.md"
+
+# The .gitignore entry that keeps project skills out of git: project
+# skills are personal/machine-local by default (they are untracked
+# today, which makes task worktree checkouts unpredictable — incident
+# #25996e4b); a user who wants to share skills through git removes or
+# edits this line themselves.
+SKILLS_GITIGNORE_ENTRY = ".drcode/skills/"
 
 
 @dataclass(frozen=True)
@@ -296,6 +309,61 @@ def _scan_skills_dir(
     return skills
 
 
+def ensure_skills_gitignored(
+    project_root: Path,
+    *,
+    on_event: Callable[[str], None] | None = None,
+) -> bool:
+    """Keep ``.drcode/skills/`` out of the project's git, idempotently.
+
+    When the project's ``.gitignore`` does not yet mention the skills
+    catalog, the entry :data:`SKILLS_GITIGNORE_ENTRY` is appended at the
+    end of the file (a missing ``.gitignore`` is created with the single
+    entry). Any existing mention of ``.drcode/skills`` — an active
+    entry, a commented-out one or a ``!``-negation — is the user's
+    decision and wins: the file is left untouched (so a re-run never
+    duplicates the line or "repairs" an intentional un-ignore).
+
+    Degrading (principle 717651f7): any read/write error is reported
+    through ``on_event`` (when supplied) and the function returns
+    ``False`` — it never raises and never breaks a skill install or a
+    discovery pass. Returns ``True`` only when the file was changed.
+    """
+    gitignore = Path(project_root) / ".gitignore"
+    try:
+        if gitignore.is_file():
+            text = gitignore.read_text(encoding="utf-8", errors="replace")
+        else:
+            text = ""
+    except OSError as exc:
+        if on_event is not None:
+            on_event(
+                f"Skills: cannot read {gitignore}: {exc} — cannot check "
+                f"whether {SKILLS_GITIGNORE_ENTRY} is ignored."
+            )
+        return False
+    if SKILLS_GITIGNORE_ENTRY.rstrip("/") in text:
+        return False  # mentioned in any form (active/commented/negated): hands off
+    try:
+        prefix = text if text.endswith("\n") or not text else text + "\n"
+        gitignore.write_text(prefix + SKILLS_GITIGNORE_ENTRY + "\n", encoding="utf-8")
+    except OSError as exc:
+        if on_event is not None:
+            on_event(
+                f"Skills: cannot add {SKILLS_GITIGNORE_ENTRY} to "
+                f"{gitignore}: {exc} — the skills catalog may be picked "
+                "up by git unexpectedly."
+            )
+        return False
+    if on_event is not None:
+        on_event(
+            f"Skills: added {SKILLS_GITIGNORE_ENTRY} to {gitignore} — "
+            "project skills stay out of git by default; edit .gitignore "
+            "to share them."
+        )
+    return True
+
+
 def discover_skills(
     project_root: Path,
     user_config_dir: Path | None = None,
@@ -313,6 +381,10 @@ def discover_skills(
     collide. Invalid/oversized/unreadable entries degrade to invalid
     ``Skill`` items (plus an ``on_event`` message) — this function never
     raises. ``.claude/skills`` is never read.
+
+    When at least one project-sourced skill is found, the project's
+    ``.gitignore`` is (idempotently) ensured to ignore
+    ``.drcode/skills/`` — see :func:`ensure_skills_gitignored`.
     """
     base = Path(user_config_dir) if user_config_dir is not None else None
     if base is None:
@@ -321,11 +393,14 @@ def discover_skills(
         base = config._USER_CONFIG_DIR
     by_name: dict[str, Skill] = {}
     ordered: list[Skill] = []
+    project_found = False
     for source, root in (
         ("project", Path(project_root) / ".drcode" / "skills"),
         ("global", Path(base) / GLOBAL_SKILLS_DIRNAME),
     ):
         for skill in _scan_skills_dir(root, source, on_event):
+            if source == "project":
+                project_found = True
             seen = by_name.get(skill.name)
             if seen is None:
                 by_name[skill.name] = skill
@@ -346,6 +421,8 @@ def discover_skills(
                         has_scripts=skill.has_scripts,
                     )
                 )
+    if project_found:
+        ensure_skills_gitignored(Path(project_root), on_event=on_event)
     return ordered
 
 

@@ -5,6 +5,8 @@ No real network anywhere: HTTP is served either through the module's
 ``_http_get``; git sources are LOCAL repositories (working and bare)
 built in tmp. The DNS seam (``skill_install._resolve``) is stubbed to a
 public address so the SSRF guard runs without touching the resolver.
+The .gitignore guarantee for project-scope installs is covered too:
+entry appended, failures degrading to on_event, global scope untouched.
 """
 
 from __future__ import annotations
@@ -332,6 +334,71 @@ def test_install_with_ref_and_subfolder(project_root: Path, tmp_path: Path) -> N
         assert "top-level" in names and "nested" in names
     finally:
         plan.cleanup()
+
+
+# -- .gitignore guarantee ---------------------------------------------------------
+
+
+def test_project_install_ensures_gitignore_entry(
+    project_root: Path, tmp_path: Path
+) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    _write_skill(repo, "demo")
+    _commit_all(repo, "skill")
+    plan = build_plan(str(repo), project_root, "project")
+    try:
+        events: list[str] = []
+        apply_plan(plan, on_event=events.append)
+    finally:
+        plan.cleanup()
+    gitignore = project_root / ".gitignore"
+    assert gitignore.is_file()
+    text = gitignore.read_text(encoding="utf-8")
+    assert text.endswith(".drcode/skills/\n")
+    assert any(".gitignore" in event for event in events)
+
+
+def test_project_install_gitignore_failure_degrades(
+    project_root: Path, tmp_path: Path
+) -> None:
+    """An unwritable .gitignore must not fail the install (principle
+    717651f7): the skill lands, the problem goes to on_event."""
+    gitignore = project_root / ".gitignore"
+    gitignore.write_text("build/\n", encoding="utf-8")
+    gitignore.chmod(0o444)
+    repo = _init_repo(tmp_path / "repo")
+    _write_skill(repo, "demo")
+    _commit_all(repo, "skill")
+    plan = build_plan(str(repo), project_root, "project")
+    try:
+        events: list[str] = []
+        applied = apply_plan(plan, on_event=events.append)
+    finally:
+        plan.cleanup()
+        gitignore.chmod(0o644)
+    assert [a.name for a in applied] == ["demo"]
+    assert (project_root / ".drcode" / "skills" / "demo" / "SKILL.md").is_file()
+    assert any("gitignore" in event for event in events)
+    # The user's content was not clobbered by a partial write.
+    assert (project_root / ".gitignore").read_text(encoding="utf-8") == "build/\n"
+
+
+def test_global_install_leaves_project_gitignore_alone(
+    project_root: Path, tmp_path: Path, user_config_dir: Path
+) -> None:
+    original = "build/\n"
+    (project_root / ".gitignore").write_text(original, encoding="utf-8")
+    repo = _init_repo(tmp_path / "repo")
+    _write_skill(repo, "greeting")
+    _commit_all(repo, "skill")
+    plan = build_plan(
+        str(repo), project_root, "global", user_config_dir=user_config_dir
+    )
+    try:
+        apply_plan(plan)
+    finally:
+        plan.cleanup()
+    assert (project_root / ".gitignore").read_text(encoding="utf-8") == original
 
 
 def test_subfolder_restricts_the_search(project_root: Path, tmp_path: Path) -> None:

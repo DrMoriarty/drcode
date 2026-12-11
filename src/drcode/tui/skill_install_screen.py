@@ -31,11 +31,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 from rich.markup import escape
+from rich.segment import Segment
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
+from textual.selection import Selection
+from textual.strip import Strip
 from textual.widgets import Button, Checkbox, Input, RichLog, Select, Static
 
 from ..redact import redact_text
@@ -51,6 +54,57 @@ SCOPE_OPTIONS = [
     ("Project (.drcode/skills)", "project"),
     ("Global (user skills catalog)", "global"),
 ]
+
+
+class SelectableRichLog(RichLog):
+    """A RichLog whose text can be selected with the mouse and copied
+    (copy-on-select, like everywhere else in the TUI).
+
+    Stock RichLog renders outside textual's Visual pipeline: its strips
+    carry no per-cell ``offset`` meta (the compositor cannot map a mouse
+    position to a content coordinate) and it never overrides
+    ``get_selection`` (so ``Screen.get_selected_text`` extracts nothing).
+    Both gaps are filled here, mirroring textual's own ``Log`` widget:
+    ``render_line`` stamps the offsets and paints the selection style,
+    ``get_selection`` extracts from the stored lines.
+    """
+
+    def render_line(self, y: int) -> Strip:
+        strip = super().render_line(y)
+        scroll_x, scroll_y = self.scroll_offset
+        line_no = scroll_y + y
+        selection = self.text_selection
+        if selection is not None:
+            span = selection.get_span(line_no)
+            if span is not None:
+                strip = self._stylize_span(strip, span, scroll_x)
+        return strip.apply_offsets(scroll_x, line_no)
+
+    def _stylize_span(
+        self, strip: Strip, span: tuple[int, int], scroll_x: int
+    ) -> Strip:
+        """Paint the selection style over the selected cell span of one
+        (already cropped) strip; span coordinates are content-space."""
+        start, end = span
+        start = max(0, start - scroll_x)
+        end = strip.cell_length if end == -1 else min(end - scroll_x, strip.cell_length)
+        if end <= start:
+            return strip
+        style = self.screen.get_component_rich_style("screen--selection")
+        segments: list[Segment] = []
+        if start > 0:
+            segments.extend(strip.crop(0, start))
+        # post_style is concatenated LAST and therefore wins over the
+        # segments' own colors (style + segment.style would silently drop
+        # the selection style on segments with explicit theme colors).
+        segments.extend(Segment.apply_style(strip.crop(start, end), post_style=style))
+        if end < strip.cell_length:
+            segments.extend(strip.crop(end))
+        return Strip(segments, strip.cell_length)
+
+    def get_selection(self, selection: Selection) -> tuple[str, str] | None:
+        text = "\n".join(strip.text.rstrip() for strip in self.lines)
+        return selection.extract(text), "\n"
 
 
 class SkillInstallScreen(ModalScreen[bool]):
@@ -131,7 +185,9 @@ class SkillInstallScreen(ModalScreen[bool]):
                     SCOPE_OPTIONS, value="project", allow_blank=False, id="sis-scope"
                 )
                 yield Button("Start", id="sis-start", variant="primary")
-            yield RichLog(id="sis-feed", wrap=True, max_lines=4000, markup=False)
+            yield SelectableRichLog(
+                id="sis-feed", wrap=True, max_lines=4000, markup=False
+            )
             with Vertical(id="sis-confirm"):
                 yield Static("", id="sis-confirm-title")
                 with VerticalScroll(id="sis-confirm-scroll"):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 import re
 import shutil
@@ -10,11 +11,21 @@ import subprocess
 import sys
 import time
 import types
+from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import pytest
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.models.function import (
+    AgentInfo,
+    DeltaToolCall,
+    FunctionModel,
+    FunctionStreamedResponse,
+)
 
-from drcode import tools
+from drcode import agent_model, tools
+from drcode.models import TaskStatus
 from drcode.tools import (
     IGNORED_DIRS,
     PathViolation,
@@ -28,6 +39,13 @@ from drcode.tools import (
     resolve_read_path,
     run_bash,
     write_file,
+)
+from drcode.tui.app import DrCodeApp
+from tests.network_mocks import (
+    event_texts,
+    text_response,
+    tool_response,
+    wait_until,
 )
 
 # -- path resolution & permissions ----------------------------------------------
@@ -2330,3 +2348,305 @@ def test_remove_scratch_dweller_scan_is_best_effort(
     scratch.mkdir(parents=True)
     tools.remove_scratch("abc12345")
     assert not scratch.exists()
+
+
+# -- salvage of a response truncated mid-tool-call batch --------------------------
+#
+# A model response that hits the output-token limit in the middle of a
+# PARALLEL tool-call batch used to lose the WHOLE response: pydantic-ai
+# raises IncompleteToolCall before executing anything, and the failure path
+# sanitized every unanswered call away (incident #25996e4b: three write_file,
+# the third with truncated args, nothing was saved). The pipeline now
+# salvages: the valid calls of the batch execute through a continuation run,
+# the truncated ones come back to the model as tool results ("cut off by the
+# output limit, NOT executed").
+
+
+@pytest.fixture
+def configured_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A configured (but never contacted) model endpoint — the model layer
+    is mocked; the base URL points at a black-hole port so a stray dial
+    fails instantly instead of hanging."""
+    monkeypatch.setenv("DRCODE_MODEL", "mock-model")
+    monkeypatch.setenv("DRCODE_API_KEY", "mock-key")
+    monkeypatch.setenv("DRCODE_BASE_URL", "http://127.0.0.1:1/v1")
+
+
+def _patch_truncating_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the FunctionModel stream report `finish_reason="length"` when
+    its aggregated response ends in a tool call with unparseable arguments.
+
+    A real provider reports finish_reason='length' exactly in that
+    situation; the FunctionModel streaming replay has no channel for it
+    (the delta protocol carries no finish reason), so the test patches the
+    aggregation seam — the same signal the real model layer produces.
+    """
+    import dataclasses
+
+    original_get = FunctionStreamedResponse.get
+
+    def patched_get(self: FunctionStreamedResponse) -> ModelResponse:
+        response = original_get(self)
+        parts = response.parts
+        if parts and isinstance(parts[-1], ToolCallPart):
+            try:
+                parts[-1].args_as_dict(raise_if_invalid=True)
+            except ValueError:  # truncated JSON args
+                return dataclasses.replace(response, finish_reason="length")
+        return response
+
+    monkeypatch.setattr(FunctionStreamedResponse, "get", patched_get)
+
+
+def _truncated_batch_response() -> ModelResponse:
+    """The incident #25996e4b shape: two complete write_file calls, then a
+    third whose JSON arguments were cut off mid-generation."""
+    return ModelResponse(
+        parts=[
+            ToolCallPart(
+                tool_name="write_file",
+                args={"path": "a.txt", "content": "A"},
+                tool_call_id="c1",
+            ),
+            ToolCallPart(
+                tool_name="write_file",
+                args={"path": "b.txt", "content": "B"},
+                tool_call_id="c2",
+            ),
+            ToolCallPart(
+                tool_name="write_file",
+                args='{"path": "c.txt", "content": "C',
+                tool_call_id="c3",
+            ),
+        ],
+        finish_reason="length",
+    )
+
+
+def test_salvage_helper_scope() -> None:
+    """The pure salvage plan: only a 'length'-truncated tail response with
+    at least one valid call yields a plan — other finish reasons (a clean
+    stop, ESC-style interrupts, budget stops) and fully-valid or
+    fully-garbage responses keep today's behavior."""
+    from pydantic_ai.messages import ToolCallPart
+
+    from drcode.transcript import salvage_truncated_tool_calls
+
+    batch = _truncated_batch_response()
+
+    # Truncated batch with valid calls: plan produced.
+    plan = salvage_truncated_tool_calls([batch])
+    assert plan is not None
+    corrected, returns = plan
+    corrected_parts = corrected[-1].parts  # type: ignore[attr-defined]
+    assert [p.tool_call_id for p in corrected_parts if isinstance(p, ToolCallPart)] == [
+        "c1",
+        "c2",
+    ]
+    assert corrected[-1].finish_reason == "stop"  # type: ignore[attr-defined]
+    assert [p.tool_call_id for p in returns] == ["c3"]
+    assert "output-token limit" in returns[0].content
+
+    # The same response under a non-truncation finish reason: no salvage.
+    assert (
+        salvage_truncated_tool_calls([dataclasses.replace(batch, finish_reason="stop")])
+        is None
+    )
+    # No invalid call: nothing to salvage.
+    assert (
+        salvage_truncated_tool_calls(
+            [dataclasses.replace(batch, parts=batch.parts[:2])]
+        )
+        is None
+    )
+    # No valid call at all: today's behavior (None).
+    assert (
+        salvage_truncated_tool_calls(
+            [dataclasses.replace(batch, parts=batch.parts[2:])]
+        )
+        is None
+    )
+    # The input history is never mutated.
+    assert batch.finish_reason == "length"
+    assert [p.tool_call_id for p in batch.parts if isinstance(p, ToolCallPart)] == [
+        "c1",
+        "c2",
+        "c3",
+    ]
+
+
+def _tool_return_for(messages: list[dict[str, Any]], call_id: str) -> str | None:
+    for msg in messages:
+        for part in msg.get("parts", []):
+            if (
+                isinstance(part, dict)
+                and part.get("part_kind") == "tool-return"
+                and part.get("tool_call_id") == call_id
+            ):
+                return str(part.get("content"))
+    return None
+
+
+async def test_salvage_truncated_batch_executes_valid_calls(
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    configured_env: None,
+) -> None:
+    """Two valid write_file calls + a truncated third: the two files are
+    written, the truncated call gets a 'truncated by the output limit' tool
+    result, and the run continues to a clean completion (not terminated).
+
+    The mock re-serves the same truncated batch for every retry round the
+    framework burns on the invalid call (that is exactly what a real model
+    truncating at the same output limit does), until the per-tool retry
+    budget exhausts and pydantic-ai raises IncompleteToolCall — the salvage
+    then executes the batch's valid calls and continues the conversation."""
+    _patch_truncating_stream(monkeypatch)
+    tester_mode = False
+    tester_steps = [
+        tool_response("set_verification", {"success": True}),
+        text_response("Проверено."),
+    ]
+
+    def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal tester_mode
+        if not tester_mode:
+            for part in messages[-1].parts:
+                if "output-token limit" in str(getattr(part, "content", "") or ""):
+                    # The salvage continuation request (the synthetic
+                    # truncation reports ride in it): answer and finish.
+                    tester_mode = True
+                    return text_response("done")
+            return _truncated_batch_response()
+        return tester_steps.pop(0) if tester_steps else text_response("ok")
+
+    async def stream_fn(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        import json
+
+        index = 0
+        for part in fn(messages, info).parts:
+            if isinstance(part, ToolCallPart):
+                args = (
+                    part.args
+                    if isinstance(part.args, str)
+                    else json.dumps(part.args or {})
+                )
+                yield {
+                    index: DeltaToolCall(
+                        name=part.tool_name,
+                        json_args=args,
+                        tool_call_id=part.tool_call_id,
+                    )
+                }
+                index += 1
+            else:
+                content = getattr(part, "content", "")
+                if content:
+                    yield content
+
+    monkeypatch.setattr(
+        agent_model,
+        "build_model",
+        lambda cfg, announce_wait=None: FunctionModel(fn, stream_function=stream_fn),
+    )
+    app = DrCodeApp(project_root)
+    task = app.manager.create("salvage", "write three files")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await wait_until(
+            lambda: task.status is TaskStatus.COMPLETED,
+            pilot,
+            what="task completed after salvage",
+        )
+
+    # The salvaged calls really executed; the truncated one did not.
+    assert (project_root / "a.txt").read_text() == "A"
+    assert (project_root / "b.txt").read_text() == "B"
+    assert not (project_root / "c.txt").exists()
+    # The truncated call is answered in the transcript with the honest
+    # "truncated, not executed" tool result (never a silent hole).
+    truncated_result = _tool_return_for(task.messages, "c3")
+    assert truncated_result is not None
+    assert "output-token limit" in truncated_result
+    assert "NOT executed" in truncated_result
+    # The salvage is visible as a service event, and the run was NOT killed:
+    # it completed (with the tester round), not re-queued / left unfinished.
+    assert any("output-token limit" in t for t in event_texts(task))
+    assert not task.unfinished
+
+
+async def test_salvage_single_truncated_call_keeps_old_behavior(
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    configured_env: None,
+) -> None:
+    """A truncated response with NO valid call at all has nothing to
+    salvage: the old behavior — the run fails with IncompleteToolCall, the
+    attempt is marked unfinished and the task is re-queued."""
+    _patch_truncating_stream(monkeypatch)
+
+    def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    tool_name="write_file",
+                    args='{"path": "c.txt", "content": "C',
+                    tool_call_id="c1",
+                )
+            ],
+            finish_reason="length",
+        )
+
+    async def stream_fn(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        import json
+
+        for part in fn(messages, info).parts:
+            if not isinstance(part, ToolCallPart):
+                content = getattr(part, "content", "")
+                if content:
+                    yield content
+                continue
+            args = (
+                part.args if isinstance(part.args, str) else json.dumps(part.args or {})
+            )
+            yield {
+                0: DeltaToolCall(
+                    name=part.tool_name,
+                    json_args=args,
+                    tool_call_id=part.tool_call_id,
+                )
+            }
+
+    monkeypatch.setattr(
+        agent_model,
+        "build_model",
+        lambda cfg, announce_wait=None: FunctionModel(fn, stream_function=stream_fn),
+    )
+    app = DrCodeApp(project_root)
+    task = app.manager.create("salvage-none", "write one file")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await wait_until(
+            # The failure event is the durable signal: the failed-queue
+            # rescue re-promotes a permanently-failing mock task, so the
+            # QUEUED status itself is a passing window.
+            lambda: any("IncompleteToolCall" in t for t in event_texts(task)),
+            pilot,
+            what="IncompleteToolCall failure event",
+        )
+
+    assert not (project_root / "c.txt").exists()
+    assert task.unfinished
+    assert any("IncompleteToolCall" in t for t in event_texts(task))
+    # The salvage never fired: no salvage service event, and no synthetic
+    # "truncated by the output limit" tool result — the transcript keeps
+    # only the framework's own interrupted-call repair (present on main).
+    assert not any("Salvaging" in t for t in event_texts(task))
+    for msg in task.messages:
+        for part in msg.get("parts", []):
+            content = str(part.get("content") or "") if isinstance(part, dict) else ""
+            assert "output-token limit" not in content

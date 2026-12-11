@@ -321,6 +321,99 @@ def resumable_history(data: list[dict[str, Any]]) -> list[ModelMessage]:
     return messages[:cut]
 
 
+def salvage_truncated_tool_calls(
+    messages: list[ModelMessage],
+) -> tuple[list[ModelMessage], list[Any]] | None:
+    """Salvage plan for a model response truncated mid-tool-call.
+
+    When a response hits the model's output-token limit in the middle of a
+    PARALLEL tool-call batch, pydantic-ai raises `IncompleteToolCall` and
+    none of the batch executes — including the calls whose arguments
+    arrived complete and valid (incident #25996e4b: three write_file calls,
+    the third with truncated JSON args, all three discarded). This helper
+    builds the corrected history for a salvage continuation:
+
+    - the truncated tail response keeps only its VALID tool calls (plus the
+      text/thinking parts); the calls with unparseable (truncated) JSON
+      arguments are dropped from it and finish_reason is restamped 'stop';
+    - for every dropped call a synthetic ToolReturnPart is produced, telling
+      the model the call was cut off by the output limit and was NOT
+      executed (principle 717651f7: a degraded tool failure is reported as
+      a tool result, never as a silent hole in the protocol).
+
+    The caller resumes the agent with the corrected history and NO new
+    prompt: pydantic-ai then routes straight into the tools node, executes
+    the salvaged calls, and the synthetic returns are appended right after
+    (see core/pipeline_agent_run). Returns None when there is nothing to
+    salvage — no truncated tail response, or no single valid call in it —
+    in which case the caller keeps today's behavior (the run fails with
+    IncompleteToolCall and the attempt is resumed from the sanitized
+    transcript).
+
+    `messages` is a LIVE pydantic-ai history (run.all_messages()); the
+    returned list is a new one — the input is never mutated.
+    """
+    from dataclasses import replace
+
+    from pydantic_ai.messages import (
+        ModelRequest,
+        ModelResponse,
+        ToolCallPart,
+        ToolReturnPart,
+    )
+
+    tail = list(messages)
+    # The tools node whose stream died appends an 'interrupted' marker
+    # request (empty — nothing had executed yet). It belongs to the aborted
+    # round; the salvage continuation rebuilds it.
+    if (
+        tail
+        and isinstance(tail[-1], ModelRequest)
+        and getattr(tail[-1], "state", None) == "interrupted"
+        and not tail[-1].parts
+    ):
+        tail.pop()
+    response = tail[-1] if tail else None
+    if not isinstance(response, ModelResponse):
+        return None
+    if response.finish_reason != "length":
+        # Salvage is ONLY for generation truncation — ESC aborts, budget
+        # stops and stream failures keep their own semantics.
+        return None
+    kept: list[Any] = []
+    dropped: list[ToolCallPart] = []
+    for part in response.parts:
+        if isinstance(part, ToolCallPart):
+            try:
+                part.args_as_dict(raise_if_invalid=True)
+            except Exception:  # noqa: BLE001 - truncated JSON args of any shape
+                dropped.append(part)
+                continue
+        kept.append(part)
+    # No valid call survived → nothing to execute: the whole response is
+    # garbage and the old path (fail + resume from the sanitized transcript)
+    # is the honest one.
+    if not dropped or not any(isinstance(p, ToolCallPart) for p in kept):
+        return None
+    corrected = replace(response, parts=kept, finish_reason="stop")
+    returns = [
+        ToolReturnPart(
+            tool_name=call.tool_name,
+            content=(
+                f"Tool call '{call.tool_name}' was cut off by the model's "
+                "output-token limit: its arguments arrived truncated "
+                "(incomplete JSON) and the call was NOT executed. Continue "
+                "from the results of the other calls; re-issue this call "
+                "(smaller, or alone in its own response) if it is still "
+                "needed."
+            ),
+            tool_call_id=call.tool_call_id,
+        )
+        for call in dropped
+    ]
+    return tail[:-1] + [corrected], returns
+
+
 def strip_thinking_parts(
     messages: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], int]:

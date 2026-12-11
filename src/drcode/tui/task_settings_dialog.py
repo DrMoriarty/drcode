@@ -386,11 +386,15 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         margin-top: 0;
         margin-right: 1; /* gap between the field and its description */
     }
-    /* The Principles digest mode combobox: pinned NARROW (6 characters
-       wide) so it hugs the left edge of its column instead of stretching
-       to the full 1fr width next to the description label. */
+    /* The Principles digest mode combobox: pinned to the minimum width
+       that shows the longest value ("auto") on ONE line — the closed
+       SelectCurrent needs 4 (text) + 2 (arrow + its padding) + 4 (inner
+       padding) + 2 (border) = 12 columns; the dropdown overlay matches
+       the select's width, so the options never wrap either. */
     #ts-principles-mode {
-        width: 6;
+        width: 12;
+        margin-top: 0;
+        margin-right: 1; /* gap between the field and its description */
     }
     /* The "Changed" marker: a border-tint is useless under the compact
        form styles (the border the signal used to color is gone). Boolean
@@ -761,26 +765,24 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
                             toggle_id="ts-mcp-enabled",
                         )
                 yield Label("Principles digest", classes="ts-section")
+                yield Label("Principles digest", classes="ts-label")
                 with Horizontal(classes="ts-row"):
-                    with Vertical(classes="ts-col"):
-                        yield Label("Principles digest", classes="ts-label")
-                        yield Select(
-                            [(o.label, o) for o in PRINCIPLES_MODE_OPTIONS],
-                            value=d.principles_mode,
-                            allow_blank=False,
-                            id="ts-principles-mode",
-                        )
-                    with Vertical(classes="ts-col"):
-                        yield Label(
-                            "Injects the accepted architecture principles "
-                            "(.drcode/architecture/) as a static digest "
-                            "next to AGENTS.md into the coding/tester/"
-                            "research agents and registers read_principle; "
-                            "the tester fails a task that violates one "
-                            "(auto = on as soon as the registry holds "
-                            "principles)",
-                            classes="ts-label",
-                        )
+                    yield Select(
+                        [(o.label, o) for o in PRINCIPLES_MODE_OPTIONS],
+                        value=d.principles_mode,
+                        allow_blank=False,
+                        id="ts-principles-mode",
+                    )
+                    yield Label(
+                        "Injects the accepted architecture principles "
+                        "(.drcode/architecture/) as a static digest "
+                        "next to AGENTS.md into the coding/tester/"
+                        "research agents and registers read_principle; "
+                        "the tester fails a task that violates one "
+                        "(auto = on as soon as the registry holds "
+                        "principles)",
+                        classes="ts-label",
+                    )
             yield Vertical(id="ts-hints")
             yield Static("", id="ts-workflow-info")
             with Horizontal(id="ts-buttons"):

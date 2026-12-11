@@ -833,7 +833,18 @@ class PipelineTesterLayer(CoreState):
                     # was actually done instead of stale blocks (e.g. a tool
                     # call that never returned) until the user switches views.
                     # Sync only — no awaits inside a cancelled coroutine.
-                    self.view_task(task_id)
+                    # Best-effort: the worker can be cancelled by a teardown
+                    # that has already dismantled the UI (test teardown,
+                    # app shutdown racing the epilogue). Letting a render
+                    # failure escape here would replace the clean
+                    # CancelledError with a real exception — the worker then
+                    # dies as FAILED and the shell's exception render (full
+                    # traceback with locals of the whole pipeline) stalls
+                    # the teardown for tens of seconds.
+                    try:
+                        self.view_task(task_id)
+                    except Exception:  # noqa: BLE001, S110 - best-effort UI sync
+                        pass
                 raise
             except Exception as e:  # noqa: BLE001 - show tester errors in the chat
                 # A transient network error (transport failure like a

@@ -47,6 +47,19 @@ if getattr(sys, "frozen", False) and "-c" in sys.argv:
         sys.exit(1)
     sys.exit(0)
 
+# Crash logging (src/drcode/crash_log.py): arm sys.excepthook +
+# threading.excepthook + faulthandler before drcode (and Textual) is
+# imported, so even an import-time crash of the frozen bundle lands in
+# ~/.local/state/drcode/crash/ instead of vanishing with the tab's PTY.
+# The stub cannot tell TUI from headless mode yet (that is main()'s
+# flag parsing); hooking the headless CLI too is harmless — it only
+# adds a crash file when a headless run actually crashes. run_app
+# re-arms the hooks for console-script (non-stub) source runs; the
+# install is idempotent.
+import drcode.crash_log as _crash_log
+
+_crash_log.install_crash_hooks()
+
 from drcode import main
 
 main()

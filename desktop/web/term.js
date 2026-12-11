@@ -1336,7 +1336,9 @@
     dialogTab = tab;
     elExitText.textContent =
       "The drcode process exited unexpectedly with code " + code +
-      (tab.project ? " while working in " + tab.project + "." : ".");
+      (tab.project ? " while working in " + tab.project + "." : ".") +
+      " If it crashed, drcode wrote a crash log to ~/.local/state/drcode/crash" +
+      " (the newest *.log file there — open it after this dialog is gone).";
     elExitDialog.classList.remove("hidden");
   }
 

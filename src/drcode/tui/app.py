@@ -34,6 +34,7 @@ from textual.widgets import (
 from ..config import Config
 from ..core.pipeline_compaction import BackgroundCompaction
 from ..core.usage import CacheHitRateMonitor, SessionTokenUsage
+from ..crash_log import discard_empty_faulthandler_log, install_crash_hooks
 from ..github import GitHubSyncState, GitHubSyncStateStore
 from ..keepawake import KeepAwake
 from ..mcp import McpService
@@ -2699,4 +2700,16 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
 
 
 def run_app(project_root: Path) -> None:
-    DrCodeApp(project_root).run()
+    """Start the TUI with crash logging armed for the whole run.
+
+    Hooks are installed here (not only in the entry stubs) so source
+    runs via the console script are covered too; installation is
+    idempotent, so a stub that already armed them costs nothing. On a
+    clean exit the empty faulthandler file is removed again — a normal
+    run must leave nothing in the crash directory.
+    """
+    install_crash_hooks()
+    try:
+        DrCodeApp(project_root).run()
+    finally:
+        discard_empty_faulthandler_log()

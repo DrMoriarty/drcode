@@ -39,6 +39,19 @@ Knowingly out of scope: opening the same project in two tabs at once
 (the shared `<project>/.drcode/` state would conflict), activity badges
 on inactive tabs, several terminals inside one tab.
 
+## Crash logs
+
+A tab's drcode process writes its stderr into the tab's PTY — once the
+process dies, that output is gone. When drcode crashes (unhandled
+exception, thread crash, fatal signal), it therefore also writes a
+traceback to disk, under `~/.local/state/drcode/crash/`
+(`XDG_STATE_HOME`-aware; override with `DRCODE_STATE_DIR`). Files are
+named `crash-<timestamp>-<pid>.log` (plus a `faulthandler-<pid>.log`
+for hard faults), only the newest 10 are kept, and a clean exit leaves
+no files. The tab's restart dialog ("The drcode process exited
+unexpectedly…") names this directory so the log can be opened after the
+tab is gone.
+
 ## Terminal compatibility
 
 - **OSC 52** — `term.js` intercepts `ESC]52;…` in the output byte stream

@@ -24,7 +24,9 @@ profile: separate short calls run outside the run budget).
 Exactly-once semantics come from ``Task.sizer_verdict``: set ONLY on a
 successful, parseable call — a failed or unparseable one leaves it None
 and the NEXT activation may retry (one bounded attempt per activation,
-never a loop within a run), the ``Task.title_generated`` pattern.
+strictly on the activation's first ``run_agent`` entry — re-entries into
+the same activation's run never re-attempt — never a loop within a run),
+the ``Task.title_generated`` pattern.
 
 The verdict is NEVER applied silently: ``ok`` continues the run,
 ``split``/``clarify`` park the task on an open question

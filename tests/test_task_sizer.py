@@ -25,6 +25,7 @@ network anywhere.
 """
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -107,6 +108,22 @@ def sizer_calls(state: ScriptedState) -> list[str]:
 async def settle(pilot: Any) -> None:
     for _ in range(5):
         await pilot.pause()
+
+
+def instant_timers(app: DrCodeApp, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Fire the network-retry timers immediately (the real backoff would
+    outlast the test), recording the requested delays (the same shim as
+    test_network_app's fixture)."""
+    delays: list[float] = []
+
+    def fake_set_timer(
+        delay: float, callback: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> Any:
+        delays.append(delay)
+        return app.call_later(callback, *args, **kwargs)
+
+    monkeypatch.setattr(app, "set_timer", fake_set_timer)
+    return delays
 
 
 def test_sizer_prompt_limits_questions_to_scope_shape() -> None:
@@ -330,3 +347,86 @@ async def test_failed_sizing_degrades_to_ok(
         assert live.sizer_verdict is None
         assert live.status is TaskStatus.COMPLETED
         assert any("Task sizing failed" in e.text for e in live.events)
+
+
+async def test_network_retry_resume_never_re_sizes(
+    project_root: Path,
+    configured_env: None,
+    scripted: ScriptedState,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed sizing call must not retry on a re-entry into the SAME
+    activation's run: the first activation sizes once (fails, degrades),
+    the run starts; when its first request dies with a transient network
+    error, the in-place retry resume goes through _maybe_size_task again —
+    and must skip the sizing there (a verdict arriving mid-run would park
+    a nearly-finished task, #19647421). The retry completes unsized."""
+    enable_sizer(project_root)
+    task = TaskManager(project_root).create("", DESCRIPTION)
+    # Step 1: the sizer's request fails (degrades to unsized). Step 2: the
+    # main run's first request fails too (network retry). Step 3+: the
+    # retried run and the tester round succeed.
+    scripted.steps = [
+        api_error("connection refused"),
+        api_error("connection refused"),
+        *DEV_AND_TESTER_STEPS,
+    ]
+    app = DrCodeApp(project_root)
+    instant_timers(app, monkeypatch)
+    async with app.run_test() as pilot:
+        live = app.manager.get(task.id)
+        await wait_until(
+            lambda: live.status is TaskStatus.COMPLETED,
+            pilot,
+            what="task completed after the network retry",
+        )
+        await settle(pilot)
+        # Exactly ONE sizing attempt for the whole activation: the retry
+        # resume did not re-run the sizer despite the unset verdict stamp.
+        assert len(sizer_calls(scripted)) == 1
+        assert live.sizer_verdict is None
+        assert any("Task sizing failed" in e.text for e in live.events)
+
+
+async def test_failed_sizing_retries_on_next_activation(
+    project_root: Path,
+    configured_env: None,
+    scripted: ScriptedState,
+) -> None:
+    """The documented retry semantics stay intact: a sizing call that
+    failed (no verdict cached) is attempted AGAIN on the task's next FRESH
+    activation (the user re-queued the completed task with new input) —
+    one attempt per activation, never within one."""
+    enable_sizer(project_root)
+    task = TaskManager(project_root).create("", DESCRIPTION)
+    scripted.steps = [
+        api_error("connection refused"),  # activation 1: sizing fails
+        *DEV_AND_TESTER_STEPS,
+        text_response(json.dumps(OK_VERDICT)),  # activation 2: sizing succeeds
+        *DEV_AND_TESTER_STEPS,
+    ]
+    app = DrCodeApp(project_root)
+    async with app.run_test() as pilot:
+        live = app.manager.get(task.id)
+        await wait_until(
+            lambda: live.status is TaskStatus.COMPLETED,
+            pilot,
+            what="first activation completed unsized",
+        )
+        assert len(sizer_calls(scripted)) == 1
+        assert live.sizer_verdict is None
+        # A fresh activation: the completed task is re-queued with new
+        # input, promoted (non-unfinished) — the sizer may try again.
+        app.manager.send(task.id, "второй заход")
+        app._advance()
+        await wait_until(
+            lambda: (
+                live.status is TaskStatus.COMPLETED and live.sizer_verdict is not None
+            ),
+            pilot,
+            what="second activation completed with a cached verdict",
+        )
+        await settle(pilot)
+        assert len(sizer_calls(scripted)) == 2
+        assert live.sizer_verdict is not None
+        assert live.sizer_verdict.recommendation == "ok"

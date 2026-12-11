@@ -570,6 +570,14 @@ class PipelineCoreLayer(CoreState):
                 promoted = self._promote_failed_queue(blocked=blocked)
             if promoted is None:
                 break
+            if not promoted.unfinished:
+                # A FRESH activation (new queue pickup or a clarification
+                # answer — the same boundary that resets the delegation
+                # budget): the LLM task sizer may attempt again here. A
+                # failed sizing retries on the next activation only, never
+                # on a re-entry into the same activation's run (see
+                # _maybe_size_task).
+                self._agent_sizer_attempted.discard(promoted.id)
             self.notifier.pipeline_busy()
             self.run_agent(promoted.id)
             promoted_any = True

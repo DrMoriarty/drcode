@@ -46,11 +46,6 @@ ALL_AGENT_ROLES = (
 )
 
 
-@pytest.fixture
-def fake_config() -> Config:
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
-
-
 # -- helpers ---------------------------------------------------------------
 
 

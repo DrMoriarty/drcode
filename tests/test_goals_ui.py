@@ -32,11 +32,6 @@ from drcode.tui.sidebar import TaskItem
 from tests.network_mocks import wait_until
 
 
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)
-
-
 async def _started(app: DrCodeApp, pilot) -> None:
     # Skip the first-start setup dialog (no model configured in tests).
     await pilot.press("escape")

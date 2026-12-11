@@ -31,6 +31,7 @@ from drcode.models import TaskKind
 from drcode.providers import AgentRole
 from drcode.settings import CodeIndexMode, ProjectSettings
 from drcode.subagents import build_subagent_agent
+from tests.conftest import _tool_names
 
 # The grammar for the tests' language (python) may need a one-time
 # on-demand download (dev runs only — the frozen bundle prefetches it);
@@ -291,14 +292,6 @@ class TestRoleGating:
         ):
             assert code_index_tools_for(on, role) is True
 
-    @pytest.fixture
-    def fake_config(self) -> Config:
-        return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
-
-    @staticmethod
-    def _tool_names(agent: Any) -> set[str]:
-        return {t.name for t in agent._function_toolset.tools.values()}
-
     def test_off_registers_nothing(
         self, fake_config: Config, project_root: Path
     ) -> None:
@@ -308,7 +301,7 @@ class TestRoleGating:
         resolver = build_resolver_agent(fake_config, root=project_root)
         subagent = build_subagent_agent(fake_config, root=project_root)
         for agent in (coding, research, tester, resolver, subagent):
-            names = self._tool_names(agent)
+            names = _tool_names(agent)
             assert "code_symbols" not in names and "code_outline" not in names
 
     def test_on_registers_for_coding_tester_resolver_research_subagent(
@@ -321,7 +314,7 @@ class TestRoleGating:
         resolver = build_resolver_agent(fake_config, root=project_root, code_index=True)
         subagent = build_subagent_agent(fake_config, root=project_root, code_index=True)
         for agent in (coding, tester, resolver, subagent):
-            names = self._tool_names(agent)
+            names = _tool_names(agent)
             assert {
                 "code_symbols",
                 "code_outline",
@@ -333,7 +326,7 @@ class TestRoleGating:
         research = build_agent(
             fake_config, kind=TaskKind.RESEARCH, root=project_root, code_index=True
         )
-        names = self._tool_names(research)
+        names = _tool_names(research)
         assert {
             "code_symbols",
             "code_outline",
@@ -361,10 +354,6 @@ class TestRoleGating:
 class TestMirrorsAgree:
     """§8.2's invariant: the counted tool schemas (the mirrors) show the
     tools exactly when the real wiring registers them."""
-
-    @pytest.fixture
-    def fake_config(self) -> Config:
-        return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
 
     def test_coding_schemas_match_real_wiring(
         self, fake_config: Config, project_root: Path

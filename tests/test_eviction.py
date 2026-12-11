@@ -1138,13 +1138,6 @@ async def test_auto_unloading_off_force_path_unaffected(
 # -- eviction nudge: dynamic-instructions hook --------------------------------------
 
 
-@pytest.fixture
-def fake_config() -> Any:
-    from drcode.config import Config
-
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
-
-
 def hint_transcript(last_exchange_big: bool) -> list[Any]:
     """prompt → big read c1 → small grep c2 (freshest exchange), with a
     usage-bearing text response between them so the fill is ≈20k of a 30k

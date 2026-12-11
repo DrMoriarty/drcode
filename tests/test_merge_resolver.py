@@ -76,11 +76,6 @@ def _conflicted_repo(repo: Path, task_id: str) -> tuple[Path, me.MergeReport]:
 
 
 @pytest.fixture
-def fake_config() -> Config:
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
-
-
-@pytest.fixture
 def manager(project_root: Path) -> TaskManager:
     return TaskManager(project_root)
 

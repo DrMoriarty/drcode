@@ -15,7 +15,6 @@ round must actually resume after the backoff.
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -60,8 +59,7 @@ def configured_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DRCODE_BASE_URL", "http://127.0.0.1:1/v1")
 
 
-def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+from tests.conftest import _git
 
 
 @pytest.fixture

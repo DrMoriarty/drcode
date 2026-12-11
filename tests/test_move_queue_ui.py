@@ -14,8 +14,6 @@ Two contracts:
 
 from __future__ import annotations
 
-import pytest
-
 # FooterKey is not re-exported from textual.widgets — only the private
 # module defines it; importing it here also lets query(FooterKey) narrow
 # the result type for pyright (no cast needed).
@@ -24,11 +22,6 @@ from textual.widgets._footer import FooterKey
 from drcode.models import TaskKind
 from drcode.tui.app import DrCodeApp
 from tests.network_mocks import wait_until
-
-
-@pytest.fixture
-def app(project_root) -> DrCodeApp:
-    return DrCodeApp(project_root)
 
 
 async def _started(app: DrCodeApp, pilot) -> None:

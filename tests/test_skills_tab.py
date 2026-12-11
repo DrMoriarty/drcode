@@ -61,11 +61,6 @@ GENERAL_SECTIONS = [
 ]
 
 
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)
-
-
 def make_skill(
     base: Path,
     name: str,

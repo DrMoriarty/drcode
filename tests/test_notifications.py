@@ -5,7 +5,6 @@ dedup."""
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +15,7 @@ from drcode.models import Task, TaskKind, TaskStatus
 from drcode.notifications import Notifier, Priority
 from drcode.settings import ProjectSettings, ProjectSettingsStore
 from drcode.task_manager import TaskManager
+from tests.network_mocks import wait_until
 
 
 def _capture_deliver(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
@@ -175,17 +175,6 @@ def _notifier(
     )
 
 
-def _wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
-    """Poll a condition set by a background thread (the retry waiter runs
-    in a real thread even when delivery is made synchronous)."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.02)
-    return False
-
-
 def _read_pending_file(project_root: Path) -> list[dict]:
     path = project_root / ".drcode" / "pending_notifications.json"
     return json.loads(path.read_text())
@@ -246,7 +235,7 @@ def test_new_notifications_queue_behind_unsent_ones(
     assert [e["title"] for e in raw] == ["first", "second", "third"]
 
 
-def test_retry_delivers_in_order_with_delay_note_then_clears_file(
+async def test_retry_delivers_in_order_with_delay_note_then_clears_file(
     monkeypatch: pytest.MonkeyPatch, project_root: Path
 ) -> None:
     _run_notifier_now(monkeypatch)
@@ -263,7 +252,10 @@ def test_retry_delivers_in_order_with_delay_note_then_clears_file(
     # notifications are delivered in their original order.
     monkeypatch.setattr(mod.httpx, "post", _capture_post)
     _sent.clear()
-    assert _wait_until(lambda: len(notifier._pending) == 0)
+    await wait_until(
+        lambda: len(notifier._pending) == 0,
+        what="retry waiter delivers the pending notifications",
+    )
     assert [e["title"] for e in _sent] == ["first", "second"]
     # Both re-sends say they are late and when each notification arose.
     assert "deferred" in _sent[0]["message"]
@@ -348,7 +340,7 @@ def test_corrupt_pending_file_moves_aside(
     assert [e["title"] for e in _sent] == ["t"]
 
 
-def test_in_memory_queue_without_project_root(
+async def test_in_memory_queue_without_project_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Without a project root the queue still works, only in memory."""
@@ -364,7 +356,10 @@ def test_in_memory_queue_without_project_root(
 
     monkeypatch.setattr(mod.httpx, "post", _capture_post)
     _sent.clear()
-    assert _wait_until(lambda: len(notifier._pending) == 0)
+    await wait_until(
+        lambda: len(notifier._pending) == 0,
+        what="in-memory pending queue drains",
+    )
     assert [e["title"] for e in _sent] == ["first", "second"]
 
 

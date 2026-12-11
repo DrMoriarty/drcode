@@ -34,10 +34,7 @@ from drcode.task_env import TaskEnvironment, WorktreeUnavailable
 from drcode.task_manager import TaskManager
 
 # -- fixtures --------------------------------------------------------------------
-
-
-def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+from tests.conftest import _git
 
 
 @pytest.fixture

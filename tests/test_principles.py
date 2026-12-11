@@ -24,17 +24,9 @@ from drcode.config import Config
 from drcode.gitignore import GITIGNORE_ENTRIES
 from drcode.models import Principle, PrincipleStatus, TaskKind
 from drcode.principles import PrincipleStore
+from tests.conftest import _tool_names
 
 ARCH = ".drcode/architecture"
-
-
-@pytest.fixture
-def fake_config() -> Config:
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
-
-
-def _tool_names(ag) -> set[str]:
-    return {t.name for t in ag._function_toolset.tools.values()}
 
 
 def _deps(manager, task, root: Path) -> AgentDeps:

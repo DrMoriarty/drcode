@@ -8,7 +8,6 @@ import os
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -61,6 +60,8 @@ from drcode.settings import GitPolicy
 from drcode.task_manager import TaskManager
 from drcode.tools import PathViolation
 from drcode.transcript import _message_time
+from tests.conftest import _git, _tool_names
+from tests.network_mocks import wait_until
 
 
 def user_msg(text: str) -> ModelRequest:
@@ -1368,15 +1369,6 @@ def _gated_tool(
     return fn
 
 
-async def _wait_until(pred: Callable[[], bool], timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if pred():
-            return
-        await asyncio.sleep(0.01)
-    pytest.fail("condition not reached")
-
-
 async def test_run_tool_orphan_registered_on_abort() -> None:
     """Aborting a run cancels only the coroutine: the worker thread of the
     tool in flight keeps running and is registered as an orphan — a named,
@@ -1403,7 +1395,10 @@ async def test_run_tool_orphan_registered_on_abort() -> None:
 
     release.set()
     assert await asyncio.to_thread(orphan.finished.wait, 5)
-    await _wait_until(lambda: not tool_runtime.orphaned_tool_threads())
+    await wait_until(
+        lambda: not tool_runtime.orphaned_tool_threads(),
+        what="orphaned tool thread pruned from the registry",
+    )
 
 
 async def test_run_tool_logged_reports_orphan_service_event(
@@ -1432,7 +1427,10 @@ async def test_run_tool_logged_reports_orphan_service_event(
     assert [o.task_id for o in orphans] == [deps.task_id]
 
     release.set()
-    await _wait_until(lambda: not tool_runtime.orphaned_tool_threads())
+    await wait_until(
+        lambda: not tool_runtime.orphaned_tool_threads(),
+        what="task-scoped orphaned tool thread pruned from the registry",
+    )
 
 
 async def test_run_tool_no_orphan_on_normal_completion() -> None:
@@ -1516,12 +1514,6 @@ def _git_init_repo(path: Path, *, bare: bool = False) -> None:
     if bare:
         args.append("--bare")
     subprocess.run(args + [str(path)], check=True, capture_output=True)
-
-
-def _git(repo: Path, *args: str) -> None:
-    import subprocess
-
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
 
 
 def _git_out(repo: Path, *args: str) -> str:
@@ -2449,15 +2441,6 @@ def test_research_prompt_documents_commit_flow() -> None:
 
 
 # -- agent construction (no network calls) ------------------------------------------
-
-
-@pytest.fixture
-def fake_config() -> Config:
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
-
-
-def _tool_names(ag) -> set[str]:
-    return {t.name for t in ag._function_toolset.tools.values()}
 
 
 def _instructions_text(ag) -> str:

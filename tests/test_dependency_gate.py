@@ -9,9 +9,6 @@ is exactly the observable "was promoted" signal used here.
 
 from __future__ import annotations
 
-import os
-import subprocess
-import time
 from pathlib import Path
 from typing import cast
 
@@ -25,40 +22,13 @@ from drcode.tui.app import DrCodeApp
 from drcode.tui.confirm_dialog import ConfirmDialog
 from drcode.tui.inputs import DepsInput
 from drcode.tui.sidebar import TaskItem
-
-
-async def _settle(
-    pilot, app: DrCodeApp, predicate, timeout_s: float | None = None
-) -> bool:
-    """Pump the event loop until `predicate()` holds (the promote worker
-    runs its git check via asyncio.to_thread and resumes asynchronously).
-
-    The default deadline follows the suite-wide DRCODE_TEST_WAIT_TIMEOUT
-    convention (30 s) — the real-git test spawns actual git/worktree
-    subprocesses, which under a fully loaded xdist run can easily exceed
-    a fixed 5 s (the flaky full-suite failure of
-    test_mergedness_gate_with_real_git)."""
-    if timeout_s is None:
-        try:
-            timeout_s = float(os.environ.get("DRCODE_TEST_WAIT_TIMEOUT", "30"))
-        except ValueError:
-            timeout_s = 30.0
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        await pilot.pause(0.05)
-        if predicate():
-            return True
-    return False
+from tests.conftest import _git
+from tests.network_mocks import wait_until
 
 
 def _complete(app: DrCodeApp, task: Task) -> None:
     app.manager.mark_done(task.id)
     app.manager.set_verification(task.id, True)
-
-
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)
 
 
 # -- pipeline: the promotion gate --------------------------------------------------
@@ -73,16 +43,20 @@ async def test_blocked_task_is_not_promoted_until_dependency_completes(
         b = app.manager.create("second", "do b")
         app.manager.set_dependencies(b.id, [a.id])
         app._advance()
-        assert await _settle(pilot, app, lambda: a.status is TaskStatus.ACTIVE), (
-            "runnable task must be promoted"
+        await wait_until(
+            lambda: a.status is TaskStatus.ACTIVE,
+            pilot=pilot,
+            what="runnable task must be promoted",
         )
         assert b.status is TaskStatus.QUEUED
         assert b.id in app._dep_gate, "the gate must record why b waits"
 
         _complete(app, a)
         app._advance()
-        assert await _settle(pilot, app, lambda: b.status is TaskStatus.ACTIVE), (
-            "completing the dependency must unblock b"
+        await wait_until(
+            lambda: b.status is TaskStatus.ACTIVE,
+            pilot=pilot,
+            what="completing the dependency must unblock b",
         )
         assert "Dependencies satisfied" in " ".join(e.text for e in b.events)
 
@@ -96,7 +70,11 @@ async def test_block_service_event_emitted_once(app: DrCodeApp) -> None:
         for _ in range(3):
             app._advance()
             await pilot.pause(0.1)
-        await _settle(pilot, app, lambda: a.status is TaskStatus.ACTIVE)
+        await wait_until(
+            lambda: a.status is TaskStatus.ACTIVE,
+            pilot=pilot,
+            what="runnable task becomes active",
+        )
         texts = [e.text for e in b.events]
         assert sum("Task waits" in t for t in texts) == 1
         assert any("#" + a.id in t and "not completed" in t for t in texts)
@@ -139,7 +117,11 @@ async def test_settled_notification_reports_blocked_queue(
         # attempt): the queue settles with both tasks waiting.
         a.pending_input.clear()
         app._advance()
-        await _settle(pilot, app, lambda: b.id in app._dep_gate)
+        await wait_until(
+            lambda: b.id in app._dep_gate,
+            pilot=pilot,
+            what="the task enters the dependency gate",
+        )
         app._notifications_primed = True
         app._advance()
         await pilot.pause(0.2)
@@ -182,8 +164,10 @@ async def test_gate_catches_dependent_entering_queue_mid_git_check(
         app.manager.set_dependencies(c.id, [dep.id])
         app.manager.set_dependencies(b.id, [dep.id])
         app._advance()
-        assert await _settle(pilot, app, lambda: dep.status is TaskStatus.ACTIVE), (
-            "the dependency task itself must be promoted"
+        await wait_until(
+            lambda: dep.status is TaskStatus.ACTIVE,
+            pilot=pilot,
+            what="the dependency task itself must be promoted",
         )
         assert c.status is TaskStatus.QUEUED
         assert b.status is TaskStatus.DRAFT
@@ -197,8 +181,10 @@ async def test_gate_catches_dependent_entering_queue_mid_git_check(
 
         monkeypatch.setattr(app, "_dep_gate_sync", gate_while_draft_finishes)
         app._advance()
-        assert await _settle(pilot, app, lambda: b.id in app._dep_gate), (
-            "the gate must notice the newcomer and record why it waits"
+        await wait_until(
+            lambda: b.id in app._dep_gate,
+            pilot=pilot,
+            what="the gate must notice the newcomer and record why it waits",
         )
         assert b.status is TaskStatus.QUEUED, (
             "a dependent that entered the queue mid-check must not be promoted"
@@ -303,10 +289,6 @@ async def test_sidebar_shows_lock_marker_on_blocked_task(app: DrCodeApp) -> None
 # -- integration: mergedness under worktree isolation -------------------------------
 
 
-def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
-
-
 async def test_mergedness_gate_with_real_git(project_root: Path) -> None:
     """Under worktree isolation a COMPLETED dependency with unmerged
     commits still blocks; a manual `git merge drcode/<dep>` unblocks the
@@ -337,8 +319,10 @@ async def test_mergedness_gate_with_real_git(project_root: Path) -> None:
         _git(project_root, "commit", "-q", "-m", "work")
         _git(project_root, "checkout", "-")
         app._advance()
-        assert await _settle(pilot, app, lambda: b.id in app._dep_gate), (
-            "unmerged dependency work must block b"
+        await wait_until(
+            lambda: b.id in app._dep_gate,
+            pilot=pilot,
+            what="unmerged dependency work must block b",
         )
         assert b.status is TaskStatus.QUEUED
         assert any("not merged" in e.text for e in b.events), [e.text for e in b.events]
@@ -346,8 +330,10 @@ async def test_mergedness_gate_with_real_git(project_root: Path) -> None:
         # The user merges by hand: the next promotion attempt unblocks b.
         _git(project_root, "merge", "-q", "--no-ff", f"drcode/{a.id}")
         app._advance()
-        assert await _settle(pilot, app, lambda: b.status is TaskStatus.ACTIVE), (
-            "manual merge must unblock the dependent"
+        await wait_until(
+            lambda: b.status is TaskStatus.ACTIVE,
+            pilot=pilot,
+            what="manual merge must unblock the dependent",
         )
 
 
@@ -423,16 +409,20 @@ async def test_agent_created_task_with_depends_on_stays_blocked(
         app.manager.set_hold(research_task.id, on=True)
 
         app._advance()
-        assert await _settle(pilot, app, lambda: a.status is TaskStatus.ACTIVE), (
-            "runnable dependency must be promoted"
+        await wait_until(
+            lambda: a.status is TaskStatus.ACTIVE,
+            pilot=pilot,
+            what="runnable dependency must be promoted",
         )
         assert b.status is TaskStatus.QUEUED
         assert b.id in app._dep_gate, "the gate must record why b waits"
 
         _complete(app, a)
         app._advance()
-        assert await _settle(pilot, app, lambda: b.status is TaskStatus.ACTIVE), (
-            "completing the dependency must unblock the agent-created task"
+        await wait_until(
+            lambda: b.status is TaskStatus.ACTIVE,
+            pilot=pilot,
+            what="completing the dependency must unblock the agent-created task",
         )
 
 

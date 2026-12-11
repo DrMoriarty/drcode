@@ -9,13 +9,18 @@ touch the developer's real configuration, and the repo's own `.env` /
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 import drcode.config as config_module
 import drcode.tools as tools_module
 from drcode.config import Config
+
+if TYPE_CHECKING:
+    from drcode.tui.app import DrCodeApp
 
 # Per-test timeout override for slow machines, mapped BEFORE any plugin's
 # pytest_configure runs (conftest is imported during option parsing, before
@@ -105,3 +110,49 @@ def manager(project_root: Path):
     from drcode.task_manager import TaskManager
 
     return TaskManager(project_root)
+
+
+# -- shared helpers (consolidated verbatim copies) -----------------------------------
+#
+# These used to be copied word-for-word across dozens of test files; the
+# single instances live here (fixtures resolve automatically, plain helpers
+# are imported via `from tests.conftest import ...`). Carriers with a
+# genuinely different body (extra fixture dependencies, another .gitignore
+# set, stdout-returning git runners) keep their local variants.
+
+
+def _git(root: Path, *args: str) -> None:
+    """Run a git command in `root`; a non-zero exit fails the calling test."""
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+
+
+@pytest.fixture
+def git_root(project_root: Path) -> Path:
+    """A project root that is a real git repository with one commit."""
+    _git(project_root, "init", "-q")
+    _git(project_root, "config", "user.email", "test@example.com")
+    _git(project_root, "config", "user.name", "Test")
+    (project_root / ".gitignore").write_text(".drcode/tasks/\n.drcode/worktrees/\n")
+    (project_root / "README.md").write_text("hello")
+    _git(project_root, "add", "-A")
+    _git(project_root, "commit", "-q", "-m", "init")
+    return project_root
+
+
+def _tool_names(ag) -> set[str]:
+    """Names of the tools registered on a built agent (private wiring)."""
+    return {t.name for t in ag._function_toolset.tools.values()}
+
+
+@pytest.fixture
+def fake_config() -> Config:
+    """A minimal no-network agent config pointing at the repo cwd."""
+    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
+
+
+@pytest.fixture
+def app(project_root: Path) -> DrCodeApp:
+    """The TUI app on a fresh project root (textual imported lazily)."""
+    from drcode.tui.app import DrCodeApp
+
+    return DrCodeApp(project_root)

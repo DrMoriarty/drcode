@@ -14,9 +14,6 @@ principle file degrades to a dropped entry, never a crash.
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
 from textual.widgets import Button, ListView, TextArea
 
 from drcode.models import PrincipleStatus, TaskKind
@@ -25,11 +22,6 @@ from drcode.tui.app import DrCodeApp
 from drcode.tui.principles_screen import PrinciplesScreen
 from drcode.tui.sidebar import TaskItem
 from tests.network_mocks import wait_until
-
-
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)
 
 
 async def _started(app: DrCodeApp, pilot) -> None:

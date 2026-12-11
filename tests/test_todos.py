@@ -27,16 +27,7 @@ from drcode.models import Task, TaskKind, TaskStatus, TodoItem
 from drcode.storage import Storage
 from drcode.tui.app import DrCodeApp
 from drcode.tui.todo_panel import TodoPanel
-
-
-@pytest.fixture
-def fake_config() -> Config:
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
-
-
-def _tool_names(ag) -> set[str]:
-    return {t.name for t in ag._function_toolset.tools.values()}
-
+from tests.conftest import _tool_names
 
 # -- tool registration per kind -------------------------------------------------
 

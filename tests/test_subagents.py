@@ -41,16 +41,8 @@ from drcode.subagents import (
 )
 from drcode.task_manager import TaskManager
 from drcode.tool_runtime import _run_tool
+from tests.conftest import _tool_names
 from tests.network_mocks import text_response
-
-
-@pytest.fixture
-def fake_config() -> Config:
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
-
-
-def _tool_names(ag) -> set[str]:
-    return {t.name for t in ag._function_toolset.tools.values()}
 
 
 def _description(ag, name: str) -> str:

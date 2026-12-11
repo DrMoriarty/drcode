@@ -11,16 +11,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from drcode.models import TaskStatus, VerificationStatus
 from drcode.task_manager import TaskManager
 from drcode.tui.app import DrCodeApp
-
-
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)
 
 
 def _to_testing(manager: TaskManager, task_id: str) -> None:

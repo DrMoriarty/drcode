@@ -6,17 +6,11 @@ The title-room calculation must reserve the separator cell — a title
 truncated to the full room used to fill the 1fr left widget exactly, so
 the mid cluster started flush against the ellipsis with no space."""
 
-import pytest
 from rich.cells import cell_len
 from textual.content import Content
 from textual.widgets import Static
 
 from drcode.tui.app import DrCodeApp
-
-
-@pytest.fixture
-def app(project_root) -> DrCodeApp:
-    return DrCodeApp(project_root)
 
 
 async def test_gap_between_truncated_title_and_date(app: DrCodeApp) -> None:

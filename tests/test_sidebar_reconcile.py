@@ -11,7 +11,6 @@ collapse/expand transitions.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from textual.widgets import ListView
@@ -19,11 +18,6 @@ from textual.widgets import ListView
 from drcode.models import TaskKind, TaskStatus, VerificationStatus
 from drcode.tui.app import DrCodeApp
 from drcode.tui.sidebar import TaskItem
-
-
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)
 
 
 def task_rows(app: DrCodeApp) -> list[TaskItem]:

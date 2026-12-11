@@ -39,6 +39,7 @@ from ..core.usage import (
     _is_deterministic_request_rejection,
     _is_retryable_network_error,
     _network_retry_delay,
+    format_turn_failure,
 )
 from ..description_linter import lint_draft_description
 from ..models import ImageAttachment, PendingInput, Task, TaskKind, TaskStatus
@@ -1894,8 +1895,26 @@ class PipelineAgentRunLayer(CoreState):
         rejection) additionally marks the task dead (the failed-queue
         rescue must never lift it back)."""
         # Persist the failure even for a superseded run: it happened, and
-        # the human must be able to see it.
-        self._show_event(task, f"{type(error).__name__}: {error}")
+        # the human must be able to see it. Known failure shapes get a
+        # human-readable explanation + facts first (kind="error"); the raw
+        # exception text is ALWAYS logged too, as a separate event — it is
+        # the material for bug reports and must never be lost. The
+        # specialized deterministic branches below (context overflow,
+        # request rejection) keep their own dedicated events — a generic
+        # HTTP-400 report on top of them would only duplicate.
+        specialized = _is_context_overflow_error(error) or (
+            _is_deterministic_request_rejection(error)
+        )
+        report = (
+            None if specialized else format_turn_failure(error, task.last_model_key)
+        )
+        if report is None:
+            self._show_event(task, f"{type(error).__name__}: {error}")
+        else:
+            explanation, facts = report
+            text = f"{explanation}\n{facts}" if facts else explanation
+            self._show_event(task, text, kind="error")
+            self._show_event(task, f"{type(error).__name__}: {error}")
         if self._agent_generations.get(task_id) == generation:
             # A mid-stream failure leaves a half-streamed orange preview
             # above the input: clear it, otherwise the stale fragments

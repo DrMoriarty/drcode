@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     # Type-only: the runtime imports happen inside the functions below so
@@ -139,6 +140,260 @@ def _is_deterministic_request_rejection(e: BaseException) -> bool:
         return False
     text = str(e).lower()
     return any(marker in text for marker in _DETERMINISTIC_REJECTION_MARKERS)
+
+
+# -- human-readable run-failure reports ------------------------------------------
+#
+# A non-network turn failure (pipeline_agent_run._agent_turn_failed) used to
+# surface only `"{type}: {error}"` — for a ContentFilterError that meant ~50
+# lines of raw provider JSON with not a single word about what happened or
+# what to do (incident #6c4b8bd3: the same research task died twice on the
+# same content filter, the user had to decode the JSON by hand). The
+# formatter below turns the known exception shapes into a short human
+# explanation plus the structured facts extracted from the error body; the
+# raw exception text is still logged as a SEPARATE second event — it is the
+# material for bug reports and must never be thrown away.
+
+
+def _first_response_dict(parsed: object) -> dict[str, Any] | None:
+    """First dict of a parsed body: a serialized ModelResponse body is a
+    JSON LIST of messages with the failed response first; some shapes put
+    a single object instead."""
+    if isinstance(parsed, Sequence) and not isinstance(parsed, (str, bytes, bytearray)):
+        for item in parsed:
+            if isinstance(item, dict):
+                return item
+        return None
+    if isinstance(parsed, dict):
+        return parsed
+    return None
+
+
+def _extract_response_facts(body: object) -> dict[str, Any]:
+    """Defensively extract the structured facts of a failed model response
+    from a normalized pydantic-ai error body.
+
+    ``UnexpectedModelBehavior.body`` carries the serialized ModelResponse
+    (a JSON string — a list of messages, the failed response first) with
+    provider_name/provider_url/model_name/finish_reason/usage/
+    provider_response_id. The shape is NOT contract-guaranteed across
+    providers and pydantic-ai versions: anything that does not parse or
+    match returns {} and the caller falls back to the raw exception text.
+    """
+    if isinstance(body, (bytes, bytearray)):
+        try:
+            body = body.decode()
+        except UnicodeDecodeError:
+            return {}
+    if isinstance(body, str):
+        try:
+            parsed: object = json.loads(body)
+        except (ValueError, TypeError):
+            return {}
+    elif isinstance(body, (dict, list)):
+        parsed = body
+    else:
+        return {}
+    response = _first_response_dict(parsed)
+    if response is None:
+        return {}
+    facts: dict[str, Any] = {}
+    for key, name in (
+        ("provider_name", "provider"),
+        ("provider_url", "provider_url"),
+        ("model_name", "model"),
+        ("finish_reason", "finish_reason"),
+        ("provider_response_id", "response_id"),
+    ):
+        value = response.get(key)
+        if isinstance(value, (str, int, float)) and value != "":
+            facts[name] = value
+    if "finish_reason" not in facts:
+        # Some providers do not fill the top-level finish_reason but do
+        # put the block reason into provider_details.
+        details = response.get("provider_details")
+        if isinstance(details, dict):
+            for key in ("finish_reason", "block_reason"):
+                if isinstance(details.get(key), str) and details[key]:
+                    facts["finish_reason"] = details[key]
+                    break
+    usage = response.get("usage")
+    if isinstance(usage, dict):
+        for key in ("input_tokens", "output_tokens"):
+            value = usage.get(key)
+            if isinstance(value, int):
+                facts[key] = value
+    return facts
+
+
+_FACT_LABELS: Mapping[str, str] = {
+    "provider": "provider",
+    "provider_url": "provider url",
+    "model": "model",
+    "finish_reason": "finish reason",
+    "response_id": "response id",
+    "status_code": "http status",
+    "hint": "hint",
+    "suggested_model_id": "did you mean",
+    "input_tokens": "input tokens",
+    "output_tokens": "output tokens",
+}
+
+
+def _render_facts(facts: Mapping[str, Any]) -> str:
+    """Structured facts as one `label: value` per line."""
+    return "\n".join(
+        f"{_FACT_LABELS[key]}: {facts[key]}" for key in _FACT_LABELS if key in facts
+    )
+
+
+def _model_key_note(model_key: str | None) -> str:
+    return f" The failing run used the model {model_key}." if model_key else ""
+
+
+def _fallback_attempt_line(attempt: Any) -> str:
+    from datetime import timedelta
+
+    model = getattr(attempt, "model_name", "?")
+    provider = getattr(attempt, "provider_name", None)
+    where = model + (f" ({provider})" if provider else "")
+    detail = getattr(attempt, "error", None)
+    if not detail:
+        duration = getattr(attempt, "duration", None)
+        seconds = duration.total_seconds() if isinstance(duration, timedelta) else None
+        detail = "response rejected" + (f" after {seconds:.0f}s" if seconds else "")
+    return f"{where}: {detail}".replace("\n", " ")
+
+
+def format_turn_failure(
+    error: Exception, model_key: str | None = None
+) -> tuple[str, str] | None:
+    """Human-readable report of a non-network agent turn failure.
+
+    Returns ``(explanation, facts)``: `explanation` is one human paragraph
+    of what happened and what to do next, `facts` — the structured facts
+    extracted from the exception (already multi-line or empty). ``None``
+    means there is nothing beyond the raw exception (unknown shape, or the
+    body did not parse) — the caller keeps the old behavior and logs the
+    raw text only. Every extraction is defensive on purpose: the body
+    format between providers is not guaranteed.
+    """
+    from pydantic_ai.exceptions import (
+        ContentFilterError,
+        FallbackExceptionGroup,
+        ModelHTTPError,
+        UnexpectedModelBehavior,
+    )
+
+    if isinstance(error, UnexpectedModelBehavior):
+        # ContentFilterError subclasses UnexpectedModelBehavior; both carry
+        # the serialized response in `body`.
+        facts = _extract_response_facts(getattr(error, "body", None))
+        if not facts:
+            # Body missing or unparseable: the report would be speculation
+            # on top of nothing — fall back to the raw text.
+            return None
+        if isinstance(error, ContentFilterError):
+            explanation = (
+                "The provider blocked the response with its content filter "
+                "— the request reached the model, but the answer was "
+                "refused before any text was generated. Retrying the same "
+                "history will most likely fail the same way: check the "
+                "last tool call right before the failure, or switch the "
+                "model/provider for this role."
+            )
+        else:
+            explanation = (
+                "The model responded in an unexpected way (a missing or "
+                "malformed answer). Retrying the same history will most "
+                "likely fail the same way: check the last tool call right "
+                "before the failure, or switch the model/provider for "
+                "this role."
+            )
+        output_tokens = facts.get("output_tokens")
+        if output_tokens == 0 and "input_tokens" in facts:
+            explanation += (
+                f" The request consumed {facts['input_tokens']} input "
+                f"tokens and produced 0 output tokens."
+            )
+        return explanation + _model_key_note(model_key), _render_facts(facts)
+
+    if isinstance(error, ModelHTTPError):
+        status = error.status_code
+        if status in (401, 403):
+            explanation = (
+                f"The model provider rejected the request with HTTP {status} "
+                "(authentication/authorization): check the API key and its "
+                "permissions for this provider in the model settings."
+            )
+        elif status == 402:
+            explanation = (
+                f"The model provider refused the request with HTTP {status} "
+                "(payment required): the account is out of credit or over "
+                "its quota — top it up or switch the model/provider for "
+                "this role."
+            )
+        elif status == 404:
+            explanation = (
+                f"The model provider returned HTTP {status}: the requested "
+                "model was not found — check the model id for this role "
+                "in the model settings."
+            )
+            if error.suggested_model_id:
+                explanation += (
+                    f" The provider suggests the model id '{error.suggested_model_id}'."
+                )
+        elif 500 <= status <= 599:
+            explanation = (
+                f"The model provider failed with HTTP {status} (server-side "
+                "error): this is usually transient — retrying or switching "
+                "the model/provider for this role are both reasonable."
+            )
+        else:
+            explanation = (
+                f"The model provider returned HTTP {status} for this "
+                "request. Check the error details below; if it is about "
+                "the request itself, fix the model/provider configuration "
+                "for this role."
+            )
+        if error.hint:
+            explanation += f" {error.hint}"
+        facts: dict[str, Any] = {"status_code": status}
+        if error.model_name:
+            facts["model"] = error.model_name
+        if error.hint:
+            facts["hint"] = error.hint
+        if error.suggested_model_id:
+            facts["suggested_model_id"] = error.suggested_model_id
+        return explanation + _model_key_note(model_key), _render_facts(facts)
+
+    if isinstance(error, FallbackExceptionGroup):
+        subs = list(getattr(error, "exceptions", None) or [])
+        attempts = list(getattr(error, "attempts", None) or [])
+        lines: list[str] = []
+        if attempts:
+            # One line per FallbackModel attempt, in order — with the
+            # recorded error text when the attempt raised.
+            lines = [_fallback_attempt_line(attempt) for attempt in attempts]
+        else:
+            for i, sub in enumerate(subs, 1):
+                text = " ".join(str(sub).split())[:500]
+                lines.append(f"{i}. {type(sub).__name__}: {text}")
+        if not lines:
+            return None
+        explanation = (
+            f"All {len(lines)} fallback model(s) failed — no provider "
+            "produced an acceptable response for this request. Each "
+            "attempt is listed below; fixing the first (primary) model "
+            "usually suffices."
+        )
+        return explanation + _model_key_note(model_key), "\n".join(lines)
+
+    # Unknown exception shape: still split the raw wall of text into a
+    # (truncated) headline event and the full raw dump event.
+    headline = " ".join(str(error).split())[:500]
+    explanation = f"{type(error).__name__}: {headline}"
+    return explanation + _model_key_note(model_key), ""
 
 
 def _in_outage(attempt: int) -> bool:

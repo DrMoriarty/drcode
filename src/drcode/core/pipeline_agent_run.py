@@ -280,6 +280,15 @@ class PipelineAgentRunLayer(CoreState):
         event, and the verdict stamp (`Task.sizer_verdict`) is set only
         on success so the next activation retries.
 
+        The attempt is bounded to ONE per activation — the activation's
+        FIRST run_agent entry, before any main-run token: re-entries into
+        the run of the same activation (network-retry resumes, outage
+        ticks, unfinished-attempt resumes) never size again, even with
+        the verdict stamp unset (a verdict arriving mid-run would park a
+        nearly-finished task — the #19647421 incident). Only a FRESH
+        activation (a non-unfinished promotion in _dispatch_promotions)
+        may attempt again.
+
         The call is served by the resolved CODING role's model (the
         connection the parent coding run itself uses), runs OUTSIDE the
         run's token budget like the tester/resolver rounds, and carries
@@ -303,6 +312,12 @@ class PipelineAgentRunLayer(CoreState):
             self.settings.task_sizer is not TaskSizerMode.ON
             or task.sizer_verdict is not None
             or task.kind is TaskKind.RESEARCH
+            # Same-activation re-entry (network-retry resume, outage tick,
+            # unfinished-attempt resume): the run already spent model
+            # requests — a verdict now would park it mid-work. One sizing
+            # attempt per activation, at the very start, never later.
+            or task.unfinished
+            or task.id in self._agent_sizer_attempted
         ):
             return
         description = self.manager.editable_condition(task.id)
@@ -323,6 +338,10 @@ class PipelineAgentRunLayer(CoreState):
             # No coding model selected anywhere: there is nothing to size
             # with (and the run itself will report the missing model).
             return
+        # The activation's one sizing attempt is spent HERE — before the
+        # model call, whatever its outcome (a failed call never retries
+        # within the same activation, only on the next one).
+        self._agent_sizer_attempted.add(task.id)
         try:
             agent = build_sizer_agent(
                 coding_config,
@@ -563,12 +582,14 @@ class PipelineAgentRunLayer(CoreState):
             await self._maybe_generate_title(task, role)
             # LLM task sizing (project setting task_sizer): also on the
             # FIRST activation only, immediately after the title
-            # generation — same exclusive worker, same "one bounded
-            # attempt per activation" rule. A split/clarify verdict parks
-            # the task BEFORE the run loop below consumes the pending
-            # input (the loop then never starts and the epilogue pauses
-            # on the question). Never fatal: the helper swallows its own
-            # failures.
+            # generation — same exclusive worker. One attempt per
+            # activation, strictly BEFORE the run loop consumes the
+            # pending input: a split/clarify verdict parks the task before
+            # a single main-run token is spent (the loop then never starts
+            # and the epilogue pauses on the question), and a re-entry into
+            # this activation's run (network-retry resume, outage tick,
+            # unfinished resume) never sizes again — see _maybe_size_task.
+            # Never fatal: the helper swallows its own failures.
             await self._maybe_size_task(task, role)
             (
                 root,

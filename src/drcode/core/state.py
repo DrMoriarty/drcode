@@ -846,6 +846,16 @@ class CoreState:
     # _emit_run_model_event): such a resume never changed the task's
     # status, so the plain "Model:" line is suppressed there. Session-only.
     _agent_retry_resumes: set[str]
+    # Task ids whose CURRENT activation already attempted the LLM task
+    # sizer (set by _maybe_size_task right before its model call):
+    # a re-entry into run_agent within the same activation (network-retry
+    # resume, outage tick, unfinished-attempt resume) must not size again —
+    # a split/clarify verdict is only meaningful BEFORE the first main-run
+    # token, so mid-activation re-entries never re-attempt even when the
+    # verdict stamp is unset. Cleared at the fresh-activation boundary
+    # (_dispatch_promotions of a non-unfinished task), so the next
+    # activation may retry a failed sizing. Session-only.
+    _agent_sizer_attempted: set[str]
     _net_retries_total: int
     # Failed-queue deadlock escape (see PipelineLayer._promote_failed_queue):
     # how many rescue rounds have fired this session and the earliest

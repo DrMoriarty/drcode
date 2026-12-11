@@ -102,6 +102,14 @@ def _ensure_agent_names() -> None:
             __getattr__(_name)
 
 
+# At most this many truncated-response salvage continuations per turn: the
+# salvage resume re-enters the model, and a model that hits the output-token
+# limit again mid-batch gets another recovery — bounded so a pathological
+# model cannot loop the run forever (past the bound the ordinary failure
+# path takes over).
+_MAX_TOOL_SALVAGE_ROUNDS = 3
+
+
 class PipelineAgentRunLayer(CoreState):
     def _input_delivery_hooks(self) -> InputDeliveryHooks:
         """Pipeline triggers for the agents' send_task_input tool: after a
@@ -387,6 +395,78 @@ class PipelineAgentRunLayer(CoreState):
         self.refresh_sidebar()
         self.refresh_status()
 
+    def _agent_deps(
+        self,
+        task_id: str,
+        role: AgentRole,
+        root: Any,
+        subagent_gate: Any,
+        web_fetch_gate: Any,
+        code_index: bool,
+        read_cache: Any,
+    ) -> Any:
+        """Build the coding agent's deps (shared by the main run and the
+        truncated-tool-call salvage continuation — both must see the same
+        gates, caches and usage wiring; see _run_agent_worker)."""
+        from ..agent_build import AgentDeps
+
+        return AgentDeps(
+            root=root,
+            manager=self.manager,
+            task_id=task_id,
+            scratch=scratch_dir(task_id),
+            subagent_gate=subagent_gate,
+            # The nested subagent runs touch this while the parent itself
+            # emits nothing during the delegation tool call (see
+            # drcode.subagents).
+            activity=partial(self._touch_activity, task_id),
+            # create_bug_report/create_feature_request/create_research_task
+            # create DRAFT tasks when the setting is on (the user finishes
+            # them in the editor).
+            agent_creates_drafts=self.settings.agent_creates_drafts,
+            # delegate_research subagents run on the project's
+            # `models["subagent"]` slot when one is set, else on THIS role's
+            # model: their usage folds into the per-day store under the
+            # subagent's OWN key in the first case, the parent's key in the
+            # second (see providers.subagent_usage_key and
+            # _record_session_usage).
+            record_usage=(
+                lambda u, _role=role, _tid=task_id: self._record_session_usage(
+                    u,
+                    *subagent_usage_key(
+                        self.config,
+                        _role,
+                        self.resolved_model_key(_role),
+                    ),
+                    task_id=_tid,
+                )
+            ),
+            # The research agent's web_fetch budget/policy for THIS run
+            # (None = the tool is not registered, see _prepare_agent_run).
+            web_fetch_gate=web_fetch_gate,
+            # The project's `unrestricted` web-fetch mode lifts the
+            # run_bash network guard for THIS run (any role — a
+            # project-level decision).
+            network_unrestricted=(
+                self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
+            ),
+            # The code-index decision for THIS run: the nested
+            # delegate_research subagents inherit it (they are the index's
+            # main beneficiaries).
+            code_index=code_index,
+            # Provider slot-wait visibility for the nested delegate_research
+            # runs (see _wait_announcer).
+            wait_announcer=self._wait_announcer(task_id, role),
+            # Pipeline triggers for the send_task_input tool (deliver extra
+            # input into a task this run created): restart the receiver's
+            # in-flight run and schedule _advance — the same two steps the
+            # TUI performs after a user send on an ACTIVE task.
+            input_hooks=self._input_delivery_hooks(),
+            # Per-run read_file dedup (created in _prepare_agent_run next to
+            # the gates).
+            read_cache=read_cache,
+        )
+
     async def _run_agent_worker(self, task_id: str) -> None:
         # The generation was stamped and the run registered by run_agent()
         # right before the spawn — read it, don't bump again: a second
@@ -411,10 +491,8 @@ class PipelineAgentRunLayer(CoreState):
         # check, the agent build and the compaction gates — uses it.
         role = self._task_role(task)
         from pydantic_ai import Agent
-        from pydantic_ai.exceptions import UsageLimitExceeded
+        from pydantic_ai.exceptions import IncompleteToolCall, UsageLimitExceeded
         from pydantic_ai.usage import UsageLimits
-
-        from ..agent_build import AgentDeps
 
         try:
             if not self.resolved_config(role).is_ready:
@@ -544,169 +622,151 @@ class PipelineAgentRunLayer(CoreState):
                     # in detection.
                     await self._maybe_compact(task)
                     history = resumable_history(task.messages)
-                    async with agent.iter(
-                        content,
-                        message_history=history,
-                        deps=AgentDeps(
-                            root=root,
-                            manager=self.manager,
-                            task_id=task_id,
-                            scratch=scratch_dir(task_id),
-                            subagent_gate=subagent_gate,
-                            # The nested subagent runs touch this while
-                            # the parent itself emits nothing during the
-                            # delegation tool call (see drcode.subagents).
-                            activity=partial(self._touch_activity, task_id),
-                            # create_bug_report/create_feature_request/
-                            # create_research_task
-                            # create DRAFT tasks when the setting is on
-                            # (the user finishes them in the editor).
-                            agent_creates_drafts=(self.settings.agent_creates_drafts),
-                            # delegate_research subagents run on the
-                            # project's `models["subagent"]` slot when one
-                            # is set, else on THIS role's model: their
-                            # usage folds into the per-day store under the
-                            # subagent's OWN key in the first case, the
-                            # parent's key in the second (see
-                            # providers.subagent_usage_key and
-                            # _record_session_usage).
-                            record_usage=(
-                                lambda u, _role=role, _tid=task_id: (
-                                    self._record_session_usage(
-                                        u,
-                                        *subagent_usage_key(
-                                            self.config,
-                                            _role,
-                                            self.resolved_model_key(_role),
-                                        ),
-                                        task_id=_tid,
-                                    )
-                                )
-                            ),
-                            # The research agent's web_fetch budget/policy
-                            # for THIS run (None = the tool is not
-                            # registered, see _prepare_agent_run).
-                            web_fetch_gate=web_fetch_gate,
-                            # The project's `unrestricted` web-fetch mode
-                            # lifts the run_bash network guard for THIS run
-                            # (any role — a project-level decision).
-                            network_unrestricted=(
-                                self.settings.web_fetch_mode
-                                is WebFetchMode.UNRESTRICTED
-                            ),
-                            # The code-index decision for THIS run: the
-                            # nested delegate_research subagents inherit
-                            # it (they are the index's main
-                            # beneficiaries).
-                            code_index=code_index,
-                            # Provider slot-wait visibility for the nested
-                            # delegate_research runs (see _wait_announcer).
-                            wait_announcer=self._wait_announcer(task_id, role),
-                            # Pipeline triggers for the send_task_input
-                            # tool (deliver extra input into a task this
-                            # run created): restart the receiver's
-                            # in-flight run and schedule _advance — the
-                            # same two steps the TUI performs after a user
-                            # send on an ACTIVE task.
-                            input_hooks=self._input_delivery_hooks(),
-                            # Per-run read_file dedup (created in
-                            # _prepare_agent_run next to the gates).
-                            read_cache=read_cache,
-                        ),
-                        usage_limits=UsageLimits(
-                            request_limit=self.config.request_limit,
-                            # Per-run ≈token budget (project setting
-                            # `run_token_limit`): a cumulative cap on the
-                            # run's total (input + output) tokens — the
-                            # money safety net against a runaway run.
-                            # Exhaustion raises UsageLimitExceeded, handled
-                            # as a graceful stop below (see
-                            # _agent_turn_budget_exhausted).
-                            total_tokens_limit=self.config.run_token_limit,
-                        ),
-                    ) as run:
-                        # Sync markers for the per-node re-render (below):
-                        # view_dirty — content was produced while the task
-                        # was off-screen, so the open chat view (if any) is
-                        # missing it; _chat_epoch mismatch — the user
-                        # switched views mid-node, and the switch-back
-                        # render covered only the persisted transcript.
-                        stream = NodeStreamView(
-                            self,
-                            task_id,
-                            record_tps=True,
-                            track_dirty=True,
-                        )
-                        synced_epoch = self._chat_epoch
-                        async for node in run:
-                            if Agent.is_model_request_node(node):
-                                stream.begin_node()
-                                async with node.stream(run.ctx) as node_stream:
-                                    try:
-                                        async for event in node_stream:
-                                            stream.feed(event)
-                                    finally:
-                                        # A mid-stream death (network error,
-                                        # abort) propagates out of the run
-                                        # loop, skipping the normal node
-                                        # end: stop the blocks' spinners
-                                        # here, or they keep animating
-                                        # through the retry backoff (and
-                                        # the outage wait).
-                                        stream.finish_node()
-                                self._agent_model_request_done(
-                                    task, task_id, run, consumed, content, role
-                                )
-                            elif Agent.is_call_tools_node(node):
-                                if await self._agent_tools_node(
-                                    task,
+                    # Truncated-tool-call salvage loop: when a response hits
+                    # the output-token limit mid-batch (IncompleteToolCall),
+                    # the valid calls of the batch are salvaged and executed
+                    # by a continuation run instead of losing the whole
+                    # response (see _salvage_truncated_tool_calls). Bounded:
+                    # a model that truncates AGAIN mid-salvage gets at most
+                    # _MAX_TOOL_SALVAGE_ROUNDS recoveries per turn, then the
+                    # ordinary failure path takes over.
+                    salvage_round = 0
+                    inject_parts: list[Any] | None = None
+                    while True:
+                        try:
+                            async with agent.iter(
+                                content if salvage_round == 0 else None,
+                                message_history=history,
+                                deps=self._agent_deps(
                                     task_id,
-                                    run_key,
-                                    node,
-                                    run,
                                     role,
-                                    stream,
-                                    generation,
-                                ):
-                                    # Mid-run compaction pause: the attempt
-                                    # is marked unfinished and resumed via a
-                                    # continuation turn (see the helper).
-                                    break
-                            # Keep the stored history current while the
-                            # turn runs: view_task() renders from
-                            # task.messages, so without a per-node snapshot
-                            # a switch away+back mid-turn shows the pre-turn
-                            # transcript and everything streamed before the
-                            # switch is lost from the history.
-                            self._persist_task_messages(task, run, generation)
-                    if run.result is not None:
-                        task.messages = serialize_messages(run.result.all_messages())
-                        self.manager.storage.save(task)
-                    if self.viewed_id == task_id and (
-                        stream.view_dirty or self._chat_epoch != synced_epoch
-                    ):
-                        # The streamed reasoning/assistant blocks are already
-                        # in the chat: re-rendering from the persisted
-                        # transcript after every node would remount the whole
-                        # (growing) history each time and freeze the UI for
-                        # seconds on fat transcripts. Do it only when the open
-                        # view is actually out of sync: content arrived while
-                        # the task was off-screen (view_dirty), or the user
-                        # switched views mid-node — the switch-back render
-                        # covered only the transcript persisted at the
-                        # previous node boundary. The rebuild itself goes
-                        # through the delta path: the streamed blocks are
-                        # reconciled against the (now persisted) timeline and
-                        # only the missing tail is appended.
-                        self.view_task(task_id)
-                        stream.view_dirty = False
-                        synced_epoch = self._chat_epoch
-                    # The turn went through: the network-retry budget for
-                    # this task starts over (and the failed-queue rescue
-                    # backoff with it — see the model-request branch above).
-                    # A count past the budget = the run was in outage mode:
-                    # announce the recovery before the reset.
-                    self._agent_turn_succeeded(task, task_id)
+                                    root,
+                                    subagent_gate,
+                                    web_fetch_gate,
+                                    code_index,
+                                    read_cache,
+                                ),
+                                usage_limits=UsageLimits(
+                                    request_limit=self.config.request_limit,
+                                    # Per-run ≈token budget (project setting
+                                    # `run_token_limit`): a cumulative cap on the
+                                    # run's total (input + output) tokens — the
+                                    # money safety net against a runaway run.
+                                    # Exhaustion raises UsageLimitExceeded, handled
+                                    # as a graceful stop below (see
+                                    # _agent_turn_budget_exhausted).
+                                    total_tokens_limit=self.config.run_token_limit,
+                                ),
+                            ) as run:
+                                # Sync markers for the per-node re-render (below):
+                                # view_dirty — content was produced while the task
+                                # was off-screen, so the open chat view (if any) is
+                                # missing it; _chat_epoch mismatch — the user
+                                # switched views mid-node, and the switch-back
+                                # render covered only the persisted transcript.
+                                stream = NodeStreamView(
+                                    self,
+                                    task_id,
+                                    record_tps=True,
+                                    track_dirty=True,
+                                )
+                                synced_epoch = self._chat_epoch
+                                async for node in run:
+                                    if Agent.is_model_request_node(node):
+                                        if inject_parts:
+                                            # Salvage continuation: the tools node
+                                            # built its results request — append the
+                                            # truncated calls' synthetic returns to
+                                            # THAT request, so the model sees the
+                                            # executed results AND the "truncated, not
+                                            # executed" reports in one tool-result
+                                            # message (no role-alternation wrinkle for
+                                            # providers that demand tool results
+                                            # directly after the assistant turn).
+                                            node.request.parts = list(
+                                                node.request.parts
+                                            ) + list(inject_parts)
+                                            inject_parts = None
+                                        stream.begin_node()
+                                        async with node.stream(run.ctx) as node_stream:
+                                            try:
+                                                async for event in node_stream:
+                                                    stream.feed(event)
+                                            finally:
+                                                # A mid-stream death (network error,
+                                                # abort) propagates out of the run
+                                                # loop, skipping the normal node
+                                                # end: stop the blocks' spinners
+                                                # here, or they keep animating
+                                                # through the retry backoff (and
+                                                # the outage wait).
+                                                stream.finish_node()
+                                        self._agent_model_request_done(
+                                            task, task_id, run, consumed, content, role
+                                        )
+                                    elif Agent.is_call_tools_node(node):
+                                        if await self._agent_tools_node(
+                                            task,
+                                            task_id,
+                                            run_key,
+                                            node,
+                                            run,
+                                            role,
+                                            stream,
+                                            generation,
+                                        ):
+                                            # Mid-run compaction pause: the attempt
+                                            # is marked unfinished and resumed via a
+                                            # continuation turn (see the helper).
+                                            break
+                                    # Keep the stored history current while the
+                                    # turn runs: view_task() renders from
+                                    # task.messages, so without a per-node snapshot
+                                    # a switch away+back mid-turn shows the pre-turn
+                                    # transcript and everything streamed before the
+                                    # switch is lost from the history.
+                                    self._persist_task_messages(task, run, generation)
+                            if run.result is not None:
+                                task.messages = serialize_messages(
+                                    run.result.all_messages()
+                                )
+                                self.manager.storage.save(task)
+                            if self.viewed_id == task_id and (
+                                stream.view_dirty or self._chat_epoch != synced_epoch
+                            ):
+                                # The streamed reasoning/assistant blocks are already
+                                # in the chat: re-rendering from the persisted
+                                # transcript after every node would remount the whole
+                                # (growing) history each time and freeze the UI for
+                                # seconds on fat transcripts. Do it only when the open
+                                # view is actually out of sync: content arrived while
+                                # the task was off-screen (view_dirty), or the user
+                                # switched views mid-node — the switch-back render
+                                # covered only the transcript persisted at the
+                                # previous node boundary. The rebuild itself goes
+                                # through the delta path: the streamed blocks are
+                                # reconciled against the (now persisted) timeline and
+                                # only the missing tail is appended.
+                                self.view_task(task_id)
+                                stream.view_dirty = False
+                                synced_epoch = self._chat_epoch
+                            # The turn went through: the network-retry budget for
+                            # this task starts over (and the failed-queue rescue
+                            # backoff with it — see the model-request branch above).
+                            # A count past the budget = the run was in outage mode:
+                            # announce the recovery before the reset.
+                            self._agent_turn_succeeded(task, task_id)
+                        except IncompleteToolCall as e:
+                            salvaged = self._salvage_truncated_tool_calls(task, run, e)
+                            if (
+                                salvaged is None
+                                or salvage_round >= _MAX_TOOL_SALVAGE_ROUNDS
+                            ):
+                                raise
+                            history, inject_parts = salvaged
+                            salvage_round += 1
+                            continue
+                        break  # the turn is over (completed, or paused by a gate)
                 except asyncio.CancelledError:
                     # Interrupted (abort, nudge, or a newer run taking over).
                     # The consumed prompt is NOT re-queued — it stays in the
@@ -1551,6 +1611,66 @@ class PipelineAgentRunLayer(CoreState):
         self._agent_net_retry_at.pop(task_id, None)
         self._failed_queue_rounds = 0
         self._failed_queue_retry_at = 0.0
+
+    def _salvage_truncated_tool_calls(
+        self,
+        task: Task,
+        run: AgentRun[AgentDeps, str] | None,
+        error: Exception,
+    ) -> tuple[list[Any], list[Any]] | None:
+        """Build the truncated-tool-call salvage plan for the run that just
+        died with `IncompleteToolCall` (a response cut off by the model's
+        output-token limit in the middle of a parallel tool-call batch).
+
+        Returns (corrected_history, synthetic_returns) for the continuation
+        run — the valid calls of the batch will execute there, the truncated
+        ones are reported to the model as tool results ("cut off by the
+        output limit, NOT executed"; principle 717651f7: a degraded tool
+        failure degrades into a tool result + service event, never a silent
+        protocol hole). None when there is nothing to salvage (no valid call
+        in the truncated response, or the run state is unreadable): the
+        caller re-raises and the ordinary failure path handles the turn —
+        that is today's (pre-salvage) behavior, kept for a fully-garbage
+        truncated response.
+
+        The salvage fires ONLY on `IncompleteToolCall` — generation
+        truncation. ESC aborts, budget stops and stream failures keep their
+        own interrupt semantics untouched.
+        """
+        from ..transcript import salvage_truncated_tool_calls
+
+        if run is None:
+            return None
+        try:
+            messages = run.all_messages()
+        except Exception:  # noqa: BLE001 - state may be mid-teardown after cancel
+            return None
+        plan = salvage_truncated_tool_calls(messages)
+        if plan is None:
+            return None
+        history, returns = plan
+        from pydantic_ai.messages import ToolCallPart
+
+        tail_response = history[-1]
+        salvaged_names = sorted(
+            {
+                part.tool_name
+                for part in getattr(tail_response, "parts", [])
+                if isinstance(part, ToolCallPart)
+            }
+        )
+        dropped_names = sorted({part.tool_name for part in returns})
+        self._show_event(
+            task,
+            f"{type(error).__name__}: a model response was cut off by the "
+            "output-token limit mid-tool-call. Salvaging: "
+            f"{len(salvaged_names)} valid call(s) "
+            f"({', '.join(salvaged_names) or '?'}) execute now; "
+            f"{len(returns)} truncated call(s) "
+            f"({', '.join(dropped_names) or '?'}) are reported back to the "
+            "model as not executed.",
+        )
+        return history, returns
 
     def _agent_turn_cancelled(
         self,

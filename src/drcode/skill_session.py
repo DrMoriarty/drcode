@@ -671,6 +671,8 @@ class SkillInstallSession:
         from pydantic_ai.exceptions import UsageLimitExceeded
         from pydantic_ai.usage import UsageLimits
 
+        from . import agent_model  # lazy seam — no pydantic_ai at cold start
+
         self.deps.emit(
             "system",
             f"Session limits: {self.max_steps} model requests, "
@@ -681,6 +683,7 @@ class SkillInstallSession:
             result = await agent.run(
                 self._user_prompt(),
                 deps=self.deps,
+                model_settings=agent_model.base_model_settings(self._config),
                 usage_limits=UsageLimits(
                     request_limit=self.max_steps,
                     total_tokens_limit=self.max_tokens,

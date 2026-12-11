@@ -164,6 +164,7 @@ def copy_task_settings(dst: ProjectSettings, src: ProjectSettings) -> None:
         role: list(names) for role, names in src.skills_enabled.items()
     }
     dst.mcp_enabled = src.mcp_enabled
+    dst.hard_sandbox = src.hard_sandbox
 
 
 def _parse_host_list(text: str) -> list[str]:
@@ -764,6 +765,21 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
                             value=d.mcp_enabled,
                             toggle_id="ts-mcp-enabled",
                         )
+                with Horizontal(classes="ts-row"):
+                    with Vertical(classes="ts-col"):
+                        yield ToggleRow(
+                            "Hard sandbox",
+                            value=d.hard_sandbox,
+                            toggle_id="ts-hard-sandbox",
+                        )
+                    with Vertical(classes="ts-col"):
+                        yield Label(
+                            "Runs the agents' tool layer in the hardened "
+                            "sandbox mode (stage 1 — the flag only; the "
+                            "tool and OS layers of the chain activate in "
+                            "their own stages)",
+                            classes="ts-label",
+                        )
                 yield Label("Principles digest", classes="ts-section")
                 yield Label("Principles digest", classes="ts-label")
                 with Horizontal(classes="ts-row"):
@@ -860,6 +876,7 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
         self._set_select("#ts-retention", d.completed_retention)
         self._set_toggle("#ts-keep-awake", d.keep_awake)
         self._set_toggle("#ts-mcp-enabled", d.mcp_enabled)
+        self._set_toggle("#ts-hard-sandbox", d.hard_sandbox)
         self._set_select("#ts-principles-mode", d.principles_mode)
         changed = {
             "#ts-isolation": d.task_isolation is not o.task_isolation,
@@ -872,6 +889,7 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
             "#ts-retention": d.completed_retention is not o.completed_retention,
             "#ts-keep-awake": d.keep_awake != o.keep_awake,
             "#ts-mcp-enabled": d.mcp_enabled != o.mcp_enabled,
+            "#ts-hard-sandbox": d.hard_sandbox != o.hard_sandbox,
             "#ts-principles-mode": d.principles_mode is not o.principles_mode,
         }
         for selector, is_changed in changed.items():
@@ -999,6 +1017,12 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
     def _mcp_enabled_changed(self, event: RadioButton.Changed) -> None:
         if event.value != self._draft.mcp_enabled:
             self._draft.mcp_enabled = event.value
+            self._refresh()
+
+    @on(RadioButton.Changed, "#ts-hard-sandbox")
+    def _hard_sandbox_changed(self, event: RadioButton.Changed) -> None:
+        if event.value != self._draft.hard_sandbox:
+            self._draft.hard_sandbox = event.value
             self._refresh()
 
     @on(Select.Changed, "#ts-principles-mode")

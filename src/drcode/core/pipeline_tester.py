@@ -477,6 +477,9 @@ class PipelineTesterLayer(CoreState):
                 network_unrestricted=(
                     self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
                 ),
+                # The project's hard-sandbox flag for this round (see
+                # AgentDeps): at the OFF default nothing changes.
+                hard_sandbox=self.settings.hard_sandbox,
                 # Pipeline triggers for the tester's send_task_input tool
                 # (extra input into a bug report the tester created) — see
                 # _input_delivery_hooks.

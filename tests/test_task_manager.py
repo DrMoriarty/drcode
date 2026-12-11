@@ -1487,6 +1487,25 @@ def test_missing_dep_task_does_not_block_promotion(manager: TaskManager) -> None
     assert manager.promote_next() is b
 
 
+def test_promote_next_rechecks_status_blocked_at_activation(
+    manager: TaskManager,
+) -> None:
+    """The stale-snapshot race: the caller's `blocked` set was built before
+    the dependent entered the queue (a draft converted by finish_draft
+    while the gate's git check ran off the loop) — promote_next must not
+    activate it just because it is absent from the snapshot."""
+    a = manager.create("a", "x")
+    a.pending_input.clear()  # queued, no input: not promotable
+    b = manager.create("b", "x")
+    manager.set_dependencies(b.id, [a.id])
+    manager.send(b.id, "do b")  # b queued with pending_input
+    # blocked=set() — a snapshot that predates b's queue entry.
+    assert manager.promote_next(blocked=set()) is None
+    assert b.status is TaskStatus.QUEUED
+    _complete(manager, a.id)
+    assert manager.promote_next(blocked=set()) is b
+
+
 def test_blocked_tasks_sink_below_runnable_in_queue(manager: TaskManager) -> None:
     c = manager.create("c", "x")  # runnable, oldest
     a = manager.create("a", "x")

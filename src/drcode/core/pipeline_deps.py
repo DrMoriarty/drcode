@@ -55,6 +55,22 @@ class PipelineDepsLayer(CoreState):
             # dismantled in the meantime — nothing below may touch the
             # DOM (service events, refreshes) or the pipeline.
             return
+        # The snapshot above is stale by the time the git check returns: a
+        # draft may have been converted by finish_draft (its brief delivered
+        # by send_task_input) or an external task picked up by
+        # reload_new_tasks while the check was in flight. Rebuild from the
+        # live queue, and git-check any dependency ids the first pass never
+        # saw — otherwise a newcomer would be matched by promote_next
+        # against an outdated `blocked` set (promote_next re-checks the
+        # status half itself; the mergedness half needs this second pass).
+        live = [t for t in self.manager.queued() if t.depends_on]
+        fresh_ids = sorted({d for t in live for d in t.depends_on} - set(dep_ids))
+        if fresh_ids:
+            extra_unmerged, _ = await asyncio.to_thread(self._dep_gate_sync, fresh_ids)
+            if not self.host.host_active:
+                return
+            unmerged = unmerged | extra_unmerged
+        queued = live
         # The git calls ran in a thread — the pipeline may have moved on
         # (a tester round started/ended, a review is in flight): re-check
         # the gates _advance() enforces synchronously before dispatching

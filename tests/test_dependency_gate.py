@@ -165,6 +165,47 @@ async def test_promote_failed_queue_respects_blocked(app: DrCodeApp) -> None:
         assert b.id in app._agent_failed
 
 
+async def test_gate_catches_dependent_entering_queue_mid_git_check(
+    app: DrCodeApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stale-snapshot race, end to end: a draft with depends_on is
+    converted by finish_draft (brief already waiting in pending_input)
+    while the gate's off-loop git check is in flight — it is absent from
+    the worker's `queued` snapshot, so the pre-fix promote_next match
+    activated it despite its unfinished dependency. The re-checked gate
+    must keep it queued."""
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        dep = app.manager.create("dep", "do dep")
+        c = app.manager.create("chained first", "do c")
+        b = app.manager.create("chained second", "do b", draft=True)
+        app.manager.set_dependencies(c.id, [dep.id])
+        app.manager.set_dependencies(b.id, [dep.id])
+        app._advance()
+        assert await _settle(pilot, app, lambda: dep.status is TaskStatus.ACTIVE), (
+            "the dependency task itself must be promoted"
+        )
+        assert c.status is TaskStatus.QUEUED
+        assert b.status is TaskStatus.DRAFT
+        real = app._dep_gate_sync
+
+        def gate_while_draft_finishes(dep_ids: list[str]):
+            # Runs inside the worker's to_thread: the draft leaves DRAFT
+            # for QUEUED after the snapshot above was taken.
+            app.manager.finish_draft(b.id)
+            return real(dep_ids)
+
+        monkeypatch.setattr(app, "_dep_gate_sync", gate_while_draft_finishes)
+        app._advance()
+        assert await _settle(pilot, app, lambda: b.id in app._dep_gate), (
+            "the gate must notice the newcomer and record why it waits"
+        )
+        assert b.status is TaskStatus.QUEUED, (
+            "a dependent that entered the queue mid-check must not be promoted"
+        )
+        assert c.status is TaskStatus.QUEUED
+
+
 # -- TUI: the new-task form field ---------------------------------------------------
 
 

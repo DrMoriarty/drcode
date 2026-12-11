@@ -74,6 +74,7 @@ from .tool_runtime import (
     _run_tool,
     _run_tool_logged,
     attach_batch_guard,
+    hard_sandbox_enabled,
 )
 from .transcript import _context_status, ctx_context_tokens
 from .web_fetch import (
@@ -391,6 +392,26 @@ async def _read_file_via_cache(
         current_usage=current_usage,
         max_context_tokens=config.max_context_tokens,
         compaction_threshold=config.compaction_threshold,
+        # Hard sandbox: reads are confined to the write perimeter.
+        hard_sandbox=hard_sandbox_enabled(deps),
+        extra_writable=deps.scratch,
+    )
+
+
+async def _glob_files_via_deps(
+    deps: AgentDeps | TesterDeps | ResolverDeps, pattern: str
+) -> list[str]:
+    """The shared body of the coding/tester/resolver glob_files tools: a
+    hard-sandbox refusal is logged as a service event and handed back as a
+    retry prompt (`_run_tool_logged`)."""
+    return await _run_tool_logged(
+        deps,
+        "glob_files",
+        tools.glob_files,
+        deps.root,
+        pattern,
+        hard_sandbox=hard_sandbox_enabled(deps),
+        extra_writable=deps.scratch,
     )
 
 
@@ -915,7 +936,7 @@ def build_agent(
     @agent.tool
     async def glob_files(ctx: RunContext[AgentDeps], pattern: str) -> list[str]:
         """Find files by glob pattern relative to project root, e.g. 'src/**/*.py'."""
-        return await _run_tool(tools.glob_files, ctx.deps.root, pattern)
+        return await _glob_files_via_deps(ctx.deps, pattern)
 
     @agent.tool
     async def grep_search(
@@ -1876,7 +1897,7 @@ def build_tester_agent(
     @agent.tool
     async def glob_files(ctx: RunContext[TesterDeps], pattern: str) -> list[str]:
         """Find files by glob pattern relative to project root, e.g. 'src/**/*.py'."""
-        return await _run_tool(tools.glob_files, ctx.deps.root, pattern)
+        return await _glob_files_via_deps(ctx.deps, pattern)
 
     @agent.tool
     async def grep_search(
@@ -2222,7 +2243,7 @@ def _resolver_shared_tools(agent: Agent[ResolverDeps, str], config: Config) -> N
     @agent.tool
     async def glob_files(ctx: RunContext[ResolverDeps], pattern: str) -> list[str]:
         """Find files by glob pattern relative to project root, e.g. 'src/**/*.py'."""
-        return await _run_tool(tools.glob_files, ctx.deps.root, pattern)
+        return await _glob_files_via_deps(ctx.deps, pattern)
 
     @agent.tool
     async def grep_search(

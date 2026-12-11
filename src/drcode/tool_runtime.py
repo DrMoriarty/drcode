@@ -253,6 +253,15 @@ def network_unrestricted(deps: AgentDeps | TesterDeps | ResolverDeps) -> bool:
     return bool(getattr(deps, "network_unrestricted", False))
 
 
+def hard_sandbox_enabled(deps: AgentDeps | TesterDeps | ResolverDeps) -> bool:
+    """Whether this run's file tools are confined to the jail perimeter.
+
+    Mirrors the project's `hard_sandbox` setting (stamped onto every dep
+    shape like `network_unrestricted`). Off by default and for dep shapes
+    that never carry the field."""
+    return bool(getattr(deps, "hard_sandbox", False))
+
+
 async def _run_bash_logged(
     deps: AgentDeps | TesterDeps | ResolverDeps,
     root: Path,
@@ -276,6 +285,9 @@ async def _run_bash_logged(
             # network guard (any host, redirect flags included) — see
             # `network_unrestricted`.
             network_unrestricted=network_unrestricted(deps),
+            # Hard sandbox: redirect targets and the extra writing commands
+            # must stay inside the perimeter (see `tools.check_command`).
+            hard_sandbox=hard_sandbox_enabled(deps),
         )
     except PathViolation as e:
         log_violation(deps, "run_bash", str(e))

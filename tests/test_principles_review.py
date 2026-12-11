@@ -26,17 +26,9 @@ from drcode.config import Config
 from drcode.models import PrincipleStatus, TaskKind, TaskStatus
 from drcode.principles import PrincipleStore
 from drcode.service_events import log_service_event
+from tests.conftest import _tool_names
 
 ARCH = ".drcode/architecture"
-
-
-@pytest.fixture
-def fake_config() -> Config:
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
-
-
-def _tool_names(ag) -> set[str]:
-    return {t.name for t in ag._function_toolset.tools.values()}
 
 
 def _instructions_text(ag) -> str:

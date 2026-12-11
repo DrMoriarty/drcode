@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 from textual.widgets import Static
 
 from drcode.models import TaskStatus
@@ -21,11 +20,6 @@ from drcode.tui.state import DrCodeState
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\nfake-image-data-for-tests"
 JPEG_BYTES = b"\xff\xd8\xff\xe0fake-jpeg-data"
-
-
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)
 
 
 def _staged(name: str = "shot.png", data: bytes = PNG_BYTES) -> StagedImage:

@@ -43,12 +43,6 @@ from drcode.tui.setup_wizard import (
 
 from .network_mocks import wait_until
 
-
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)
-
-
 # -- helpers ------------------------------------------------------------------
 
 

@@ -42,10 +42,6 @@ from drcode.skills import (
 )
 
 
-def fake_config() -> Config:
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
-
-
 def _instructions_text(ag) -> str:
     return "\n".join(
         si.instruction for si in ag._instructions if isinstance(si.instruction, str)
@@ -516,9 +512,9 @@ def test_prompt_block_budget_omits_tail(tmp_path: Path) -> None:
 # -- agent wiring ---------------------------------------------------------------------------
 
 
-def test_build_agent_injects_skills_block() -> None:
+def test_build_agent_injects_skills_block(fake_config: Config) -> None:
     block = f"# {SKILLS_BLOCK_HEADER}\n\n- **deploy** — Ships the build."
-    config = fake_config()
+    config = fake_config
     for kind in (TaskKind.FEATURE, TaskKind.BUG, TaskKind.RESEARCH):
         ag = build_agent(config, kind=kind, skills_block=block)
         assert SKILLS_BLOCK_HEADER in _instructions_text(ag)
@@ -527,8 +523,8 @@ def test_build_agent_injects_skills_block() -> None:
     assert SKILLS_BLOCK_HEADER not in _instructions_text(plain)
 
 
-def test_build_tester_agent_injects_skills_block() -> None:
-    config = fake_config()
+def test_build_tester_agent_injects_skills_block(fake_config: Config) -> None:
+    config = fake_config
     ag = build_tester_agent(config, skills_block="# Available skills\n\n- **t** — d")
     assert SKILLS_BLOCK_HEADER in _instructions_text(ag)
     assert SKILLS_BLOCK_HEADER not in _instructions_text(build_tester_agent(config))

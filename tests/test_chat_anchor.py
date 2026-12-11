@@ -10,9 +10,6 @@ blocks.ChatLog and chat_timeline.view_task.
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -25,11 +22,6 @@ from drcode.agent import serialize_messages
 from drcode.models import TaskEvent, TaskStatus
 from drcode.tui.app import DrCodeApp
 from drcode.tui.blocks import ChatLog
-
-
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)
 
 
 def _transcript(turns: int) -> list[dict]:

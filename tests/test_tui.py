@@ -60,12 +60,6 @@ from tests.network_mocks import (
     wait_until,
 )
 
-
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)
-
-
 # -- mounting ------------------------------------------------------------------
 
 

@@ -6,21 +6,12 @@ are REFUSED" keeps the model from using the network it may use)."""
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 from drcode.agent import build_agent, build_resolver_agent, build_tester_agent
 from drcode.config import Config
 from drcode.models import TaskKind
 
 RESTRICTED_SNIPPET = "external requests from bash are REFUSED"
 UNRESTRICTED_SNIPPET = "external requests from bash are ALLOWED"
-
-
-@pytest.fixture
-def fake_config() -> Config:
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
 
 
 def _run_bash_desc(agent, name: str = "run_bash") -> str:

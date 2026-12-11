@@ -2,17 +2,11 @@
 statusbar's second row: hidden while all three counters are zero, zero
 values dropped inside the fragment otherwise."""
 
-import pytest
 from textual.content import Content
 from textual.widgets import Static
 
 from drcode.models import Task
 from drcode.tui.app import DrCodeApp
-
-
-@pytest.fixture
-def app(project_root) -> DrCodeApp:
-    return DrCodeApp(project_root)
 
 
 def _prompt(text: str) -> dict:

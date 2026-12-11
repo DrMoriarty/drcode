@@ -43,26 +43,10 @@ from drcode.task_env import TaskEnvironment
 from drcode.task_manager import TaskManager
 from drcode.tui.actions import ActionsLayer
 from drcode.tui.app import DrCodeApp
+from tests.conftest import _git
 from tests.network_mocks import ScriptedState, text_response, wait_until
 
 # -- fixtures --------------------------------------------------------------------
-
-
-def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
-
-
-@pytest.fixture
-def git_root(project_root: Path) -> Path:
-    """A project root that is a real git repository with one commit."""
-    _git(project_root, "init", "-q")
-    _git(project_root, "config", "user.email", "test@example.com")
-    _git(project_root, "config", "user.name", "Test")
-    (project_root / ".gitignore").write_text(".drcode/tasks/\n.drcode/worktrees/\n")
-    (project_root / "README.md").write_text("hello")
-    _git(project_root, "add", "-A")
-    _git(project_root, "commit", "-q", "-m", "init")
-    return project_root
 
 
 def _save_settings(

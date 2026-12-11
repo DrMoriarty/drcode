@@ -1,15 +1,6 @@
-from pathlib import Path
-
-import pytest
-
 from drcode.agent import is_pending_retry
 from drcode.models import TaskStatus
 from drcode.tui.app import DrCodeApp
-
-
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)
 
 
 async def test_pending_comment_survives_view_switch(app: DrCodeApp) -> None:

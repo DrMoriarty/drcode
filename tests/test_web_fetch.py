@@ -64,6 +64,7 @@ from drcode.web_fetch import (
     web_fetch_policy,
     web_fetch_policy_for,
 )
+from tests.conftest import _tool_names
 
 # -- helpers --------------------------------------------------------------------
 
@@ -918,20 +919,11 @@ def test_run_web_fetch_budget_still_exhausts_after_refunds(
 # -- registration ----------------------------------------------------------------
 
 
-def _tool_names(agent) -> set[str]:
-    return {t.name for t in agent._function_toolset.tools.values()}
-
-
 def _description(agent, name: str) -> str:
     for tool in agent._function_toolset.tools.values():
         if tool.tool_def.name == name:
             return tool.tool_def.description or ""
     raise AssertionError(f"tool {name} is not registered")
-
-
-@pytest.fixture
-def fake_config() -> Config:
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
 
 
 def test_tool_absent_when_mode_off(fake_config: Config) -> None:

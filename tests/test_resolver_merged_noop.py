@@ -42,8 +42,7 @@ def configured_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DRCODE_BASE_URL", "http://127.0.0.1:1/v1")
 
 
-def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+from tests.conftest import _git
 
 
 def _rev_parse(root: Path, ref: str) -> str:

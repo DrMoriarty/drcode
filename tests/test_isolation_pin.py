@@ -31,7 +31,6 @@ Contract under test:
 from __future__ import annotations
 
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -42,10 +41,7 @@ from drcode.task_env import TaskEnvironment
 from drcode.task_manager import TaskManager
 
 # -- fixtures --------------------------------------------------------------------
-
-
-def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+from tests.conftest import _git
 
 
 @pytest.fixture

@@ -35,17 +35,9 @@ from drcode.settings import (
     ProjectSettings,
     task_settings_hints,
 )
+from tests.conftest import _tool_names
 
 ARCH = ".drcode/architecture"
-
-
-@pytest.fixture
-def fake_config() -> Config:
-    return Config(project_root=Path.cwd(), model="test-model", api_key="sk-test")
-
-
-def _tool_names(ag) -> set[str]:
-    return {t.name for t in ag._function_toolset.tools.values()}
 
 
 def _instructions_text(ag) -> str:

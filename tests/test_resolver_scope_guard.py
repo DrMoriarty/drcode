@@ -61,8 +61,7 @@ def real_resolver_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pr, "build_resolver_agent", build_resolver_agent)
 
 
-def _git(root: Any, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+from tests.conftest import _git
 
 
 @pytest.fixture

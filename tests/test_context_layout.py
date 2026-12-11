@@ -786,8 +786,3 @@ async def test_ctx_counter_shows_last_agent_transcript(app: DrCodeApp) -> None:
         app.refresh_task_status()
         await pilot.pause()
         assert "🧠" in str(right.render())
-
-
-@pytest.fixture
-def app(project_root: Path) -> DrCodeApp:
-    return DrCodeApp(project_root)

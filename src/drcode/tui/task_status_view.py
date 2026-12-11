@@ -9,6 +9,9 @@ the composition in ``ChatViewLayer``.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+
 from rich.cells import cell_len
 from rich.markup import escape
 from rich.text import Text
@@ -635,7 +638,13 @@ class TaskStatusLayer(DrCodeState):
         on the tester's, the latest resolver round on the resolver's —
         tabbed), plus the exact API figures and the whole-task cumulative
         usage. The tab of the active/last agent is selected (the same
-        selector the counter uses)."""
+        selector the counter uses).
+
+        The reports are built in a worker (see `_ctx_dialog_worker`):
+        assembling three full agents plus serializing the transcripts is
+        heavy and must not block the event loop; any failure on the way
+        degrades to a toast + service event, never kills the app
+        (principle 717651f7)."""
         task = self.viewed
         if task is None or self._new_task_mode:
             return
@@ -646,53 +655,77 @@ class TaskStatusLayer(DrCodeState):
         ):
             self.notify("Task has no context yet — no model request was made.")
             return
-        role = self._task_role(task)
-        dev, tester, resolver, usage, requests = task_reports(
-            task,
-            self.resolved_config(role),
-            self.resolved_config(AgentRole.TESTER),
-            self.resolved_config(AgentRole.RESOLVER),
-            role.value.upper(),
-            self.project_root,
-            live_tokens=self._live_ctx_tokens.get(task.id),
-            tester_live_tokens=self._live_ctx_tester.get(task.id),
-            resolver_live_tokens=self._live_ctx_resolver.get(task.id),
-            tester_allow_commit=self.settings.git_policy.tester.commits,
-            tester_allow_push=self.settings.git_policy.tester.pushes,
-            research_git=self.settings.git_policy.research,
-            subagent_limit=self._subagent_limit_for(role),
-            research_web_fetch=web_fetch_policy_for(self.settings, role),
-            # Mirror rule (§8.2): the counted tool schemas must match the
-            # real wiring — the code-index tools ride the dev, tester and
-            # resolver reports when the mode is ON (the helper returns
-            # the same project decision for all three non-research
-            # roles).
-            code_index=self._code_index_tools_for(role),
-            # Mirror rule (§8.2): the run_bash network description follows
-            # the project's `unrestricted` web-fetch mode.
-            network_unrestricted=(
-                self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
-            ),
-            # The goals data for the dev report's dynamic-instructions line:
-            # the roadmap block needs the active list, the per-task block
-            # the goal behind task.goal_id (None when absent/deleted).
-            active_goals=self.manager.goals.active(),
-            linked_goal=(
-                self.manager.goals.goals.get(task.goal_id)
-                if task.goal_id is not None
-                else None
-            ),
+        self.run_worker(
+            self._ctx_dialog_worker(task),
+            exclusive=True,
+            group="ctx-dialog",
+            exit_on_error=False,
         )
-        agent, _ = self._agent_ctx(task)
-        self.push_screen(
-            ContextDialog(
-                [
-                    (AGENT_DEV, dev),
-                    (AGENT_TESTER, tester),
-                    (AGENT_RESOLVER, resolver),
-                ],
-                usage,
-                requests,
-                default_agent=agent,
+
+    async def _ctx_dialog_worker(self, task: Task) -> None:
+        """Build the task's context reports off the event loop, then open
+        the dialog. `task_reports` assembles three full agents (tool
+        schemas, prompts) and serializes the whole transcripts — a heavy
+        synchronous job, run in a thread here. Everything is wrapped: a
+        failure (e.g. a hand-edited config the resolver let through)
+        shows an error toast and logs a service event instead of
+        crashing the run."""
+        try:
+            role = self._task_role(task)
+            dev, tester, resolver, usage, requests = await asyncio.to_thread(
+                task_reports,
+                task,
+                self.resolved_config(role),
+                self.resolved_config(AgentRole.TESTER),
+                self.resolved_config(AgentRole.RESOLVER),
+                role.value.upper(),
+                self.project_root,
+                live_tokens=self._live_ctx_tokens.get(task.id),
+                tester_live_tokens=self._live_ctx_tester.get(task.id),
+                resolver_live_tokens=self._live_ctx_resolver.get(task.id),
+                tester_allow_commit=self.settings.git_policy.tester.commits,
+                tester_allow_push=self.settings.git_policy.tester.pushes,
+                research_git=self.settings.git_policy.research,
+                subagent_limit=self._subagent_limit_for(role),
+                research_web_fetch=web_fetch_policy_for(self.settings, role),
+                # Mirror rule (§8.2): the counted tool schemas must match the
+                # real wiring — the code-index tools ride the dev, tester and
+                # resolver reports when the mode is ON (the helper returns
+                # the same project decision for all three non-research
+                # roles).
+                code_index=self._code_index_tools_for(role),
+                # Mirror rule (§8.2): the run_bash network description follows
+                # the project's `unrestricted` web-fetch mode.
+                network_unrestricted=(
+                    self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
+                ),
+                # The goals data for the dev report's dynamic-instructions line:
+                # the roadmap block needs the active list, the per-task block
+                # the goal behind task.goal_id (None when absent/deleted).
+                active_goals=self.manager.goals.active(),
+                linked_goal=(
+                    self.manager.goals.goals.get(task.goal_id)
+                    if task.goal_id is not None
+                    else None
+                ),
             )
-        )
+            agent, _ = self._agent_ctx(task)
+            self.push_screen(
+                ContextDialog(
+                    [
+                        (AGENT_DEV, dev),
+                        (AGENT_TESTER, tester),
+                        (AGENT_RESOLVER, resolver),
+                    ],
+                    usage,
+                    requests,
+                    default_agent=agent,
+                )
+            )
+        except Exception as error:  # noqa: BLE001 — degrade, never kill the run
+            self.notify(
+                "Context dialog failed — details in the service events.",
+                severity="error",
+            )
+            with contextlib.suppress(Exception):
+                self._show_event(task, f"Context dialog failed: {error!r}")

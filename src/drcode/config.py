@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from pydantic import PrivateAttr
+from pydantic import PrivateAttr, field_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
@@ -260,6 +260,27 @@ class Config(BaseSettings):
     # its own `compaction_threshold`, which overrides this value for every
     # agent role the model is assigned to.
     compaction_threshold: int = 80
+
+    @field_validator("compaction_threshold", mode="before")
+    @classmethod
+    def _compaction_threshold_fallback(cls, value: object) -> object:
+        """None / garbage in a hand-edited json degrades to the default 80
+        instead of failing the whole config load (principle 0c5910b6): the
+        models.json.example seed shows a null `compaction_threshold` inside
+        a model entry, and the key is easily copied to the top level of
+        drcode.json. Every consumer clamps the value with
+        min(max(..., 1), 100), so out-of-range ints stay legal here."""
+        if isinstance(value, bool):
+            return 80
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str):
+            try:
+                return int(value)
+            except ValueError:
+                return 80
+        return 80
+
     # Cap on model turns (model responses acted upon) per agent/tester run —
     # pydantic-ai's UsageLimits.request_limit. Its built-in default of 50 is
     # too low for coding tasks, so drcode raises it; set to null to disable

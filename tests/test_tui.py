@@ -1114,6 +1114,40 @@ async def test_view_task_same_task_delta_appends_without_wipe(app: DrCodeApp) ->
         assert "snapshot committed" in str(log.children[-1].render())
 
 
+async def test_ctx_dialog_failure_degrades_not_crashes(
+    app: DrCodeApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure while building the context reports (click on the context
+    counter) degrades to an error toast + a service event — the app and
+    the run survive (principle 717651f7); the dialog just does not open."""
+    import drcode.tui.task_status_view as tsv
+
+    def boom(*args: object, **kwargs: object) -> object:
+        raise TypeError("'>' not supported between NoneType and int")
+
+    monkeypatch.setattr(tsv, "task_reports", boom)
+    from drcode.tui.ctx_dialog import ContextDialog
+
+    task = app.manager.create("ctx-crash", "prompt")
+    task.messages = _fat_transcript(1)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.view_task(task.id)
+        await pilot.pause()
+        app.action_show_ctx_dialog()
+        for _ in range(50):
+            await pilot.pause()
+            if task.events and "Context dialog failed" in task.events[-1].text:
+                break
+        # The failure is logged as a service event (persisted).
+        assert task.events
+        assert task.events[-1].kind == "system"
+        assert "Context dialog failed" in task.events[-1].text
+        # The app is alive: no dialog pushed on top, the screen still there.
+        assert not isinstance(app.screen, ContextDialog)
+        assert app.query_one("#chat-log") is not None
+
+
 async def test_view_task_delta_skips_rebuild_when_nothing_new(app: DrCodeApp) -> None:
     task = app.manager.create("quiet task", "prompt")
     task.status = TaskStatus.COMPLETED

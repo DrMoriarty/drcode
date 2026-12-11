@@ -98,6 +98,26 @@ def test_corrupted_project_json_skipped(
     assert cfg.compaction_threshold == 20
 
 
+def test_null_or_garbage_compaction_threshold_degrades_to_default(
+    project_root: Path, user_config_dir: Path
+) -> None:
+    """`"compaction_threshold": null` in a hand-edited json (easily copied
+    from the models.json.example seed, where the key is a nullable per-MODEL
+    entry field) must degrade to the default 80 — not fail the whole config
+    load (principle 0c5910b6) and not blow up the `min(max(...))` consumers
+    downstream."""
+    _write_json(_project_config(project_root), {"compaction_threshold": None})
+    assert Config(project_root=project_root).compaction_threshold == 80
+    _write_json(_project_config(project_root), {"compaction_threshold": "junk"})
+    assert Config(project_root=project_root).compaction_threshold == 80
+    _write_json(_project_config(project_root), {"compaction_threshold": "65"})
+    assert Config(project_root=project_root).compaction_threshold == 65
+    # A legitimate int passes through untouched (out-of-range values are
+    # clamped by each consumer's min(max(..., 1), 100)).
+    _write_json(_project_config(project_root), {"compaction_threshold": 65})
+    assert Config(project_root=project_root).compaction_threshold == 65
+
+
 def test_corrupted_user_json_skipped(project_root: Path) -> None:
     config_module._USER_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     config_module.USER_CONFIG_FILE.write_text("not json")

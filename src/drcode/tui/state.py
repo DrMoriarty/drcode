@@ -106,6 +106,10 @@ class DrCodeState(CoreState, App[None]):
 
     def action_show_ctx_dialog(self) -> None: ...
 
+    # -- service events (implemented in ChatTimelineLayer) --------------------
+
+    def _show_event(self, task: Task, text: str, *, kind: str = "system") -> None: ...
+
     # -- MCP server (implemented in DrCodeApp, see drcode.mcp) ----------------
 
     def _sync_mcp_server(self) -> None: ...

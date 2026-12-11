@@ -616,8 +616,10 @@ def _include_matcher(glob: str) -> re.Pattern[str]:
 
     `*` matches any characters including directory separators, so '*.py'
     selects files at any depth; '**/' optionally spans directories, so
-    'src/**/*.py' selects every file under src/ at any depth. A glob cannot
-    produce an invalid regex (metacharacters are escaped), unlike a raw one.
+    'src/**/*.py' selects every file under src/ at any depth. A brace
+    group `{a,b}` is a union of literal alternatives (`src/**/*.{ts,vue}`
+    selects both extensions). A glob cannot produce an invalid regex
+    (metacharacters are escaped), unlike a raw one.
     """
     out: list[str] = []
     i = 0
@@ -631,6 +633,18 @@ def _include_matcher(glob: str) -> re.Pattern[str]:
         elif glob[i] == "?":
             out.append(".")
             i += 1
+        elif glob[i] == "{":
+            # Brace alternatives are literals (no glob magic inside):
+            # each is escaped and the group becomes a non-capturing
+            # union. An unbalanced `{` stays a literal character.
+            end = glob.find("}", i + 1)
+            if end == -1:
+                out.append(re.escape(glob[i]))
+                i += 1
+            else:
+                alts = glob[i + 1 : end].split(",")
+                out.append("(?:" + "|".join(re.escape(a) for a in alts) + ")")
+                i = end + 1
         else:
             out.append(re.escape(glob[i]))
             i += 1

@@ -1205,6 +1205,53 @@ def test_grep_search_include_prefix_and_magic_prunes(project_root: Path) -> None
     ]
 
 
+def test_grep_search_include_brace_union(project_root: Path) -> None:
+    (project_root / "a.ts").write_text("needle\n")
+    (project_root / "b.vue").write_text("needle\n")
+    (project_root / "c.css").write_text("needle\n")
+    (project_root / "src").mkdir()
+    (project_root / "src" / "d.ts").write_text("needle\n")
+    (project_root / "src" / "e.vue").write_text("needle\n")
+    # `include="src/**/*.{ts,vue}"` behaves as the union of the two masks.
+    assert grep_search(project_root, "needle", include="src/**/*.{ts,vue}") == [
+        "src/d.ts:1: needle",
+        "src/e.vue:1: needle",
+    ]
+    # `*` still spans directories inside the expanded alternatives.
+    assert grep_search(project_root, "needle", include="*.{ts,vue}") == [
+        "a.ts:1: needle",
+        "b.vue:1: needle",
+        "src/d.ts:1: needle",
+        "src/e.vue:1: needle",
+    ]
+
+
+def test_grep_search_include_brace_unbalanced_kept_literal(
+    project_root: Path,
+) -> None:
+    (project_root / "a.ts").write_text("needle\n")
+    (project_root / "b{ts,vue").write_text("needle\n")
+    # An unbalanced `{` stays a literal character: the file with the
+    # literal `{ts,vue` in its name matches, the plain one does not.
+    assert grep_search(project_root, "needle", include="*{ts,vue") == [
+        "b{ts,vue:1: needle"
+    ]
+
+
+def test_grep_search_include_no_brace_unchanged(project_root: Path) -> None:
+    (project_root / "a.py").write_text("needle\n")
+    (project_root / "src").mkdir()
+    (project_root / "src" / "b.py").write_text("needle\n")
+    # Masks without `{` behave exactly as before brace support.
+    assert grep_search(project_root, "needle", include="*.py") == [
+        "a.py:1: needle",
+        "src/b.py:1: needle",
+    ]
+    assert grep_search(project_root, "needle", include="src/b.py") == [
+        "src/b.py:1: needle"
+    ]
+
+
 def test_grep_search_include_prefix_file_siblings_safe(project_root: Path) -> None:
     # Magic right after a file name ("src/lib.p*"): the literal run is NOT cut
     # at the file name — the walk prunes only to the containing directory, so

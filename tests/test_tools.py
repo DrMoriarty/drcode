@@ -679,6 +679,65 @@ def test_glob_files_cap_200(project_root: Path) -> None:
     assert len(glob_files(project_root, "*.txt")) == 200
 
 
+def test_glob_files_brace_single_group(project_root: Path) -> None:
+    (project_root / "a.ts").write_text("x")
+    (project_root / "b.vue").write_text("x")
+    (project_root / "c.css").write_text("x")
+    assert glob_files(project_root, "*.{ts,vue}") == ["a.ts", "b.vue"]
+
+
+def test_glob_files_brace_with_recursive_glob(project_root: Path) -> None:
+    (project_root / "src").mkdir()
+    (project_root / "src" / "deep").mkdir()
+    (project_root / "src" / "a.ts").write_text("x")
+    (project_root / "src" / "deep" / "b.ts").write_text("x")
+    (project_root / "src" / "c.vue").write_text("x")
+    (project_root / "src" / "d.css").write_text("x")
+    assert glob_files(project_root, "src/**/*.{ts,vue}") == [
+        "src/a.ts",
+        "src/c.vue",
+        "src/deep/b.ts",
+    ]
+
+
+def test_glob_files_brace_cross_product(project_root: Path) -> None:
+    (project_root / "a1.txt").write_text("x")
+    (project_root / "a2.txt").write_text("x")
+    (project_root / "b1.txt").write_text("x")
+    (project_root / "b2.txt").write_text("x")
+    assert glob_files(project_root, "{a,b}{1,2}.txt") == [
+        "a1.txt",
+        "a2.txt",
+        "b1.txt",
+        "b2.txt",
+    ]
+
+
+def test_glob_files_no_brace_unchanged(project_root: Path) -> None:
+    (project_root / "src").mkdir()
+    (project_root / "src" / "a.py").write_text("x")
+    (project_root / "src" / "sub").mkdir()
+    (project_root / "src" / "sub" / "c.py").write_text("x")
+    (project_root / "literal{x,y}.py").write_text("x")
+    # No `{` in the pattern: exactly the pre-brace behavior. A literal
+    # `{...}` in a filename does not trigger expansion and a brace group
+    # in the pattern would not be expanded — checked via the unbalanced
+    # pattern test below.
+    assert glob_files(project_root, "src/**/*.py") == [
+        "src/a.py",
+        "src/sub/c.py",
+    ]
+    # Brace metacharacters stay literal in the pattern itself: `{ts,vue`
+    # (unbalanced) is passed to glob as-is and matches nothing.
+    assert glob_files(project_root, "*{ts,vue") == []
+
+
+def test_glob_files_brace_unbalanced_kept_literal(project_root: Path) -> None:
+    (project_root / "a.ts").write_text("x")
+    (project_root / "b.vue").write_text("x")
+    assert glob_files(project_root, "*{ts,vue") == []
+
+
 def test_grep_search_finds_lines(project_root: Path) -> None:
     (project_root / "code.py").write_text("def foo():\n    return 1\n# foo again\n")
     results = grep_search(project_root, r"foo")

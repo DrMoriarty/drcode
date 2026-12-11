@@ -567,9 +567,48 @@ def edit_file(
     return f"edited {path} ({len(edits)} edits applied):\n" + "\n".join(report)
 
 
+def _expand_braces(pattern: str) -> list[str]:
+    """Expand `{a,b,c}` alternatives into a list of literal glob patterns.
+
+    Cross-product over all brace groups (`src/**/*.{ts,vue}` -> two
+    patterns; `a{1,2}b{3,4}` -> four). Nested braces and escaped braces
+    are out of scope: a `{` with an unbalanced group is kept literally,
+    and patterns without `{` return unchanged — zero behavior change.
+    """
+    if "{" not in pattern:
+        return [pattern]
+    # Split on brace groups: segments between them plus the alternatives
+    # inside each `{...}` (a group with no closing `}` stays literal).
+    parts: list[list[str]] = []
+    buf: list[str] = []
+    i = 0
+    while i < len(pattern):
+        if pattern[i] == "{":
+            end = pattern.find("}", i + 1)
+            if end == -1:
+                buf.append(pattern[i:])
+                break
+            if buf:
+                parts.append(["".join(buf)])
+                buf = []
+            parts.append(pattern[i + 1 : end].split(","))
+            i = end + 1
+        else:
+            buf.append(pattern[i])
+            i += 1
+    if buf:
+        parts.append(["".join(buf)])
+    combos: list[str] = [""]
+    for options in parts:
+        combos = [c + opt for c in combos for opt in options]
+    return combos or [pattern]
+
+
 def glob_files(root: Path, pattern: str) -> list[str]:
-    matches = [p for p in root.glob(pattern) if p.is_file()]
-    return sorted(str(p.relative_to(root)) for p in matches)[:200]
+    results: set[Path] = set()
+    for sub in _expand_braces(pattern):
+        results.update(p for p in root.glob(sub) if p.is_file())
+    return sorted(str(p.relative_to(root)) for p in results)[:200]
 
 
 def _include_matcher(glob: str) -> re.Pattern[str]:

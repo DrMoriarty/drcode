@@ -295,6 +295,12 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         height: auto;
         color: $error;
     }
+    .ts-skill-checks {
+        width: auto;
+        height: auto;
+        /* Keep the stacked toggles hugging the row's right edge. */
+        align-horizontal: right;
+    }
     .ts-skill-check {
         width: auto;
         margin-left: 1;
@@ -1490,12 +1496,20 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
             name_col = Vertical(
                 Label(f"{skill.name} — {skill.source}", classes="ts-skill-name"),
                 desc_label,
-                *warnings_,
                 classes="ts-col",
             )
+            # The three role toggles sit in their own narrow COLUMN to the
+            # right: stacking them vertically frees the row's width for
+            # the description (which is capped at 3 wrapped lines and
+            # therefore starves in a wide horizontal layout).
+            checks_col = Vertical(*checks, classes="ts-skill-checks")
+            # The warnings render BELOW the name/description + toggles
+            # row, at the row's FULL width — they are long sentences and
+            # wrap better without the toggle column stealing their span.
             rows.append(
                 Vertical(
-                    Horizontal(name_col, *checks, classes="ts-row"),
+                    Horizontal(name_col, checks_col, classes="ts-row"),
+                    *warnings_,
                     classes="ts-skill",
                 )
             )

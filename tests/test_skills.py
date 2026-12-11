@@ -9,7 +9,8 @@ folders without SKILL.md, symlink protection (both a linked skill folder
 and a linked SKILL.md), `.claude/skills` never read, `has_scripts`,
 the everything-off default, `enabled_skills` silently ignoring
 enabled-but-deleted names, the "Available skills" prompt block (content,
-empty block, budget truncation) and the build_agent/build_tester_agent
+empty block, budget truncation, the absolute skill-directory line (tests
+`*prompt_path*`) and its degrading omission) and the build_agent/build_tester_agent
 injection (subagents never get it). Stage 5 hardening: an unreadable
 (permissions) skills directory degrades with an event, and a huge
 catalog keeps the prompt block within its budget. Git hygiene: the
@@ -447,6 +448,55 @@ def test_prompt_block_truncates_description(tmp_path: Path) -> None:
     block = skills_prompt_block([_skill("big", long, tmp_path)])
     assert "description truncated" in block
     assert "x" * (MAX_DESCRIPTION_CHARS + 1) not in block
+
+
+# -- the directory path line (incident #25996e4b) ------------------------------------------
+
+
+def test_prompt_path_project_skill_directory(
+    project_root: Path, tmp_path: Path
+) -> None:
+    """A project skill's block names the skill's ABSOLUTE install
+    directory (resolved from the MAIN checkout's project root, where
+    discovery ran — not the agent's worktree cwd), so the agent never has
+    to `find` it (incident #25996e4b)."""
+    skill_dir = _make_skill(project_root / ".drcode" / "skills", "archify")
+    settings = ProjectSettings(skills_enabled={"coder": ["my-skill"]})
+    block = skills_prompt_block(
+        enabled_skills("coder", settings, discover_skills(project_root, tmp_path))
+    )
+    assert f"Skill directory: {skill_dir.resolve()} " in block
+    assert "(use absolute paths to its scripts)" in block
+    # The directory line sits with the skill's own bullet, absolute.
+    assert str(skill_dir.resolve()) in block
+
+
+def test_prompt_path_global_skill_directory(project_root: Path, tmp_path: Path) -> None:
+    """A global skill's directory line points into the user-config
+    skills catalog (~/.config/drcode/skills/<name>/ at runtime) — its
+    actual install location, absolute."""
+    skill_dir = _make_skill(tmp_path / "skills", "glob", name="glob-skill")
+    settings = ProjectSettings(skills_enabled={"coder": ["glob-skill"]})
+    block = skills_prompt_block(
+        enabled_skills("coder", settings, discover_skills(project_root, tmp_path))
+    )
+    assert f"Skill directory: {skill_dir.resolve()} " in block
+    assert str((tmp_path / "skills").resolve()) in block
+
+
+def test_prompt_path_unresolvable_omits_directory_line(tmp_path: Path) -> None:
+    """A skill whose path cannot be resolved to an absolute directory
+    (here: a relative path) renders WITHOUT the directory line — the
+    block degrades instead of raising."""
+    skill = Skill(
+        name="rel",
+        description="Relative path skill.",
+        path=Path(".drcode/skills/rel"),
+        source="project",
+    )
+    block = skills_prompt_block([skill])
+    assert "**rel**" in block  # the skill itself is still listed
+    assert "Skill directory:" not in block
 
 
 def test_prompt_block_budget_omits_tail(tmp_path: Path) -> None:

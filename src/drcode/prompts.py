@@ -466,13 +466,34 @@ _SKILLS_RULES = (
 )
 
 
+def _skill_directory(skill: Skill) -> str | None:
+    """The skill's absolute install directory, or None when it cannot be
+    determined — the prompt block then simply omits the directory line
+    (degrading, never raising; principles 0c5910b6 / 717651f7)."""
+    try:
+        directory = Path(skill.path)
+        if not directory.is_absolute():
+            return None
+        return str(directory.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def skills_prompt_block(skills: list[Skill]) -> str:
     """Render the "Available skills" system-prompt block for a role.
 
-    One bullet per skill — name, (budget-truncated) description and the
-    absolute SKILL.md path — under the ``SKILLS_BLOCK_HEADER`` header,
-    bracketed by the two instruction lines (read before use, scripts via
-    run_bash, third-party data). Budget (docs/context-defaults.md): at
+    One bullet per skill — name, (budget-truncated) description, the
+    absolute SKILL.md path and the skill's absolute install directory
+    ("Skill directory: … (use absolute paths to its scripts)") — under
+    the ``SKILLS_BLOCK_HEADER`` header, bracketed by the two instruction
+    lines (read before use, scripts via run_bash, third-party data).
+    The directory is the skill's DISCOVERY-time location (the main
+    checkout's ``.drcode/skills`` or the global user-config ``skills/``),
+    so it stays valid from a task worktree checkout, where the agent's
+    cwd is the worktree but the skill lives in the project root
+    (incident #25996e4b). A skill whose path cannot be resolved to an
+    absolute directory gets no directory line — the block degrades,
+    never raises. Budget (docs/context-defaults.md): at
     most ``skills.MAX_SKILLS_IN_PROMPT`` skills and
     ``skills.MAX_DESCRIPTION_CHARS`` description characters each; an
     oversized description is cut with an explicit "truncated" mark and an
@@ -495,6 +516,11 @@ def skills_prompt_block(skills: list[Skill]) -> str:
             )
         lines.append(f"- **{skill.name}** — {description}")
         lines.append(f"  SKILL.md: {skill.skill_md_path}")
+        directory = _skill_directory(skill)
+        if directory is not None:
+            lines.append(
+                f"  Skill directory: {directory} (use absolute paths to its scripts)"
+            )
     omitted = len(usable) - MAX_SKILLS_IN_PROMPT
     if omitted > 0:
         lines.append(

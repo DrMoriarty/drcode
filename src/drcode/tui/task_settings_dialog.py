@@ -580,12 +580,15 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         if rows:
             panel.mount(*rows)
         else:
-            panel.mount(
-                Static(
-                    "No conflicts — every setting takes effect.",
-                    classes="ts-hint-empty",
-                )
-            )
+            empty = self._empty_hints_message()
+            if empty is not None:
+                panel.mount(Static(empty, classes="ts-hint-empty"))
+
+    def _empty_hints_message(self) -> str | None:
+        """The footer line shown when no scoped hints apply; ``None``
+        renders nothing. Subclasses (tabbed dialogs) override it to make
+        the footer line tab-scoped."""
+        return "No conflicts — every setting takes effect."
 
     def _refresh(self) -> None:
         self._sync_fields()
@@ -1011,11 +1014,16 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
     shown with their toggles disabled; a skill holding non-markdown
     files carries an informational scripts warning — enabling it needs
     no confirmation, the agent simply gains run_bash access to those
-    files. Changes take effect for NEW runs only."""
+    files. While the Skills tab is active the footer below the tabs
+    carries the skills-scoped note "Skill changes take effect for NEW
+    runs only." (the General-tab "No conflicts …" line and the runtime
+    hint rows describe General fields only)."""
 
     DIALOG_TITLE: ClassVar[str] = "Agent runtime"
 
     HINT_SCOPES: ClassVar[frozenset[str]] = frozenset({"runtime"})
+
+    SKILLS_FOOTER_NOTE: ClassVar[str] = "Skill changes take effect for NEW runs only."
 
     def __init__(
         self,
@@ -1250,11 +1258,6 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                     )
                     with Vertical(id="ts-skills-list"):
                         pass  # rows are built by the mount-time scan
-                    yield Label(
-                        "Skill changes take effect for NEW runs only.",
-                        id="ts-skills-note",
-                        classes="ts-skill-meta",
-                    )
                     with Horizontal(id="ts-skills-buttons"):
                         yield Button("Install skill…", id="ts-skills-install")
                         yield Button(
@@ -1268,6 +1271,36 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                 yield Static("esc — discard all changes", id="ts-esc-note")
 
     # -- draft -> widgets ------------------------------------------------------
+
+    def _skills_tab_active(self) -> bool:
+        """True while the Skills tab pane is the active one (the footer
+        line below the tabs follows the tab)."""
+        return self.query_one("#ts-tabs", TabbedContent).active == "ts-tab-skills"
+
+    def _empty_hints_message(self) -> str | None:
+        if self._skills_tab_active():
+            # The General-tab reassurance ("No conflicts …") describes the
+            # General fields only; on the Skills tab the footer carries the
+            # skills-scoped note instead.
+            return self.SKILLS_FOOTER_NOTE
+        return super()._empty_hints_message()
+
+    def _sync_hints(self) -> None:
+        if self._skills_tab_active():
+            # The runtime hint rows describe GENERAL-tab fields (web
+            # fetch, subagents, compaction); on the Skills tab the footer
+            # shows the skills note alone — the rows come back when the
+            # user switches back to General.
+            panel = self.query_one("#ts-hints", Vertical)
+            panel.remove_children()
+            panel.mount(Static(self.SKILLS_FOOTER_NOTE, classes="ts-hint-empty"))
+            return
+        super()._sync_hints()
+
+    @on(TabbedContent.TabActivated, "#ts-tabs")
+    def _tab_activated(self, event: TabbedContent.TabActivated) -> None:
+        # The footer line is tab-scoped: re-render it on every switch.
+        self._sync_hints()
 
     def _sync_fields(self) -> None:
         """Push the draft into the field widgets and mark/hide them."""

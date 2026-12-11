@@ -364,6 +364,35 @@ async def activate_skills_tab(dialog: AgentRuntimeDialog, pilot: Pilot) -> None:
     await asyncio.sleep(0.05)
 
 
+def footer_line(dialog: AgentRuntimeDialog) -> str:
+    """The rendered text of the tab-scoped footer line below the tabs."""
+    return str(dialog.query_one("#ts-hints .ts-hint-empty", Static).render())
+
+
+async def test_footer_line_follows_the_active_tab(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """The footer line below the tabs is tab-scoped: "No conflicts …"
+    (the General-tab reassurance) shows only while General is active;
+    on the Skills tab the footer carries the skills note instead (the
+    in-pane copy is gone — the note lives in the footer now)."""
+    make_skill(project_skills_dir(project_root), "alpha")
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        await wait_for_skills(dialog, 1)
+        # General is the default tab → the General reassurance.
+        assert "No conflicts" in footer_line(dialog)
+        await activate_skills_tab(dialog, pilot)
+        assert "NEW runs only" in footer_line(dialog)
+        assert not dialog.query("#ts-skills-note")
+        # Back to General → the reassurance returns.
+        dialog.query_one("#ts-tabs", TabbedContent).active = "ts-tab-general"
+        await pilot.pause()
+        assert "No conflicts" in footer_line(dialog)
+
+
 async def test_long_description_is_capped_at_three_lines(
     app: DrCodeApp, project_root: Path
 ) -> None:

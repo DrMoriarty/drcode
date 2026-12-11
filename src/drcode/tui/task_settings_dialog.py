@@ -339,6 +339,14 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         color: $text-muted;
         margin-top: 0; /* compact widgets need no border-spacing */
     }
+    /* One blank line ABOVE a setting that follows another setting (not
+       a section header): ToggleRows carry their own margin-top, but the
+       plain .ts-row rows and .ts-label labels start flush against the
+       previous setting. Declare AFTER .ts-label so a label carrying
+       both classes wins the margin. */
+    .ts-gap {
+        margin-top: 1;
+    }
     #ts-preset {
         margin-top: 1;
         layout: grid;
@@ -357,13 +365,15 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
     Select {
         width: 1fr;
     }
-    /* The thinking window: a SHORT numeric field (3 characters) sitting
-       LEFT of its description. Its width MUST be pinned: the Input's
-       default width is 100%, which would squeeze the 1fr description
-       label down to ~one character per wrapped line and blow the
-       auto-height row into a huge blank gap. */
+    /* Both short numeric fields of the context-management cluster sit
+       LEFT of their descriptions and share the SAME pinned width (the
+       larger of the two) so the two rows read as one aligned column.
+       The width MUST be pinned: the Input's default width is 100%,
+       which would squeeze the 1fr description label down to ~one
+       character per wrapped line and blow the auto-height row into a
+       huge blank gap. */
     #ts-thinking-keep {
-        width: 9; /* 3 editable characters + the padding + the border */
+        width: 10; /* aligned to the compaction threshold's width */
         margin-top: 0;
         margin-right: 1; /* gap between the field and its description */
     }
@@ -371,7 +381,8 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
        characters) sitting LEFT of its description, on one line with the
        description's first line. */
     #ts-compaction-resume {
-        width: 10; /* 6 editable characters + the border */
+        width: 10; /* 6 editable characters + the border — the larger
+                       of the two fields; the thinking window matches */
         margin-top: 0;
         margin-right: 1; /* gap between the field and its description */
     }
@@ -1157,7 +1168,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                         value=d.background_compaction,
                         toggle_id="ts-background-compaction",
                     )
-                    with Horizontal(classes="ts-row"):
+                    with Horizontal(classes="ts-row ts-gap"):
                         yield Input(
                             value=str(d.thinking_keep_recent_turns),
                             id="ts-thinking-keep",
@@ -1171,7 +1182,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                             "(reasoning models only; 0 = off)",
                             classes="ts-label",
                         )
-                    with Horizontal(classes="ts-row"):
+                    with Horizontal(classes="ts-row ts-gap"):
                         yield Input(
                             value=str(d.compaction_resume_min_tokens),
                             id="ts-compaction-resume",
@@ -1194,14 +1205,14 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                         value=d.verification is Verification.TESTER,
                         toggle_id="ts-verification",
                     )
-                    yield Label("Max development rounds", classes="ts-label")
+                    yield Label("Max development rounds", classes="ts-label ts-gap")
                     yield Select(
                         [(dev_rounds_label(n), n) for n in DEV_ROUNDS_OPTIONS],
                         value=d.max_dev_rounds,
                         allow_blank=False,
                         id="ts-dev-rounds",
                     )
-                    with Horizontal(classes="ts-row"):
+                    with Horizontal(classes="ts-row ts-gap"):
                         with Vertical(classes="ts-col"):
                             yield Label("Nudge stalled agent after", classes="ts-label")
                             yield Select(

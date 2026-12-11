@@ -365,6 +365,7 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
     #ts-thinking-keep {
         width: 9; /* 3 editable characters + the padding + the border */
         margin-top: 0;
+        margin-right: 1; /* gap between the field and its description */
     }
     /* The pre-run compaction threshold: a SHORT numeric field (6
        characters) sitting LEFT of its description, on one line with the
@@ -372,6 +373,7 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
     #ts-compaction-resume {
         width: 10; /* 6 editable characters + the border */
         margin-top: 0;
+        margin-right: 1; /* gap between the field and its description */
     }
     /* The Principles digest mode combobox: pinned NARROW (6 characters
        wide) so it hugs the left edge of its column instead of stretching
@@ -1063,20 +1065,20 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                     yield Label("Subagents", classes="ts-section")
                     with Horizontal(classes="ts-row"):
                         with Vertical(classes="ts-col"):
-                            yield Label("Subagents (coder)", classes="ts-label")
-                            yield Select(
-                                [(subagents_label(n), n) for n in SUBAGENTS_OPTIONS],
-                                value=d.subagents_coder,
-                                allow_blank=False,
-                                id="ts-subagents-coder",
-                            )
-                        with Vertical(classes="ts-col"):
                             yield Label("Subagents (researcher)", classes="ts-label")
                             yield Select(
                                 [(subagents_label(n), n) for n in SUBAGENTS_OPTIONS],
                                 value=d.subagents_researcher,
                                 allow_blank=False,
                                 id="ts-subagents-researcher",
+                            )
+                        with Vertical(classes="ts-col"):
+                            yield Label("Subagents (coder)", classes="ts-label")
+                            yield Select(
+                                [(subagents_label(n), n) for n in SUBAGENTS_OPTIONS],
+                                value=d.subagents_coder,
+                                allow_blank=False,
+                                id="ts-subagents-coder",
                             )
                     yield Label("Research web fetch", classes="ts-section")
                     with Horizontal(classes="ts-row"):
@@ -1138,6 +1140,23 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                         value=d.auto_context_unloading,
                         toggle_id="ts-auto-unload",
                     )
+                    yield ToggleRow(
+                        "Live todo tail — attach the task's live checklist to "
+                        "every model request as a trailing message (off: the "
+                        "requests are never modified; the checklist stays in "
+                        "the TUI)",
+                        value=d.todo_tail,
+                        toggle_id="ts-todo-tail",
+                    )
+                    yield ToggleRow(
+                        "Background compaction — prepare the context summary "
+                        "before the compaction threshold is crossed, without "
+                        "pausing the run (needs a compaction model different "
+                        "from the agent's model; held summaries are lost on "
+                        "restart)",
+                        value=d.background_compaction,
+                        toggle_id="ts-background-compaction",
+                    )
                     with Horizontal(classes="ts-row"):
                         yield Input(
                             value=str(d.thinking_keep_recent_turns),
@@ -1152,14 +1171,6 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                             "(reasoning models only; 0 = off)",
                             classes="ts-label",
                         )
-                    yield ToggleRow(
-                        "Live todo tail — attach the task's live checklist to "
-                        "every model request as a trailing message (off: the "
-                        "requests are never modified; the checklist stays in "
-                        "the TUI)",
-                        value=d.todo_tail,
-                        toggle_id="ts-todo-tail",
-                    )
                     with Horizontal(classes="ts-row"):
                         yield Input(
                             value=str(d.compaction_resume_min_tokens),
@@ -1174,15 +1185,6 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                             "before the first turn; below 20000 = off",
                             classes="ts-label",
                         )
-                    yield ToggleRow(
-                        "Background compaction — prepare the context summary "
-                        "before the compaction threshold is crossed, without "
-                        "pausing the run (needs a compaction model different "
-                        "from the agent's model; held summaries are lost on "
-                        "restart)",
-                        value=d.background_compaction,
-                        toggle_id="ts-background-compaction",
-                    )
                     yield Label("Testing", classes="ts-section")
                     yield ToggleRow(
                         "Verification — the tester round: after development "

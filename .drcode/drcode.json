@@ -1,1 +1,6 @@
-{}
+{
+  "models": {
+    "coding": "vclaude/claude-sonnet-5-5",
+    "research": "vclaude/claude-sonnet-5-5"
+  }
+}

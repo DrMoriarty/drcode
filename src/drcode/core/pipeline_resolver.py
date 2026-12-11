@@ -844,7 +844,13 @@ class PipelineResolverLayer(CoreState):
             cancelled = True
             self._persist_resolver_messages(task, run)
             if self.viewed_id == task_id:
-                self.view_task(task_id)
+                # Same best-effort contract as the tester's cancel handler
+                # (pipeline_tester): a teardown that outlived the UI must
+                # not turn the clean CancelledError into a worker failure.
+                try:
+                    self.view_task(task_id)
+                except Exception:  # noqa: BLE001, S110 - best-effort UI sync
+                    pass
             raise
         except Exception as e:  # noqa: BLE001 - resolver errors must be visible
             self._persist_resolver_messages(task, run)

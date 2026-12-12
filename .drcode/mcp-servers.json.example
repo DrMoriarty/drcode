@@ -65,6 +65,14 @@
       "init_timeout": 10.0,
       "call_timeout": 120.0,
       "enabled": false
+    },
+    {
+      "_пример": "другой проект drcode: stdio-мост drcode-mcp сам находит порт и токен в .drcode/mcp.json проекта по cwd; сервер другого проекта должен быть включён (mcp_enabled) и его TUI запущен; работает только в пределах одной машины",
+      "id": "drcode-project-b",
+      "transport": "stdio",
+      "command": "drcode-mcp",
+      "cwd": "/путь/к/другому/drcode-проекту",
+      "enabled": false
     }
   ],
   "_roles_примечание": [
@@ -76,7 +84,7 @@
   "roles": {
     "coding": ["ssh-remote", "filesystem"],
     "tester": [],
-    "research": ["project-gateway"],
+    "research": ["project-gateway", "drcode-project-b"],
     "resolver": [],
     "compaction": []
   },

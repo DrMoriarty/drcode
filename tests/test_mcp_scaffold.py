@@ -35,15 +35,17 @@ def test_template_is_shipped_as_package_data() -> None:
 def test_package_template_parses_as_mcp_servers_file() -> None:
     """The shipped template must stay in sync with the schema: a full
     `McpServersFile.model_validate` round-trip (extra `_`-keys ignored,
-    the three example servers and the roles matrix survive)."""
+    the four example servers and the roles matrix survive)."""
     raw = json.loads(_EXAMPLE_PATH.read_text(encoding="utf-8"))
     parsed = McpServersFile.model_validate(raw)
     assert [s.id for s in parsed.servers] == [
         "ssh-remote",
         "filesystem",
         "project-gateway",
+        "drcode-project-b",
     ]
     assert parsed.roles["coding"] == ["ssh-remote", "filesystem"]
+    assert parsed.roles["research"] == ["project-gateway", "drcode-project-b"]
     assert parsed.tool_budget_tokens == 10_000
     # Every example server ships disabled — the template must never be
     # able to start a real process by being copied verbatim.

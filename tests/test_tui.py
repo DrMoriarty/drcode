@@ -4874,10 +4874,10 @@ async def test_task_settings_dialog_todo_tail_toggle(app: DrCodeApp) -> None:
 async def test_task_settings_dialog_web_fetch_host_lists_hidden(
     app: DrCodeApp,
 ) -> None:
-    """The allow list shows ONLY in allowlist mode; the block list shows
-    in allowlist AND all modes (it always wins, so it is meaningful in
-    both); the `unrestricted` mode hides both (both host lists are
-    dormant there — the saved values are kept, never rewritten)."""
+    """Each host list belongs to its own mode: the allow list shows ONLY
+    in allowlist mode, the block list ONLY in blacklist mode; `off` and
+    `unrestricted` hide both (both host lists are dormant there — the
+    saved values are kept, never rewritten)."""
     from textual.widgets import Select
 
     from drcode.settings import WebFetchMode
@@ -4900,7 +4900,7 @@ async def test_task_settings_dialog_web_fetch_host_lists_hidden(
         # Per-mode visibility (fresh dialog per mode).
         for mode, allow_hidden, block_hidden in [
             (WebFetchMode.OFF, True, True),
-            (WebFetchMode.ALLOWLIST, False, False),
+            (WebFetchMode.ALLOWLIST, False, True),
             (WebFetchMode.ALL, True, False),
             (WebFetchMode.UNRESTRICTED, True, True),
         ]:
@@ -4927,7 +4927,7 @@ async def test_task_settings_dialog_web_fetch_host_lists_hidden(
             (WebFetchMode.UNRESTRICTED, True, True),
             (WebFetchMode.ALL, True, False),
             (WebFetchMode.OFF, True, True),
-            (WebFetchMode.ALLOWLIST, False, False),
+            (WebFetchMode.ALLOWLIST, False, True),
         ]:
             mode_select.value = mode
             await pilot.pause()
@@ -4951,17 +4951,16 @@ async def test_task_settings_dialog_web_fetch_host_lists_hidden(
             dialog.query_one("#ts-web-fetch-block-label").region.x
             > mode_select.region.x + mode_select.region.width - 1
         ), "block label must start right of the mode select"
-        # In allowlist mode BOTH fields are visible, independently
-        # toggleable, and both sit in the same row.
+        # In allowlist mode the allow field is visible (in the same row as
+        # the select) and the block field is hidden — each list belongs to
+        # its own mode.
         mode_select.value = WebFetchMode.ALLOWLIST
         await pilot.pause()
         allow_input = dialog.query_one("#ts-web-fetch-allow")
-        block_input = dialog.query_one("#ts-web-fetch-block")
-        assert allow_input.parent is not None and block_input.parent is not None
+        assert allow_input.parent is not None
         assert allow_input.parent.parent is mode_row.parent
-        assert block_input.parent.parent is mode_row.parent
-        assert block_input.region.x > allow_input.region.x, (
-            "block field must sit right of the allow field in allowlist mode"
+        assert "ts-hidden" in dialog.query_one("#ts-web-fetch-block-col").classes, (
+            "block field must be hidden in allowlist mode"
         )
         await pilot.press("escape")
         await pilot.pause()

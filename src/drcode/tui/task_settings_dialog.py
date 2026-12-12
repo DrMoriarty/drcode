@@ -1140,9 +1140,9 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                         with Vertical(classes="ts-col", id="ts-web-fetch-block-col"):
                             yield Label(
                                 "Web fetch block list (comma-separated hosts) — "
-                                "always wins over the allow list and over the "
-                                "blacklist mode; private and link-local "
-                                "addresses are refused in every mode",
+                                "these hosts are refused; private and "
+                                "link-local addresses are refused in every "
+                                "mode",
                                 id="ts-web-fetch-block-label",
                                 classes="ts-label",
                             )
@@ -1417,17 +1417,13 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                 widget.set_class(is_changed, "changed")
         # Web fetch host lists (their values are kept in the dormant modes,
         # never rewritten — the user's entries come back when the mode
-        # turns on): the allow list shows ONLY in allowlist mode; the
-        # block list shows in allowlist AND blacklist modes (it always
-        # wins, so it is meaningful in both — the user can block specific
-        # hosts); the `unrestricted` mode hides BOTH lists (dormant — the
+        # turns on): each list belongs to its own mode — the allow list
+        # shows ONLY in allowlist mode, the block list ONLY in blacklist
+        # mode; `off` and `unrestricted` hide BOTH lists (dormant — the
         # saved values have no effect there). Each field hides through its
         # own ts-col in the mode row, independently.
         allow_visible = d.web_fetch_mode is WebFetchMode.ALLOWLIST
-        block_visible = d.web_fetch_mode in (
-            WebFetchMode.ALLOWLIST,
-            WebFetchMode.ALL,
-        )
+        block_visible = d.web_fetch_mode is WebFetchMode.ALL
         allow_col = self.query_one("#ts-web-fetch-allow").parent
         assert allow_col is not None  # the input always sits in a ts-col
         allow_col.set_class(not allow_visible, "ts-hidden")

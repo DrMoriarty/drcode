@@ -36,7 +36,10 @@ The screen is a viewer + decision pad, never an autonomous actor:
   the resolution does;
 - right: the selected file in its zdiff3 form — ours (the task branch),
   the common ancestor (the `|||||||` section the engine's zdiff3 markers
-  embed) and theirs (the base branch), with a cursor over the hunks;
+  embed) and theirs (the base branch), with a cursor over the hunks; in
+  the ff-ready and staged modes (no markers to color) it instead shows
+  the colored unified diff of the selected path (added green, removed
+  red — the per-file picture behind the numstat rows);
 - keys: ``o`` / ``t`` / ``b`` apply ours / theirs / both to the cursor
   hunk, ``e`` opens the file in the user's editor (or ``git mergetool``
   when no editor is configured), ``v`` runs the verification funnel of
@@ -124,7 +127,14 @@ from textual.timer import Timer
 from textual.widgets import ListView, Static
 
 from ... import merge_resolver
-from ...conflict import ConflictWorktree, DiffStat, Hunk, numstat, parse_hunks
+from ...conflict import (
+    ConflictWorktree,
+    DiffStat,
+    Hunk,
+    diff_output,
+    numstat,
+    parse_hunks,
+)
 from ...core.blocks import SPINNER_FRAMES as _SPINNER_FRAMES
 from ...merge_engine import (
     MergeReport,
@@ -1256,8 +1266,15 @@ class ConflictScreen(ModalScreen[None]):
             self.run_worker(self._refresh_view(), exclusive=True, group="merge-view")
 
     async def _refresh_view(self) -> None:
-        """Load the selected file into the viewer (with its hunks)."""
-        if self.wt is None or not self.is_mounted:
+        """Load the selected path into the viewer. In the ff-ready /
+        staged modes there are no conflict markers to color (`parse_hunks`
+        finds none — every line would render plain), so the panel shows
+        the COLORED UNIFIED DIFF of the path instead (added green,
+        removed red — the same picture the numstat rows summarize);
+        when no diff is available (a failed git call, binary content)
+        the plain file content remains the fallback. In the conflict
+        mode the zdiff3 form with the hunk cursor, as before."""
+        if not self.is_mounted:
             return
         path = self._selected_path()
         try:
@@ -1269,6 +1286,20 @@ class ConflictScreen(ModalScreen[None]):
         if path is None:
             view.set_file("", [])
             return
+        if self._numstat_mode is not None:
+            diff = await asyncio.to_thread(self._fetch_file_diff, path)
+            try:
+                view = self.view
+            except NoMatches:
+                return
+            if diff is not None and diff.strip():
+                view.set_diff(diff)
+                return
+            # No diff to show: fall through to the plain content (the
+            # pre-diff behavior of these modes).
+        if self.wt is None:
+            view.set_file("", [])
+            return
         content = await asyncio.to_thread(self.wt.read_file, path)
         if content is None:
             view.set_file("(file absent in the worktree)", [])
@@ -1278,6 +1309,29 @@ class ConflictScreen(ModalScreen[None]):
         except NoMatches:
             return
         view.set_file(content, parse_hunks(content))
+
+    def _fetch_file_diff(self, path: str) -> str | None:
+        """The unified diff of one path for the current file-list mode
+        (`_numstat_mode`): `base..branch -- path` in the project root
+        for ff-ready (with or without a worktree — the fast-path state
+        has none, same as the numstat of `_fetch_diff_stats`), the
+        staged index diff in the worktree for the
+        resolved-but-uncommitted mode. Sync + blocking — callers wrap
+        it in a worker thread. None when git fails or the mode/revs are
+        unknown — the viewer falls back to the plain content."""
+        if self._numstat_mode == "ff":
+            base = self._ff_base
+            branch = self._ff_branch
+            if self.wt is not None and self.wt.report is not None:
+                base = self.wt.report.base_branch
+                branch = self.wt.report.branch
+            if not base or not branch:
+                return None
+            app = cast("DrCodeApp", self.app)
+            return diff_output(app.project_root, f"{base}..{branch}", "--", path)
+        if self._numstat_mode == "staged" and self.wt is not None:
+            return self.wt.diff_output("--cached", "--", path)
+        return None
 
     # -- hunk decisions -----------------------------------------------------------
 

@@ -5,6 +5,11 @@ Both widgets render no-wrap text through their own ``render_line``
 shift every following hunk row and break the cursor/scroll mapping;
 horizontal overflow scrolls instead), with the CHOPS last-line
 workaround shared with ``task_settings_dialog.DialogScroll``.
+
+``ConflictView`` carries two content shapes: the zdiff3 conflict file
+(``set_file`` — sections colored per hunk, a cursor over the hunks) and
+the unified diff of the ff-ready / staged modes (``set_diff`` — added
+lines green, removed red, context plain; no hunks, no cursor).
 """
 
 from __future__ import annotations
@@ -83,6 +88,37 @@ class ConflictView(ScrollView, can_focus=True):
         self.cursor = 0 if hunks else -1
         self.virtual_size = Size(
             max((len(line) for line in self._lines), default=1) + 2,
+            len(self._lines),
+        )
+        self.scroll_to(x=0, y=0, animate=False)
+        self.refresh()
+
+    @staticmethod
+    def _diff_line_style(line: str) -> str | None:
+        """The style spec of one unified-diff line: added lines green
+        (`$success`), removed red (`$error`), file/hunk headers dim,
+        context plain — the same color language as `diff_text` in
+        `core.blocks` (pygments "diff", ansi_dark), rebuilt line-by-line
+        because this widget maps lines 1:1 onto scroll rows."""
+        if line.startswith(("diff ", "index ", "--- ", "+++ ", "@@", "\\")):
+            return "dim"
+        if line.startswith("+"):
+            return "$success"
+        if line.startswith("-"):
+            return "$error"
+        return None
+
+    def set_diff(self, diff: str) -> None:
+        """Render a unified diff (the ff-ready / staged modes): added
+        lines green, removed red, headers dim, context plain. There are
+        no conflict markers here (nothing to resolve) — the change
+        itself is the content — so no hunk cursor either."""
+        self._hunks = []
+        self._hunk_lines = {}
+        self.cursor = -1
+        self._lines = [(line, self._diff_line_style(line)) for line in diff.split("\n")]
+        self.virtual_size = Size(
+            max((len(line) for line, _ in self._lines), default=1) + 2,
             len(self._lines),
         )
         self.scroll_to(x=0, y=0, animate=False)

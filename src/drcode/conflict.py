@@ -57,6 +57,7 @@ __all__ = [
     "DiffStat",
     "FileState",
     "Hunk",
+    "diff_output",
     "numstat",
     "parse_hunks",
 ]
@@ -241,6 +242,29 @@ def numstat(cwd: Path, *args: str) -> list[DiffStat]:
     return stats
 
 
+def diff_output(cwd: Path, *args: str) -> str | None:
+    """`git diff --no-color <args>` full unified output in `cwd` — the
+    same git calls `numstat` counts, rendered as an actual diff for the
+    conflict screen's colored file view (ff-ready: `base..branch -- path`
+    in the project root; staged: `--cached -- path` in the worktree).
+
+    Sync + blocking — callers wrap it in a worker thread. Returns None
+    when git fails (an unknown rev, …) — the caller falls back to the
+    plain file content."""
+    proc = subprocess.run(
+        ["git", "diff", "--no-color", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        **child_priority_kwargs(),
+    )
+    if proc.returncode != 0:
+        return None
+    return strip_malloc_stack_logging_noise(proc.stdout)
+
+
 class ConflictWorktree:
     """The parked conflict of one task's worktree, as the screen sees it.
 
@@ -297,6 +321,16 @@ class ConflictWorktree:
           while the merge is resolved and staged but not committed.
         """
         return numstat(cwd or self.worktree, *args)
+
+    def diff_output(self, *args: str, cwd: Path | None = None) -> str | None:
+        """The full unified diff behind the numstat rows (the
+        module-level `diff_output`, run against this worktree by
+        default): the colored right-panel view of one path in the
+        ff-ready (`base..branch -- path`, computed in the project root
+        exactly like the numstat above) and staged (`--cached -- path`)
+        modes. Callers wrap this in a worker thread (sync + blocking,
+        like everything else here)."""
+        return diff_output(cwd or self.worktree, *args)
 
     # -- live state ---------------------------------------------------------------
 

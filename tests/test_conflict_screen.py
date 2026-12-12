@@ -23,6 +23,7 @@ from drcode import merge_resolver
 from drcode.conflict import (
     ConflictWorktree,
     DiffStat,
+    diff_output,
     parse_hunks,
 )
 from drcode.merge_resolver import CheckResult
@@ -252,6 +253,18 @@ def test_numstat_parses_counts_and_binary(repo: Path) -> None:
     assert by["logo.bin"].binary
     # A failing git call (unknown rev) is an empty list, not a crash.
     assert w.numstat("main", "no-such-branch", cwd=repo) == []
+
+
+def test_diff_output_returns_unified_diff_and_none_on_failure(repo: Path) -> None:
+    """`diff_output`: the full unified diff behind a numstat row (+/- lines
+    present), and None — not a crash — when git fails (an unknown rev)."""
+    _env, _wt = _branch_with_work(repo, "t-diff")
+    text = diff_output(repo, "main", branch_for("t-diff"), "--", "fix.txt")
+    assert text is not None
+    lines = text.splitlines()
+    assert any(line.startswith("@@") for line in lines)
+    assert "+fixed" in lines
+    assert diff_output(repo, "main", "no-such-branch", "--", "fix.txt") is None
 
 
 # -- TaskEnvironment.ff_merge_branch (the user-triggered ff-merge) -------------------
@@ -1676,6 +1689,172 @@ async def test_staged_mode_shows_numstat_of_future_commit(
         )
         summary = str(screen.files_summary.content)
         assert "1 file changed" in summary and "2 (+)" in summary
+
+
+# -- the colored diff view of the ff/staged modes (the right panel) -------------------
+
+
+def test_conflict_view_diff_line_styles() -> None:
+    """The unified-diff coloring rules of ConflictView: added green
+    ($success), removed red ($error), file/hunk headers dim, context
+    plain — the same color language as diff_text in core/blocks."""
+    from drcode.tui.merge.views import ConflictView
+
+    lines = (
+        "diff --git a/app.py b/app.py",
+        "index 0000000..1111111 100644",
+        "--- a/app.py",
+        "+++ b/app.py",
+        "@@ -1,3 +1,3 @@",
+        " a",
+        "-b",
+        "+BRANCH",
+        " c",
+        "\\ No newline at end of file",
+        "",
+    )
+    style_of = {line: ConflictView._diff_line_style(line) for line in lines}
+    assert style_of["+BRANCH"] == "$success"
+    assert style_of["-b"] == "$error"
+    for header in (
+        "diff --git a/app.py b/app.py",
+        "index 0000000..1111111 100644",
+        "--- a/app.py",
+        "+++ b/app.py",
+        "@@ -1,3 +1,3 @@",
+        "\\ No newline at end of file",
+    ):
+        assert style_of[header] == "dim"
+    assert style_of[" a"] is None
+    assert style_of[" c"] is None
+    assert style_of[""] is None
+
+
+async def test_ff_mode_view_shows_colored_diff(
+    isolated: Path, configured_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the ff-ready mode the right panel renders the colored diff of
+    the selected path (base..branch): added lines $success, removed
+    $error, context unstyled — not the plain file content; with no diff
+    available (a failed git call) it falls back to the plain content."""
+    task_id, wt = _finished_task_with_branch(isolated)
+    (wt / "app.py").write_text("a\nBRANCH\nc\n")
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-qm", "edit app")
+
+    app = DrCodeApp(isolated)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.view_task(task_id)
+        await pilot.pause()
+        await pilot.press("ctrl+m")
+        await wait_until(
+            lambda: isinstance(app.screen, ConflictScreen),
+            pilot=pilot,
+            what="conflict screen open",
+        )
+        screen = app.screen
+        assert isinstance(screen, ConflictScreen)
+        await wait_until(
+            lambda: (
+                screen.wt is not None
+                and screen._ff_ready
+                and "app.py" in _numstat_rows(screen)
+            ),
+            pilot=pilot,
+            what="ff-ready numstat list filled",
+        )
+        # Select app.py; the highlight reload loads the diff into the view.
+        index = next(
+            i
+            for i, item in enumerate(screen.files_list.children)
+            if getattr(item, "path", None) == "app.py"
+        )
+        screen.files_list.index = index
+        await wait_until(
+            lambda: any(text == "+BRANCH" for text, _ in screen.view._lines),
+            pilot=pilot,
+            what="ff diff rendered in the view",
+        )
+        styles = dict(screen.view._lines)
+        assert styles["+BRANCH"] == "$success"
+        assert styles["-b"] == "$error"
+        assert styles[" a"] is None  # context: no diff coloring
+        assert styles[" c"] is None
+        assert any(
+            style == "dim"
+            for text, style in screen.view._lines
+            if text.startswith("@@")
+        )
+        # No hunk cursor in the diff modes: there is nothing to resolve.
+        assert screen.view.cursor == -1
+        assert screen.view._hunks == []
+
+        # The fallback: no diff available (a failed git call) — the plain
+        # content of the file, every line unstyled. The ff mode fetches
+        # the diff through the module-level `diff_output` (the
+        # project-root git call, like the numstat).
+        import drcode.tui.merge.screen as merge_screen
+
+        monkeypatch.setattr(merge_screen, "diff_output", lambda *a, **k: None)
+        await pilot.press("r")
+        await wait_until(
+            lambda: (
+                screen._busy is None
+                and not screen._preparing
+                and screen.view._lines[:3]
+                == [("a", None), ("BRANCH", None), ("c", None)]
+            ),
+            pilot=pilot,
+            what="plain content fallback after the diff vanished",
+        )
+
+
+async def test_staged_mode_view_shows_colored_diff(
+    isolated: Path, configured_env: None
+) -> None:
+    """The staged (resolved-but-uncommitted) mode renders the colored
+    `--cached` diff of the selected path against the future merge
+    commit: staged lines $success, removed ones $error."""
+    manager = TaskManager(isolated)
+    task = manager.create("Fix app", "fix the app")
+    manager.set_hold(task.id, on=True)
+    _env, wt = _parked_content_conflict(isolated, task.id)
+    # Staged "resolved\nb\n" against the branch tip "a\nTASK\nc\n":
+    # -a -TASK -c, +resolved +b.
+    (wt / "app.py").write_text("resolved\nb\n")
+    _git(wt, "add", "app.py")
+
+    app = DrCodeApp(isolated)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.view_task(task.id)
+        await pilot.pause()
+        await pilot.press("ctrl+m")
+        await wait_until(
+            lambda: isinstance(app.screen, ConflictScreen),
+            pilot=pilot,
+            what="conflict screen open",
+        )
+        screen = app.screen
+        assert isinstance(screen, ConflictScreen)
+        await wait_until(
+            lambda: screen.wt is not None and set(_numstat_rows(screen)) == {"app.py"},
+            pilot=pilot,
+            what="staged numstat list filled",
+        )
+        await wait_until(
+            lambda: any(text == "+resolved" for text, _ in screen.view._lines),
+            pilot=pilot,
+            what="staged diff rendered in the view",
+        )
+        styles = dict(screen.view._lines)
+        assert styles["+resolved"] == "$success"
+        assert styles["+b"] == "$success"
+        assert styles["-a"] == "$error"
+        assert styles["-TASK"] == "$error"
+        assert styles["-c"] == "$error"
+        assert screen.view.cursor == -1
 
 
 # -- the title's merge description (commit subject / task-title fallback) --------

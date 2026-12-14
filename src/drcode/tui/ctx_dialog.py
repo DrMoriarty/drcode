@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, ClassVar
 if TYPE_CHECKING:
     from pydantic_ai.usage import RunUsage
 
+from rich.cells import cell_len
 from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -47,14 +48,31 @@ _TAB_LABELS = {
 }
 
 
+# Text width of the dialog body when it is not laid out yet: dialog 84 minus
+# border (2), padding (4) and the scrollbar (2).
+_DEFAULT_WIDTH = 76
+
+
 def _pct(tokens: int | None, max_tokens: int) -> str:
     if max_tokens <= 0 or tokens is None:
         return ""
     return f" · {round(tokens * 100 / max_tokens)}%"
 
 
-def _report_lines(report: CtxReport) -> list[str]:
-    """Render one report as markup lines."""
+def _fit(text: str, cap: int) -> str:
+    """Trim `text` to at most `cap` cells with a trailing ellipsis."""
+    if cap < 1:
+        return ""
+    if cell_len(text) <= cap:
+        return text
+    while text and cell_len(text) > cap - 1:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def _report_lines(report: CtxReport, width: int = _DEFAULT_WIDTH) -> list[str]:
+    """Render one report as markup lines; `width` is the room of one line,
+    the heaviest-tool-result rows are trimmed to fit it (no wrapping)."""
     max_tokens = report.max_context_tokens
     out: list[str] = [
         (
@@ -110,9 +128,11 @@ def _report_lines(report: CtxReport) -> list[str]:
     if report.heaviest:
         out.append("  [bold]top-5 heaviest tool results[/]")
         for result in report.heaviest:
-            out.append(
-                f"    {escape(result.label)} [dim]≈{format_tokens(result.tokens)}[/]"
-            )
+            size = f" ≈{format_tokens(result.tokens)}"
+            # 4 spaces of indent + the size suffix stay on the same line;
+            # one spare cell guards against off-by-one wrapping.
+            label = _fit(result.label, width - 4 - cell_len(size) - 1)
+            out.append(f"    {escape(label)}[dim]{size}[/]")
     service: list[str] = []
     if report.compacted:
         service.append("AFTER COMPACTION (transcript rewritten)")
@@ -204,6 +224,24 @@ class ContextDialog(ModalScreen[None]):
             body = self.query_one("#ctx-body", Static)
             body.update(self._body_text())
 
+    def on_resize(self) -> None:
+        # The body's real width is known only after layout: re-render then.
+        self.call_after_refresh(self._refresh_body)
+
+    def _refresh_body(self) -> None:
+        try:
+            body = self.query_one("#ctx-body", Static)
+        except NoMatches:
+            return
+        body.update(self._body_text())
+
+    def _body_width(self) -> int:
+        try:
+            width = self.query_one("#ctx-body", Static).size.width
+        except NoMatches:
+            return _DEFAULT_WIDTH
+        return width if width > 0 else _DEFAULT_WIDTH
+
     def _body_text(self) -> str:
         lines: list[str] = [
             (
@@ -215,7 +253,7 @@ class ContextDialog(ModalScreen[None]):
         report = self._reports.get(self._agent)
         if report is not None:
             lines.append("")
-            lines.extend(_report_lines(report))
+            lines.extend(_report_lines(report, self._body_width()))
         if self._requests:
             u = self._cumulative
             parts: list[str] = [f"in {format_tokens(u.input_tokens)}"]

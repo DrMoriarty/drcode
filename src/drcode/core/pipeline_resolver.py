@@ -73,10 +73,12 @@ from ..core.usage import (
 from ..merge_engine import MergeReport, in_progress, remove_report, report_path
 from ..merge_resolver import (
     CheckResult,
+    FailureClassification,
     ResolverOutcome,
     ReviewChunk,
     aggregate_review_verdicts,
     build_agent_context,
+    classify_test_failures,
     conclude,
     dirty_paths,
     mechanical_checks,
@@ -1020,7 +1022,21 @@ class PipelineResolverLayer(CoreState):
         # Level 2: tests.
         outcome.tests = await asyncio.to_thread(run_test_suite, root)
         if not outcome.tests.ok and not outcome.tests.skipped:
-            return outcome
+            # Mechanical classification (no LLM): flakes drop out on an
+            # isolated retry, pre-existing failures on a baseline run at
+            # the merge's base commit — neither blocks the resolution.
+            # Regressions (passing on the base) keep blocking as before.
+            try:
+                classification = await asyncio.to_thread(
+                    classify_test_failures, root, outcome.tests
+                )
+            except Exception as e:  # noqa: BLE001 - never kill the funnel
+                classification = FailureClassification(
+                    note=f"classification error: {e}"
+                )
+            outcome.apply_classification(classification)
+            if outcome.tests_failed:
+                return outcome
         # Level 3: intent-preservation review — window-aware and chunked.
         # The diff budget derives from the reviewer model's context window
         # (the legacy REVIEW_DIFF_CHAR_CAP is only the unknown-window
@@ -1249,11 +1265,7 @@ class PipelineResolverLayer(CoreState):
         repair = self._plan_repair(task, outcome, paths)
         if repair is not None:
             failed_checks = [c for c in outcome.checks if not c.ok and not c.skipped]
-            tests_failed = (
-                outcome.tests is not None
-                and not outcome.tests.ok
-                and not outcome.tests.skipped
-            )
+            tests_failed = outcome.tests_failed
             if failed_checks or tests_failed:
                 names = ", ".join(c.name for c in failed_checks)
                 if tests_failed:
@@ -1354,16 +1366,32 @@ class PipelineResolverLayer(CoreState):
         if used >= _MAX_REPAIR_ROUNDS:
             return None
         failed_checks = [c for c in outcome.checks if not c.ok and not c.skipped]
-        tests_failed = (
-            outcome.tests is not None
-            and not outcome.tests.ok
-            and not outcome.tests.skipped
-        )
+        tests_failed = outcome.tests_failed
         if failed_checks or tests_failed:
             checks = failed_checks
             if tests_failed:
                 assert outcome.tests is not None
-                checks = [*checks, outcome.tests]
+                tests = outcome.tests
+                if outcome.blocking_failures:
+                    # Name the regressions up front: the raw output also
+                    # carries pre-existing failures the agent must ignore.
+                    ignore = (
+                        "\nPre-existing failures to IGNORE:\n"
+                        + "\n".join(f"- {t}" for t in outcome.unrelated_failures)
+                        if outcome.unrelated_failures
+                        else ""
+                    )
+                    tests = CheckResult(
+                        name=tests.name,
+                        ok=False,
+                        output="Regressions (pass on the base commit — fix "
+                        "these):\n"
+                        + "\n".join(f"- {t}" for t in outcome.blocking_failures)
+                        + ignore
+                        + "\n\n"
+                        + tests.output,
+                    )
+                checks = [*checks, tests]
             self._resolver_repair_count[task.id] = used + 1
             return _build_mechanical_repair_prompt(checks, used + 1)
         if outcome.review_verdict != "lost":

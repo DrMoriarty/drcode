@@ -52,6 +52,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -65,9 +66,11 @@ __all__ = [
     "REVIEW_DIFF_CHAR_CAP",
     "TEST_TIMEOUT",
     "CheckResult",
+    "FailureClassification",
     "ReviewChunk",
     "aggregate_review_verdicts",
     "build_agent_context",
+    "classify_test_failures",
     "compile_check",
     "conclude",
     "conflict_marker_check",
@@ -77,6 +80,7 @@ __all__ = [
     "format_verify_report",
     "mechanical_checks",
     "out_of_scope_changes",
+    "parse_failed_test_ids",
     "plan_review_chunks",
     "prepare",
     "pyright_check",
@@ -128,6 +132,9 @@ class CheckResult:
     ok: bool
     output: str = ""
     skipped: bool = False
+    # pytest node ids of the failed tests, parsed from the FULL (untruncated)
+    # output — filled only by the test-suite check (`run_test_suite`).
+    failed_tests: list[str] = field(default_factory=list)
 
     @property
     def line(self) -> str:
@@ -360,13 +367,15 @@ def build_agent_context(
 # -- verification funnel -----------------------------------------------------------
 
 
-def _run_checked(
-    name: str,
+def _run_capture(
     cmd: list[str],
     cwd: Path,
-    timeout: int = _TIMEOUT,
-    env: dict[str, str] | None = None,
-) -> CheckResult:
+    timeout: int,
+    env: dict[str, str] | None,
+) -> tuple[int | None, str]:
+    """Run `cmd`; (returncode, full cleaned output). The returncode is
+    None — and the output the error text — when the command could not run
+    or timed out."""
     try:
         proc = subprocess.run(
             cmd,
@@ -380,9 +389,30 @@ def _run_checked(
             **child_priority_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired) as e:
-        return CheckResult(name=name, ok=False, output=f"{type(e).__name__}: {e}")
+        return None, f"{type(e).__name__}: {e}"
     out = strip_malloc_stack_logging_noise(proc.stdout + "\n" + proc.stderr).strip()
-    return CheckResult(name=name, ok=proc.returncode == 0, output=out[:8000])
+    return proc.returncode, out
+
+
+def _run_checked(
+    name: str,
+    cmd: list[str],
+    cwd: Path,
+    timeout: int = _TIMEOUT,
+    env: dict[str, str] | None = None,
+    parse_failed_tests: bool = False,
+) -> CheckResult:
+    code, out = _run_capture(cmd, cwd, timeout, env)
+    if code is None:
+        return CheckResult(name=name, ok=False, output=out)
+    return CheckResult(
+        name=name,
+        ok=code == 0,
+        output=out[:8000],
+        # Parsed from the FULL output: the short summary sits at the tail,
+        # which the 8000-char cap above would cut off.
+        failed_tests=parse_failed_test_ids(out) if parse_failed_tests else [],
+    )
 
 
 def _venv_python(worktree: Path) -> Path | None:
@@ -769,6 +799,209 @@ def run_test_suite(worktree: Path, timeout: int = TEST_TIMEOUT) -> CheckResult:
         worktree,
         timeout=timeout,
         env=_worktree_pythonpath_env(worktree) if fix_path else None,
+        parse_failed_tests=True,
+    )
+
+
+# -- classification of Level-2 failures (mechanical, no LLM) -----------------------
+
+# Retry and baseline run ONLY the failed node ids (never the full suite),
+# each under its own timeout, and only for a bounded number of failures:
+# a wide red suite is a regression signal, not something to second-guess.
+CLASSIFY_TIMEOUT = 600
+MAX_CLASSIFIED_FAILURES = 50
+
+_FAILED_LINE = re.compile(r"^(?:FAILED|ERROR) (\S.*?)(?: - .*)?\s*$")
+
+
+def parse_failed_test_ids(output: str) -> list[str]:
+    """The failed pytest node ids from a `pytest -q` run: the `FAILED` /
+    `ERROR` lines of the short test summary (`FAILED tests/a.py::t - msg`;
+    a collection error is a bare file id). Deduplicated, in output order.
+    Empty when the summary is absent (e.g. addopts `-rN`)."""
+    ids: dict[str, None] = {}
+    for line in output.splitlines():
+        m = _FAILED_LINE.match(line)
+        if m is None:
+            continue
+        node = m.group(1).strip()
+        if "::" in node or node.endswith(".py"):
+            ids[node] = None
+    return list(ids)
+
+
+@dataclass
+class FailureClassification:
+    """Verdict over the failed tests of one Level-2 run. `blocking` —
+    failed in the resolved tree AND passed (or do not exist) on the base:
+    the resolution's problem. `unrelated` — fail on retry AND on the base
+    commit of the merge: pre-existing, not the resolution's problem.
+    `flaky` — passed on the isolated retry. `note` explains a refusal to
+    classify (everything is then `blocking`)."""
+
+    blocking: list[str] = field(default_factory=list)
+    unrelated: list[str] = field(default_factory=list)
+    flaky: list[str] = field(default_factory=list)
+    note: str = ""
+
+
+def _pytest_ids_command(
+    python_cmd: list[str], worktree: Path, ids: list[str]
+) -> list[str]:
+    args = ["-m", "pytest", "-q"]
+    if _module_importable(python_cmd, "xdist", worktree):
+        # Neutralize a project's addopts `-n auto`: a handful of ids
+        # does not deserve a worker fan-out.
+        args += ["-n", "0"]
+    return [*python_cmd, *args, *ids]
+
+
+def _run_pytest_ids(
+    python_cmd: list[str],
+    cwd: Path,
+    env: dict[str, str] | None,
+    ids: list[str],
+    timeout: int,
+) -> tuple[int | None, set[str]]:
+    """One isolated pytest run over `ids`: (returncode, failed ids). The
+    returncode is None when the run could not run / timed out. Only
+    returncode 0/1 means the tests were actually executed."""
+    code, out = _run_capture(
+        _pytest_ids_command(python_cmd, cwd, ids), cwd, timeout, env
+    )
+    if code is None:
+        return None, set()
+    if code == 4 or code not in (0, 1):
+        return code, set()
+    return code, set(parse_failed_test_ids(out))
+
+
+def _failing_on_base(
+    python_cmd: list[str],
+    base_tree: Path,
+    project_tree: Path,
+    ids: list[str],
+    timeout: int,
+) -> set[str] | None:
+    """The ids (of `ids`) that FAIL in `base_tree`; None when the baseline
+    could not be judged. Ids whose file does not exist there (a test the
+    task added) simply do not fail on the base; ids pytest cannot find
+    inside an existing file are dropped after one `not found` round."""
+    candidates = [i for i in ids if (base_tree / i.split("::")[0]).exists()]
+    cmd_python = python_cmd
+    if python_cmd[:2] == ["uv", "run"]:
+        # The base tree has no synced environment of its own: borrow the
+        # resolved tree's (never sync a fresh one).
+        cmd_python = [
+            "uv",
+            "run",
+            "--project",
+            str(project_tree),
+            "--no-sync",
+            *python_cmd[2:],
+        ]
+    # The BASE code must be what is imported, never an editable install
+    # pointing at the resolved tree.
+    env = _worktree_pythonpath_env(base_tree)
+    for _ in range(2):
+        if not candidates:
+            return set()
+        cmd = _pytest_ids_command(cmd_python, base_tree, candidates)
+        code, out = _run_capture(cmd, base_tree, timeout, env)
+        if code in (0, 1):
+            failed = set(parse_failed_test_ids(out))
+            if code == 1 and not failed:
+                return None
+            return failed
+        if code != 4:
+            return None
+        missing = {
+            i
+            for i in candidates
+            for line in out.splitlines()
+            if line.startswith("ERROR: not found:") and line.rstrip().endswith(i)
+        }
+        if not missing:
+            return None
+        candidates = [i for i in candidates if i not in missing]
+    return None
+
+
+def classify_test_failures(
+    worktree: Path,
+    tests: CheckResult,
+    timeout: int = CLASSIFY_TIMEOUT,
+    base_ref: str = "MERGE_HEAD",
+) -> FailureClassification:
+    """Mechanically sort the failures of a failed Level-2 run (`tests`,
+    from `run_test_suite` on `worktree`): (1) an isolated retry of just
+    the failed node ids in the resolved tree drops the flakes; (2) the
+    same ids run on the base commit of the merge (`base_ref`, default
+    MERGE_HEAD) in a temporary detached worktree — a failure there is
+    pre-existing (`unrelated`). Everything else is `blocking`. Never
+    raises and never guesses: anything it cannot judge (no parsed ids,
+    too many failures, no environment, timeouts, no base commit) leaves
+    ALL the failures `blocking`."""
+    ids = list(tests.failed_tests)
+    if not ids:
+        return FailureClassification(note="no failed test ids in the pytest output")
+    if len(ids) > MAX_CLASSIFIED_FAILURES:
+        return FailureClassification(
+            blocking=ids,
+            note=f"{len(ids)} failures exceed the classification cap "
+            f"({MAX_CLASSIFIED_FAILURES})",
+        )
+    plan = _project_python(worktree, "pytest")
+    if plan is None:
+        return FailureClassification(blocking=ids, note="pytest unavailable")
+    python_cmd, fix_path = plan
+    code, failed_again = _run_pytest_ids(
+        python_cmd,
+        worktree,
+        _worktree_pythonpath_env(worktree) if fix_path else None,
+        ids,
+        timeout,
+    )
+    if code not in (0, 1) or (code == 1 and not failed_again):
+        return FailureClassification(blocking=ids, note="the isolated retry failed")
+    flaky = [i for i in ids if i not in failed_again]
+    persistent = [i for i in ids if i in failed_again]
+    if not persistent:
+        return FailureClassification(flaky=flaky)
+    rc, sha = _git("rev-parse", "--verify", f"{base_ref}^{{commit}}", cwd=worktree)
+    sha = sha.strip().splitlines()[-1] if sha.strip() else ""
+    if rc != 0 or not sha:
+        return FailureClassification(
+            blocking=persistent, flaky=flaky, note=f"no base commit ({base_ref})"
+        )
+    tmp = Path(tempfile.mkdtemp(prefix="drcode-baseline-"))
+    try:
+        rc, msg = _git("worktree", "add", "--detach", str(tmp), sha, cwd=worktree)
+        if rc != 0:
+            return FailureClassification(
+                blocking=persistent,
+                flaky=flaky,
+                note=f"baseline worktree failed: {msg[:200]}",
+            )
+        try:
+            on_base = _failing_on_base(python_cmd, tmp, worktree, persistent, timeout)
+        finally:
+            _git("worktree", "remove", "--force", str(tmp), cwd=worktree)
+    except Exception as e:  # noqa: BLE001 - classification must never kill the funnel
+        return FailureClassification(
+            blocking=persistent, flaky=flaky, note=f"baseline error: {e}"
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        _git("worktree", "prune", cwd=worktree)
+    if on_base is None:
+        return FailureClassification(
+            blocking=persistent, flaky=flaky, note="the baseline run was inconclusive"
+        )
+    return FailureClassification(
+        blocking=[i for i in persistent if i not in on_base],
+        unrelated=[i for i in persistent if i in on_base],
+        flaky=flaky,
     )
 
 
@@ -1236,6 +1469,34 @@ class ResolverOutcome:
     # named here and in the service events — never silently absorbed.
     scope_violations: list[str] = field(default_factory=list)
     committed: bool = False
+    # Level-2 failure classification (`classify_test_failures`): tests that
+    # failed in the resolved tree but ALSO fail on the merge's base commit
+    # (pre-existing — they do not block), flakes that passed an isolated
+    # retry, and the regressions that still block.
+    unrelated_failures: list[str] = field(default_factory=list)
+    flaky_failures: list[str] = field(default_factory=list)
+    blocking_failures: list[str] = field(default_factory=list)
+    classification_note: str = ""
+    # True when every failed test was classified away (unrelated/flaky):
+    # the suite's raw FAILED result then no longer blocks the funnel.
+    tests_cleared: bool = False
+
+    @property
+    def tests_failed(self) -> bool:
+        """The test suite failed in a way that blocks the resolution."""
+        return (
+            self.tests is not None
+            and not self.tests.ok
+            and not self.tests.skipped
+            and not self.tests_cleared
+        )
+
+    def apply_classification(self, c: FailureClassification) -> None:
+        self.unrelated_failures = list(c.unrelated)
+        self.flaky_failures = list(c.flaky)
+        self.blocking_failures = list(c.blocking)
+        self.classification_note = c.note
+        self.tests_cleared = not c.blocking and bool(c.unrelated or c.flaky)
 
     def summary(self) -> str:
         lines = [f"Conflict resolution: {self.verdict}"]
@@ -1261,6 +1522,24 @@ class ResolverOutcome:
             # carry the pytest output of a failed run.
             if not self.tests.ok and not self.tests.skipped and self.tests.output:
                 lines.append(f"test output:\n{self.tests.output}")
+            if self.unrelated_failures:
+                lines.append(
+                    "unrelated pre-existing test failures (also fail on the "
+                    "merge's base commit — NOT blocking):\n"
+                    + "\n".join(f"- {t}" for t in self.unrelated_failures)
+                )
+            if self.flaky_failures:
+                lines.append(
+                    "flaky test failures (passed an isolated retry — NOT "
+                    "blocking):\n" + "\n".join(f"- {t}" for t in self.flaky_failures)
+                )
+            if self.blocking_failures:
+                lines.append(
+                    "blocking test failures (pass on the base commit):\n"
+                    + "\n".join(f"- {t}" for t in self.blocking_failures)
+                )
+            if self.classification_note:
+                lines.append(f"failure classification: {self.classification_note}")
         if self.review_verdict:
             lines.append(f"intent review: {self.review_verdict}")
         if self.review_report:

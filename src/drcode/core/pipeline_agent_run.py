@@ -411,8 +411,10 @@ class PipelineAgentRunLayer(CoreState):
             task.messages.extend(serialize_messages([request]))
         task.pending_input.clear()
         task.clarification = build_clarification(verdict)
+        old_status = task.status
         task.status = TaskStatus.AWAITING_CLARIFICATION
         task.touch()
+        self.manager.fire_status_change(task, old_status, "system")
         self.manager.storage.save(task)
         self.refresh_sidebar()
         self.refresh_status()

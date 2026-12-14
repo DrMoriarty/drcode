@@ -1691,8 +1691,12 @@ def build_agent(
                 "needs a non-empty `question`."
             )
         task.clarification = Clarification(questions=items)
+        old_status = task.status
         task.status = TaskStatus.AWAITING_CLARIFICATION
         task.touch()
+        # fire first (stamps status_changed_at, notifies voice/ntfy), then
+        # persist so the stamp lands on disk.
+        ctx.deps.manager.fire_status_change(task, old_status, "system")
         ctx.deps.manager.storage.save(task)
         return (
             "Questions sent to the user. The task is paused awaiting "

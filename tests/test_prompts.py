@@ -234,6 +234,7 @@ def test_research_prompt_initiative_boundary() -> None:
     assert "SEPARATE `proposals` parameter" in research
     assert "create_bug_report / create_feature_request" in research
     assert "create_research_task" in research
+    assert "#270dc9da" in research
     assert "at the implementer's discretion" in research
     # The old marker-text convention is DEAD: the phrase survives only as
     # an explicit ban, never as a positive instruction.
@@ -244,9 +245,9 @@ def test_research_prompt_initiative_boundary() -> None:
     # explicit anti-example against "say the word and I'll do it" endings.
     assert "REQUIRES a user verdict" in research
     assert "must NEVER be left as prose awaiting" in research
-    assert "BAD example" in research
+    assert "BAD:" in research
     assert "word and I'll create the task." in research
-    assert "GOOD: the same question inside" in research
+    assert "GOOD: the same question as a `proposals` item" in research
     # Brevity discipline: short imperative labels, context in the question.
     assert "~5–10-word imperative label" in research
 
@@ -498,8 +499,7 @@ def test_feature_task_template_structure() -> None:
     # The worked example (anti-pattern + correct 4-task slicing).
     assert "#def088db" in template
     assert "fp16/bf16" in template
-    assert "GEMV" in template
-    assert "GEMM" in template
+    assert "depends_on chain of four" in template
 
 
 def test_research_prompt_embeds_feature_task_template() -> None:
@@ -548,3 +548,52 @@ def test_feature_task_template_project_override(tmp_path: Path) -> None:
     research = load_system_prompt(TaskKind.RESEARCH, project_root=tmp_path)
     assert "Custom research prompt." in research
     assert "Custom feature template." not in research
+
+
+# Every behavioural rule the compressed static research prompt must keep
+# (the prompt was trimmed ~30%: only duplication, worked BAD/GOOD examples and
+# incident narratives may go — never a rule).
+_RESEARCH_MUST_KEEP = (
+    "HARD LIMIT: you NEVER change source code",
+    "STRICT RULE: create a task only",
+    "# Initiative boundary",
+    "proposals",
+    "{feature_task_template}",
+    "search_task_history",
+    "ask_clarifying_question",
+    "transcription",
+    "update_principle",
+    "mark_unneeded",
+    "delegate_research",
+    "GOAL",
+    "STARTING POINTS",
+    "REPORT",
+    "definitions of done",
+    "## Deliverable",
+    "## Out of scope",
+    "tests are green",
+)
+
+# Size budget of the static research prompt: research.md + the inserted
+# feature_task_template.md (bytes; was ~25 400 before the compression).
+_RESEARCH_PROMPT_BYTE_BUDGET = 21_000
+
+
+def test_research_prompt_keeps_all_key_phrases() -> None:
+    from drcode.prompts import RESEARCH_SYSTEM_PROMPT
+
+    assembled = RESEARCH_SYSTEM_PROMPT.replace(
+        FEATURE_TASK_TEMPLATE_PLACEHOLDER, load_feature_task_template()
+    )
+    normalized = " ".join(assembled.split())
+    for phrase in _RESEARCH_MUST_KEEP:
+        assert phrase in RESEARCH_SYSTEM_PROMPT or phrase in normalized, phrase
+
+
+def test_research_prompt_size_budget() -> None:
+    from drcode.prompts import RESEARCH_SYSTEM_PROMPT
+
+    assembled = RESEARCH_SYSTEM_PROMPT.replace(
+        FEATURE_TASK_TEMPLATE_PLACEHOLDER, load_feature_task_template()
+    )
+    assert len(assembled.encode("utf-8")) <= _RESEARCH_PROMPT_BYTE_BUDGET

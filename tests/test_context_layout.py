@@ -606,6 +606,107 @@ def test_task_reports_goals_lines(project_root: Path) -> None:
     assert not any("goal" in l.label for l in system.lines)
 
 
+def _write_skill(project_root: Path, name: str) -> None:
+    skill_dir = project_root / ".drcode" / "skills" / name
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Deploy the service to staging\n---\nbody\n"
+    )
+
+
+def _system_section(report):
+    return next(s for s in report.sections if s.title == "system prompt")
+
+
+def test_skills_component_gate_and_mirror(project_root: Path) -> None:
+    """The reconstruction mirrors `_skills_block`: gate by skills_enabled,
+    discover + enabled + skills_prompt_block."""
+    from drcode.context_layout import skills_system_component
+    from drcode.prompts import skills_prompt_block
+    from drcode.settings import ProjectSettings
+    from drcode.skills import discover_skills, enabled_skills
+
+    _write_skill(project_root, "deploy")
+    # Everything off by default → nothing.
+    assert skills_system_component("coder", ProjectSettings(), project_root) is None
+    settings = ProjectSettings(skills_enabled={"coder": ["deploy"]})
+    component = skills_system_component("coder", settings, project_root)
+    assert component is not None and component[0] == "skills"
+    expected = skills_prompt_block(
+        enabled_skills("coder", settings, discover_skills(project_root))
+    )
+    assert component[1] == expected
+    # Other roles stay off; an enabled-but-missing name yields no block.
+    assert skills_system_component("tester", settings, project_root) is None
+    ghost = ProjectSettings(skills_enabled={"coder": ["ghost"]})
+    assert skills_system_component("coder", ghost, project_root) is None
+
+
+def test_skills_component_discovery_failure_degrades(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import drcode.skills as skills_module
+    from drcode.context_layout import skills_system_component
+    from drcode.settings import ProjectSettings
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("discovery exploded")
+
+    monkeypatch.setattr(skills_module, "discover_skills", boom)
+    events: list[str] = []
+    settings = ProjectSettings(skills_enabled={"coder": ["deploy"]})
+    assert (
+        skills_system_component("coder", settings, project_root, events.append) is None
+    )
+    assert events and "discovery exploded" in events[0]
+
+
+def test_task_reports_skills_lines(project_root: Path) -> None:
+    """The skills block is its own "system prompt" line counted into the
+    section sum and the estimate total — development and tester, never the
+    resolver; no line when absent."""
+    from drcode.context_layout import skills_system_component
+    from drcode.models import Task
+    from drcode.settings import ProjectSettings
+
+    _write_skill(project_root, "deploy")
+    settings = ProjectSettings(
+        skills_enabled={"coder": ["deploy"], "tester": ["deploy"]}
+    )
+    dev_skills = skills_system_component("coder", settings, project_root)
+    tester_skills = skills_system_component("tester", settings, project_root)
+    assert dev_skills is not None and tester_skills is not None
+
+    task = Task(title="a task")
+    task.messages = _transcript()
+    task.tester_messages = [_transcript()]
+    task.resolver_messages = [_transcript()]
+    args = (task, Config(), Config(), Config(), "CODING", project_root)
+    base_dev, base_tester, base_resolver, _u, _r = task_reports(*args)
+    dev, tester, resolver, _usage, _requests = task_reports(
+        *args,
+        dev_skills_component=dev_skills,
+        tester_skills_component=tester_skills,
+    )
+    assert dev and tester and resolver and base_dev and base_tester and base_resolver
+
+    expected = estimate_tokens(dev_skills[1])
+    assert expected > 0
+    for report, base in ((dev, base_dev), (tester, base_tester)):
+        system = _system_section(report)
+        line = next(l for l in system.lines if l.label == "skills")
+        assert line.tokens == expected
+        assert system.total == sum(l.tokens for l in system.lines)
+        assert system.total == _system_section(base).total + expected
+        assert report.estimate_total == base.estimate_total + expected
+    # Resolver gets no skills line and an unchanged total.
+    assert not any(l.label == "skills" for l in _system_section(resolver).lines)
+    assert resolver.estimate_total == base_resolver.estimate_total
+    # Disabled skills → no line at all.
+    assert not any(l.label == "skills" for l in _system_section(base_dev).lines)
+    assert not any(l.label == "skills" for l in _system_section(base_tester).lines)
+
+
 async def test_ctx_counter_opens_dialog_on_action(app: DrCodeApp) -> None:
     task = app.manager.create("contextful", "the original prompt")
     task.messages = _transcript()

@@ -25,18 +25,27 @@ reconstructed by reusing the exact wiring of `drcode.agent`
 kind (todo — FEATURE only, create_* — RESEARCH only, the tester's
 git_commit — only when the tester's git policy allows commits,
 git_commit_docs — only under a non-off research git policy) and the
-prompt matches the `.drcode/prompts/` overrides.
+prompt matches the `.drcode/prompts/` overrides. The "Available skills"
+block appended to the development and tester instructions at activation
+(`skills_block=`) is reconstructed by `skills_system_component` (mirror of
+`core/pipeline.py::_skills_block`) and is its own "skills" line of the
+"system prompt" section, counted into the section sum and the total (no
+line when the role has no enabled skills; never for the resolver).
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pydantic_ai.usage import RunUsage
+
+    from .settings import ProjectSettings
 
 from .config import Config
 from .models import Goal, Task, TaskKind
@@ -144,6 +153,41 @@ def goals_system_component(
     if block is None:
         return None
     return (label, block)
+
+
+def skills_system_component(
+    role_key: str,
+    settings: ProjectSettings,
+    project_root: Path,
+    on_event: Callable[[str], None] | None = None,
+) -> tuple[str, str] | None:
+    """Reconstruct the "Available skills" block `build_agent` /
+    `build_tester_agent` append to the instructions (`skills_block=`) —
+    the exact mirror of `core/pipeline.py::_skills_block`: gated by
+    `settings.skills_enabled[role_key]` ("research" / "coder" / "tester"),
+    `discover_skills` + `enabled_skills` + `skills_prompt_block`. Nothing
+    is read from disk while the role has no enabled name. Returns None
+    when the run carries no block (gate off, nothing valid enabled) — and
+    on ANY discovery failure: a skills problem degrades to a missing line
+    (and an `on_event` message), never kills the dialog (principles
+    0c5910b6 / 717651f7). The resolver gets no skills block in a real run,
+    so its report never uses this."""
+    try:
+        if not settings.skills_enabled.get(role_key):
+            return None
+        from .prompts import skills_prompt_block  # deferred: cold start
+        from .skills import discover_skills, enabled_skills
+
+        discovered = discover_skills(project_root, on_event=on_event)
+        block = skills_prompt_block(enabled_skills(role_key, settings, discovered))
+    except Exception as error:  # noqa: BLE001 — degrade, never kill the dialog
+        if on_event is not None:
+            with contextlib.suppress(Exception):
+                on_event(f"Skills estimate failed: {error!r}")
+        return None
+    if not block:
+        return None
+    return ("skills", block)
 
 
 def system_components_tester(
@@ -659,6 +703,7 @@ def build_report(
     system_components: list[tuple[str, str | None]],
     tools: list[tuple[str, str]],
     goals_component: tuple[str, str] | None = None,
+    skills_component: tuple[str, str] | None = None,
     exact_tokens: int | None = None,
 ) -> CtxReport:
     """Assemble the report of one transcript: exact + estimated figures,
@@ -670,7 +715,13 @@ def build_report(
     every request, invisible to the static `system_components`, so it is
     estimated as its own line of the "system prompt" section (None when
     the agent carries no goals block; only the development report ever
-    passes it — the tester and resolver agents register no goals hook)."""
+    passes it — the tester and resolver agents register no goals hook).
+    `skills_component` is the (label, text) of the "Available skills" block
+    appended to the STATIC instructions (see `skills_system_component`):
+    its own "system prompt" line, counted into the section sum and the
+    estimate total; None when the run carries no skills block (line
+    absent, like goals) — development and tester only, never the
+    resolver."""
     stats = analyze_transcript(messages)
     if exact_tokens is None:
         exact_tokens = last_context_tokens(messages)
@@ -679,6 +730,15 @@ def build_report(
         CtxLine(label, estimate_tokens(text) if text else 0, "" if text else "absent")
         for label, text in system_components
     ]
+    if skills_component is not None:
+        skills_label, skills_text = skills_component
+        system_lines.append(
+            CtxLine(
+                skills_label,
+                estimate_tokens(skills_text),
+                "Available skills block — appended to instructions",
+            )
+        )
     if goals_component is not None:
         goals_label, goals_text = goals_component
         system_lines.append(
@@ -777,6 +837,8 @@ def task_reports(
     network_unrestricted: bool = False,
     active_goals: list[Goal] | None = None,
     linked_goal: Goal | None = None,
+    dev_skills_component: tuple[str, str] | None = None,
+    tester_skills_component: tuple[str, str] | None = None,
 ) -> tuple[CtxReport | None, CtxReport | None, CtxReport | None, RunUsage, int]:
     """The per-agent transcript reports of one task plus its whole-task
     cumulative exact usage.
@@ -798,7 +860,11 @@ def task_reports(
     request as leading system messages and are estimated as their own line
     of the development report's "system prompt" section (absent there when
     the hook yields None); the tester and resolver never carry goals, so
-    their reports are unaffected. `network_unrestricted` mirrors the
+    their reports are unaffected. `dev_skills_component` /
+    `tester_skills_component` are the reconstructed "Available skills"
+    blocks (`skills_system_component`) of the development and tester
+    runs; the resolver is never given skills, so it has no such
+    parameter. `network_unrestricted` mirrors the
     project's `unrestricted` web-fetch mode for all three reports (the
     run_bash network description differs there). `*_live_tokens`
     carry the live in-run
@@ -827,6 +893,7 @@ def task_reports(
             goals_component=goals_system_component(
                 task.kind, task.goal_id, active_goals or [], linked_goal
             ),
+            skills_component=dev_skills_component,
             exact_tokens=live_tokens,
         )
     tester: CtxReport | None = None
@@ -847,6 +914,7 @@ def task_reports(
                 code_index=code_index,
                 network_unrestricted=network_unrestricted,
             ),
+            skills_component=tester_skills_component,
             exact_tokens=tester_live_tokens,
         )
     resolver: CtxReport | None = None

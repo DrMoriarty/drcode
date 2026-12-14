@@ -25,6 +25,7 @@ from ..context_layout import (
     AGENT_TESTER,
     agent_transcript,
     last_agent,
+    skills_system_component,
     task_reports,
 )
 from ..cost import fmt_cost_compact
@@ -662,6 +663,25 @@ class TaskStatusLayer(DrCodeState):
             exit_on_error=False,
         )
 
+    def _skills_components(
+        self, role: AgentRole, events: list[str]
+    ) -> tuple[tuple[str, str] | None, tuple[str, str] | None]:
+        """The reconstructed "Available skills" blocks of the development
+        (serving `role`) and tester runs for the context estimate — the
+        mirror of `_skills_block` in the pipeline (role keys: research /
+        coder / tester); the resolver gets none. Runs in a worker thread:
+        discovery messages are collected into `events` and shown by the
+        caller. Never raises."""
+        dev_key = "research" if role is AgentRole.RESEARCH else "coder"
+        return (
+            skills_system_component(
+                dev_key, self.settings, self.project_root, events.append
+            ),
+            skills_system_component(
+                "tester", self.settings, self.project_root, events.append
+            ),
+        )
+
     async def _ctx_dialog_worker(self, task: Task) -> None:
         """Build the task's context reports off the event loop, then open
         the dialog. `task_reports` assembles three full agents (tool
@@ -672,6 +692,13 @@ class TaskStatusLayer(DrCodeState):
         crashing the run."""
         try:
             role = self._task_role(task)
+            skills_events: list[str] = []
+            dev_skills, tester_skills = await asyncio.to_thread(
+                self._skills_components, role, skills_events
+            )
+            for text in skills_events:
+                with contextlib.suppress(Exception):
+                    self._show_event(task, text)
             dev, tester, resolver, usage, requests = await asyncio.to_thread(
                 task_reports,
                 task,
@@ -702,6 +729,8 @@ class TaskStatusLayer(DrCodeState):
                 # The goals data for the dev report's dynamic-instructions line:
                 # the roadmap block needs the active list, the per-task block
                 # the goal behind task.goal_id (None when absent/deleted).
+                dev_skills_component=dev_skills,
+                tester_skills_component=tester_skills,
                 active_goals=self.manager.goals.active(),
                 linked_goal=(
                     self.manager.goals.goals.get(task.goal_id)

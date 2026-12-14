@@ -297,10 +297,13 @@ def format_turn_failure(
             explanation = (
                 "The provider blocked the response with its content filter "
                 "— the request reached the model, but the answer was "
-                "refused before any text was generated. Retrying the same "
-                "history will most likely fail the same way: check the "
-                "last tool call right before the failure, or switch the "
-                "model/provider for this role."
+                "refused before any text was generated. Provider refusals "
+                "at the very first response of a session are often "
+                "stochastic (a flapping proxy) and are retried "
+                "automatically when they hit the first request of a run; "
+                "if this one persists after the automatic retry, retry "
+                "the task manually, check the last tool call right before "
+                "the failure, or switch the model/provider for this role."
             )
         else:
             explanation = (
@@ -394,6 +397,33 @@ def format_turn_failure(
     headline = " ".join(str(error).split())[:500]
     explanation = f"{type(error).__name__}: {headline}"
     return explanation + _model_key_note(model_key), ""
+
+
+# Automatic in-place retries of a content-filter refusal that hits the FIRST
+# model request of a run (see _is_first_request_content_filter): such
+# refusals are stochastic on flapping proxies — an immediate retry of the
+# same clean history succeeds. One extra attempt is enough.
+CONTENT_FILTER_FIRST_REQUEST_RETRIES = 1
+
+
+def _is_first_request_content_filter(error: BaseException, run: Any) -> bool:
+    """True for a `ContentFilterError` that fired on the run's FIRST model
+    request: the run's own messages hold no model response besides the
+    refused one (no successful response, hence no tool call yet). A
+    refusal after tool calls / successful responses is mid-run and is
+    never auto-retried (no silent history scrubbing). Defensive: any
+    doubt (no run, unreadable messages) means False."""
+    from pydantic_ai.exceptions import ContentFilterError
+    from pydantic_ai.messages import ModelResponse
+
+    if not isinstance(error, ContentFilterError) or run is None:
+        return False
+    try:
+        new_messages = run.new_messages()
+    except Exception:  # noqa: BLE001 - state may be mid-teardown
+        return False
+    responses = [m for m in new_messages if isinstance(m, ModelResponse)]
+    return len(responses) <= 1
 
 
 def _in_outage(attempt: int) -> bool:

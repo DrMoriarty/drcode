@@ -873,6 +873,9 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         # (set by _agent_turn_network_error, consumed by
         # _emit_run_model_event — such resumes repeat no "Model:" line).
         self._agent_retry_resumes: set[str] = set()
+        # Per-task retries of a first-request content-filter refusal
+        # (see core.state._agent_filter_retries). Session-only.
+        self._agent_filter_retries: dict[str, int] = {}
         # Task ids whose current activation already attempted the LLM task
         # sizer (see the declaration in core.state): set by _maybe_size_task
         # before its model call, cleared by _dispatch_promotions on a fresh

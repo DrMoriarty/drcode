@@ -846,6 +846,10 @@ class CoreState:
     # _emit_run_model_event): such a resume never changed the task's
     # status, so the plain "Model:" line is suppressed there. Session-only.
     _agent_retry_resumes: set[str]
+    # Per-task count of automatic retries of a content-filter refusal that
+    # hit the FIRST model request of a run (_agent_turn_filter_retry);
+    # reset by a completed turn. Session-only.
+    _agent_filter_retries: dict[str, int]
     # Task ids whose CURRENT activation already attempted the LLM task
     # sizer (set by _maybe_size_task right before its model call):
     # a re-entry into run_agent within the same activation (network-retry

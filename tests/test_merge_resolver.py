@@ -1335,3 +1335,198 @@ def test_outcome_unrelated_failures_do_not_block_and_are_summarised() -> None:
     )
     assert blocked.tests_failed
     assert "blocking test failures" in blocked.summary()
+
+
+# -- mechanical bug report of foreign (pre-existing) failures ------------------------
+
+
+def test_auto_report_title_and_description_carry_ids_command_and_output() -> None:
+    ids = [f"tests/test_x.py::t{i}" for i in range(5)]
+    title = mr.foreign_failures_title("abc123", ids)
+    assert title == (
+        "Упавшие тесты, не относящиеся к резолверу abc123: "
+        "tests/test_x.py::t0, tests/test_x.py::t1, tests/test_x.py::t2 (+2)"
+    )
+    body = mr.foreign_failures_description(
+        "abc123",
+        ids[:1],
+        "python -m pytest -q tests/test_x.py::t0",
+        "f" * 40,
+        "boom\n" * 9999,
+    )
+    assert "- tests/test_x.py::t0" in body
+    assert "python -m pytest -q tests/test_x.py::t0" in body
+    assert "ffffffffffff" in body and "boom" in body
+    assert len(body) < 5000  # the output tail is capped
+
+
+def test_auto_report_split_and_dedup_helpers() -> None:
+    foreign, affected = mr.split_foreign_failures(
+        ["tests/a.py::t", "tests/b.py::t[1]"], {"tests/b.py"}
+    )
+    assert foreign == ["tests/a.py::t"] and affected == ["tests/b.py::t[1]"]
+    assert mr.report_mentions_all(["x tests/a.py::t y"], ["tests/a.py::t"])
+    assert not mr.report_mentions_all(["tests/a.py::t"], ["tests/a.py::t", "b::c"])
+    assert not mr.report_mentions_all(["anything"], [])
+
+
+def test_auto_report_touched_paths_cover_triage_and_diff(repo: Path) -> None:
+    wt, report = _conflicted_repo(repo, "t-touch")
+    (repo / "baseonly.py").write_text("x = 1\n")
+    # A staged base-side file and an unstaged resolver edit both count.
+    (wt / "other.py").write_text("y = 1\n")
+    _run(wt, "add", "other.py")
+    (wt / "app.py").write_text("resolved\n")
+    touched = mr.resolver_touched_paths(wt, [f.path for f in report.files])
+    assert {"app.py", "other.py"} <= touched
+    assert "baseonly.py" not in touched
+
+
+def _pipeline_outcome(wt: Path) -> mr.ResolverOutcome:
+    """A real Level-2 outcome: the fixture suite's foreign failing test,
+    classified by the real retry + baseline machinery."""
+    tests = mr.run_test_suite(wt)
+    classification = mr.classify_test_failures(wt, tests, base_ref="main")
+    outcome = mr.ResolverOutcome(verdict="needs-human")
+    outcome.tests = tests
+    outcome.apply_classification(classification)
+    return outcome
+
+
+def _bugs(app: Any) -> list[Any]:
+    from drcode.models import TaskKind
+
+    return [t for t in app.manager.tasks.values() if t.kind is TaskKind.BUG]
+
+
+async def test_auto_report_files_bug_with_full_details(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from drcode.tui.app import DrCodeApp
+    from tests.network_mocks import event_texts
+
+    app = DrCodeApp(repo)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # The worktree is created AFTER the app started: its startup
+        # cleanup would remove a pre-existing orphan task worktree.
+        wt = _classify_env(repo, monkeypatch)
+        outcome = _pipeline_outcome(wt)
+        assert outcome.unrelated_failures == ["tests/test_foreign.py::test_foreign"]
+        task = app.manager.create("resolver task", "x")
+        report = me.MergeReport(
+            task_id=task.id,
+            branch="drcode/t-cls",
+            base_branch="main",
+            worktree=str(wt),
+            ok=True,
+            conflicted=True,
+            files=[me.ConflictFile(path="app.py", kind="content")],
+        )
+        await app._report_foreign_failures(task, wt, report, outcome)
+        bugs = _bugs(app)
+        assert len(bugs) == 1
+        bug = bugs[0]
+        assert bug.title == (
+            f"Упавшие тесты, не относящиеся к резолверу {task.id}: "
+            "tests/test_foreign.py::test_foreign"
+        )
+        text = bug.pending_input[0].text
+        assert "- tests/test_foreign.py::test_foreign" in text
+        assert "-m pytest -q" in text and "tests/test_foreign.py::test_foreign" in text
+        assert "pre-existing" in text  # the pytest output tail (assert message)
+        assert any(f"Filed bug report #{bug.id}" in t for t in event_texts(task))
+
+        # The same failure again: a duplicate is NOT created, the event
+        # links the existing open report.
+        await app._report_foreign_failures(task, wt, report, outcome)
+        assert len(_bugs(app)) == 1
+        assert any(
+            f"already covered by the open bug report #{bug.id}" in t
+            for t in event_texts(task)
+        )
+
+
+async def test_auto_report_skips_tests_touched_by_the_resolver(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from drcode.tui.app import DrCodeApp
+    from tests.network_mocks import event_texts
+
+    app = DrCodeApp(repo)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        wt = _classify_env(repo, monkeypatch)
+        outcome = _pipeline_outcome(wt)
+        task = app.manager.create("resolver task", "x")
+        # The failing test's file is part of the triage set.
+        report = me.MergeReport(
+            task_id=task.id,
+            branch="drcode/t-cls",
+            base_branch="main",
+            worktree=str(wt),
+            ok=True,
+            conflicted=True,
+            files=[me.ConflictFile(path="tests/test_foreign.py", kind="content")],
+        )
+        await app._report_foreign_failures(task, wt, report, outcome)
+        assert _bugs(app) == []
+        assert any("NOT filed as a bug report" in t for t in event_texts(task))
+
+
+async def test_auto_report_skips_tests_in_the_resolved_tree_diff(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from drcode.tui.app import DrCodeApp
+
+    app = DrCodeApp(repo)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        wt = _classify_env(repo, monkeypatch)
+        outcome = _pipeline_outcome(wt)
+        # The resolved tree edits the failing test's file (not in the
+        # triage set): it is in the diff against our side, so NOT foreign.
+        (wt / "tests" / "test_foreign.py").write_text(
+            "def test_foreign():\n    assert False, 'edited'\n"
+        )
+        task = app.manager.create("resolver task", "x")
+        report = me.MergeReport(
+            task_id=task.id,
+            branch="drcode/t-cls",
+            base_branch="main",
+            worktree=str(wt),
+            ok=True,
+            conflicted=True,
+            files=[me.ConflictFile(path="app.py", kind="content")],
+        )
+        await app._report_foreign_failures(task, wt, report, outcome)
+        assert _bugs(app) == []
+
+
+async def test_auto_report_completed_bug_does_not_dedup(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from drcode.models import TaskKind, TaskStatus
+    from drcode.tui.app import DrCodeApp
+
+    app = DrCodeApp(repo)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        wt = _classify_env(repo, monkeypatch)
+        outcome = _pipeline_outcome(wt)
+        task = app.manager.create("resolver task", "x")
+        old = app.manager.create(
+            "old", "tests/test_foreign.py::test_foreign fails", kind=TaskKind.BUG
+        )
+        old.status = TaskStatus.COMPLETED
+        report = me.MergeReport(
+            task_id=task.id,
+            branch="drcode/t-cls",
+            base_branch="main",
+            worktree=str(wt),
+            ok=True,
+            conflicted=True,
+            files=[me.ConflictFile(path="app.py", kind="content")],
+        )
+        await app._report_foreign_failures(task, wt, report, outcome)
+        assert len(_bugs(app)) == 2

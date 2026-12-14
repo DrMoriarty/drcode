@@ -49,6 +49,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -837,12 +838,19 @@ class FailureClassification:
     the resolution's problem. `unrelated` — fail on retry AND on the base
     commit of the merge: pre-existing, not the resolution's problem.
     `flaky` — passed on the isolated retry. `note` explains a refusal to
-    classify (everything is then `blocking`)."""
+    classify (everything is then `blocking`). `base_sha` / `base_command` /
+    `base_output` are the evidence of the baseline run (the commit, the
+    exact pytest command and its captured output) — filled only when
+    the baseline actually ran; the mechanical bug report of the
+    `unrelated` failures is built from them."""
 
     blocking: list[str] = field(default_factory=list)
     unrelated: list[str] = field(default_factory=list)
     flaky: list[str] = field(default_factory=list)
     note: str = ""
+    base_sha: str = ""
+    base_command: str = ""
+    base_output: str = ""
 
 
 def _pytest_ids_command(
@@ -876,17 +884,28 @@ def _run_pytest_ids(
     return code, set(parse_failed_test_ids(out))
 
 
+@dataclass
+class _BaseRun:
+    """The baseline run of `_failing_on_base`: the failed ids (None = the
+    baseline could not be judged) and the captured pytest output of the
+    last run (the evidence of an auto-filed bug report)."""
+
+    failed: set[str] | None
+    output: str = ""
+
+
 def _failing_on_base(
     python_cmd: list[str],
     base_tree: Path,
     project_tree: Path,
     ids: list[str],
     timeout: int,
-) -> set[str] | None:
-    """The ids (of `ids`) that FAIL in `base_tree`; None when the baseline
-    could not be judged. Ids whose file does not exist there (a test the
-    task added) simply do not fail on the base; ids pytest cannot find
-    inside an existing file are dropped after one `not found` round."""
+) -> _BaseRun:
+    """The ids (of `ids`) that FAIL in `base_tree`; `failed` is None when
+    the baseline could not be judged. Ids whose file does not exist there
+    (a test the task added) simply do not fail on the base; ids pytest
+    cannot find inside an existing file are dropped after one `not found`
+    round."""
     candidates = [i for i in ids if (base_tree / i.split("::")[0]).exists()]
     cmd_python = python_cmd
     if python_cmd[:2] == ["uv", "run"]:
@@ -903,18 +922,19 @@ def _failing_on_base(
     # The BASE code must be what is imported, never an editable install
     # pointing at the resolved tree.
     env = _worktree_pythonpath_env(base_tree)
+    out = ""
     for _ in range(2):
         if not candidates:
-            return set()
+            return _BaseRun(set(), out)
         cmd = _pytest_ids_command(cmd_python, base_tree, candidates)
         code, out = _run_capture(cmd, base_tree, timeout, env)
         if code in (0, 1):
             failed = set(parse_failed_test_ids(out))
             if code == 1 and not failed:
-                return None
-            return failed
+                return _BaseRun(None, out)
+            return _BaseRun(failed, out)
         if code != 4:
-            return None
+            return _BaseRun(None, out)
         missing = {
             i
             for i in candidates
@@ -922,9 +942,9 @@ def _failing_on_base(
             if line.startswith("ERROR: not found:") and line.rstrip().endswith(i)
         }
         if not missing:
-            return None
+            return _BaseRun(None, out)
         candidates = [i for i in candidates if i not in missing]
-    return None
+    return _BaseRun(None, out)
 
 
 def classify_test_failures(
@@ -984,7 +1004,7 @@ def classify_test_failures(
                 note=f"baseline worktree failed: {msg[:200]}",
             )
         try:
-            on_base = _failing_on_base(python_cmd, tmp, worktree, persistent, timeout)
+            base_run = _failing_on_base(python_cmd, tmp, worktree, persistent, timeout)
         finally:
             _git("worktree", "remove", "--force", str(tmp), cwd=worktree)
     except Exception as e:  # noqa: BLE001 - classification must never kill the funnel
@@ -994,15 +1014,116 @@ def classify_test_failures(
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         _git("worktree", "prune", cwd=worktree)
+    on_base = base_run.failed
     if on_base is None:
         return FailureClassification(
             blocking=persistent, flaky=flaky, note="the baseline run was inconclusive"
         )
+    unrelated = [i for i in persistent if i in on_base]
     return FailureClassification(
         blocking=[i for i in persistent if i not in on_base],
-        unrelated=[i for i in persistent if i in on_base],
+        unrelated=unrelated,
         flaky=flaky,
+        base_sha=sha,
+        base_command=(
+            shlex.join(_pytest_ids_command(python_cmd, worktree, unrelated))
+            if unrelated
+            else ""
+        ),
+        base_output=base_run.output,
     )
+
+
+# -- mechanical bug report of the foreign (pre-existing) failures -----------------
+
+# Tail of the baseline pytest output carried into the bug report.
+BUG_REPORT_OUTPUT_TAIL = 3000
+# How many node ids the report title names before folding the rest into "+N".
+BUG_REPORT_TITLE_IDS = 3
+
+
+def resolver_touched_paths(worktree: Path, triage_paths: Iterable[str]) -> set[str]:
+    """Every path the resolution touches — the triage set (the conflicted
+    files) plus the whole diff of the resolved tree against OUR side
+    (`HEAD` = the task branch tip while the merge is parked): staged
+    (the base side's clean merges and the staged resolutions), unstaged
+    (the resolver's edits) and untracked files. A test living in one of
+    these files is affected by the resolution — never "foreign"."""
+    touched = {p for p in triage_paths}
+    touched.update(
+        path for _, path in worktree_status(worktree) if not _is_cache_path(path)
+    )
+    code, out = _git("diff", "--name-only", "HEAD", cwd=worktree)
+    if code == 0:
+        touched.update(line.strip() for line in out.splitlines() if line.strip())
+    return touched
+
+
+def failed_test_file(node_id: str) -> str:
+    """The test FILE of a pytest node id (`tests/a.py::t[x]` → `tests/a.py`)."""
+    return node_id.split("::", 1)[0].strip()
+
+
+def split_foreign_failures(
+    unrelated: Iterable[str], touched: set[str]
+) -> tuple[list[str], list[str]]:
+    """Split pre-existing failures into (foreign, affected): `affected`
+    ones live in a file the resolution touched (see
+    `resolver_touched_paths`) and are never filed as a mechanical bug
+    report."""
+    foreign: list[str] = []
+    affected: list[str] = []
+    for node_id in unrelated:
+        (affected if failed_test_file(node_id) in touched else foreign).append(node_id)
+    return foreign, affected
+
+
+def report_mentions_all(texts: Iterable[str], node_ids: Iterable[str]) -> bool:
+    """True when EVERY node id occurs in the joined `texts` (a candidate
+    bug report's title + prompts) — the mechanical dedup test: such a
+    report already covers these failures."""
+    blob = "\n".join(texts)
+    ids = list(node_ids)
+    return bool(ids) and all(i in blob for i in ids)
+
+
+def foreign_failures_title(task_id: str, node_ids: list[str]) -> str:
+    """The bug-report title: `Упавшие тесты, не относящиеся к резолверу
+    <task-id>: <first node ids>` (the rest folds into `+N`)."""
+    shown = ", ".join(node_ids[:BUG_REPORT_TITLE_IDS])
+    more = len(node_ids) - BUG_REPORT_TITLE_IDS
+    if more > 0:
+        shown += f" (+{more})"
+    return f"Упавшие тесты, не относящиеся к резолверу {task_id}: {shown}"
+
+
+def foreign_failures_description(
+    task_id: str,
+    node_ids: list[str],
+    command: str,
+    base_sha: str,
+    output: str,
+) -> str:
+    """The bug-report body, assembled mechanically: the failed node ids
+    (one `- <id>` line each — the dedup key), the exact repro command, the
+    commit it was reproduced on and the tail of the pytest output."""
+    ids = "\n".join(f"- {i}" for i in node_ids)
+    tail = output.strip()[-BUG_REPORT_OUTPUT_TAIL:]
+    on_commit = f" (commit {base_sha[:12]})" if base_sha else ""
+    parts = [
+        (
+            f"These tests fail on the base commit of the merge resolved for "
+            f"task #{task_id}{on_commit} and are NOT related to that "
+            f"resolution (their files are not in the conflict triage set nor "
+            f"in the resolved tree's diff against the task branch). Filed "
+            f"mechanically by the resolver funnel."
+        ),
+        f"Failed tests:\n{ids}",
+        f"Reproduce:\n```\n{command}\n```",
+    ]
+    if tail:
+        parts.append(f"Tail of the pytest output:\n```\n{tail}\n```")
+    return "\n\n".join(parts)
 
 
 def _pytest_importable() -> bool:
@@ -1477,6 +1598,11 @@ class ResolverOutcome:
     flaky_failures: list[str] = field(default_factory=list)
     blocking_failures: list[str] = field(default_factory=list)
     classification_note: str = ""
+    # Evidence of the baseline run behind `unrelated_failures` (see
+    # FailureClassification) — the raw material of the mechanical bug report.
+    base_sha: str = ""
+    base_command: str = ""
+    base_output: str = ""
     # True when every failed test was classified away (unrelated/flaky):
     # the suite's raw FAILED result then no longer blocks the funnel.
     tests_cleared: bool = False
@@ -1496,6 +1622,9 @@ class ResolverOutcome:
         self.flaky_failures = list(c.flaky)
         self.blocking_failures = list(c.blocking)
         self.classification_note = c.note
+        self.base_sha = c.base_sha
+        self.base_command = c.base_command
+        self.base_output = c.base_output
         self.tests_cleared = not c.blocking and bool(c.unrelated or c.flaky)
 
     def summary(self) -> str:

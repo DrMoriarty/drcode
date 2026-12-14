@@ -18,12 +18,16 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from .modal_click import DismissOnClickMixin
 
-class AgentsMdDialog(ModalScreen[bool]):
+
+class AgentsMdDialog(DismissOnClickMixin, ModalScreen[bool]):
     """Modal yes/no question: AGENTS.md is missing — create it now?
 
     Dismisses with True (create the task) or False (declined).
     """
+
+    CLICK_DISMISS_ACTION: ClassVar[str] = "decline"
 
     BINDINGS: ClassVar = [
         Binding("escape", "decline", "No", priority=True),

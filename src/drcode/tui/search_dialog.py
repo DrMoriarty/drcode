@@ -59,6 +59,7 @@ from ..core.blocks import (
 )
 from ..task_search import TaskHit
 from ._markup_safe import literal as _literal
+from .modal_click import DismissOnClickMixin
 from .sidebar import TaskItem
 
 # Keystroke debounce: the in-memory filtering is cheap, but re-rendering
@@ -76,7 +77,7 @@ _ERROR_CAP = 50
 _DIALOG_LIMIT = 30
 
 
-class SearchDialog(ModalScreen[None]):
+class SearchDialog(DismissOnClickMixin, ModalScreen[None]):
     """Modal task search: keyword input, ranked results, enter to open."""
 
     BINDINGS: ClassVar = [

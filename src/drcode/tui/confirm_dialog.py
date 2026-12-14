@@ -23,9 +23,10 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
 from ._markup_safe import literal
+from .modal_click import DismissOnClickMixin
 
 
-class ConfirmDialog(ModalScreen[bool]):
+class ConfirmDialog(DismissOnClickMixin, ModalScreen[bool]):
     """Modal yes/no question: `message` — confirm?
 
     Dismisses with True (the caller's action runs) or False (nothing

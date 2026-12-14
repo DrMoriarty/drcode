@@ -31,6 +31,7 @@ from textual.widgets import Input, ListView, Static
 
 from ..models import Task, TaskKind
 from ._markup_safe import literal
+from .modal_click import DismissOnClickMixin
 from .sidebar import TaskItem
 
 _KIND_COLORS: dict[TaskKind, str] = {
@@ -47,7 +48,7 @@ def _kind_label(task: Task) -> str:
     return f"[{color}]{task.kind.value}[/]"
 
 
-class DependencyPicker(ModalScreen[str | None]):
+class DependencyPicker(DismissOnClickMixin, ModalScreen[str | None]):
     """Pick a task to add to the viewed task's `depends_on` list.
 
     Dismisses with the picked task's id, None on ESC / no pick. The

@@ -40,6 +40,7 @@ from ..context_layout import (
 )
 from ..usage_store import hit_rate
 from ._markup_safe import literal
+from .modal_click import DismissOnClickMixin
 
 _TAB_LABELS = {
     AGENT_DEV: "Development",
@@ -143,10 +144,12 @@ def _report_lines(report: CtxReport, width: int = _DEFAULT_WIDTH) -> list[str]:
     return out
 
 
-class ContextDialog(ModalScreen[None]):
+class ContextDialog(DismissOnClickMixin, ModalScreen[None]):
     """Read-only modal: the ≈ context layout of the viewed task, tabbed per
     agent. ESC dismisses; nothing else in it is interactive beyond the
     tab switching."""
+
+    CLICK_DISMISS_ACTION: ClassVar[str] = "close"
 
     BINDINGS: ClassVar = [
         Binding("escape", "close", "Close", priority=True),

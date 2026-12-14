@@ -65,6 +65,7 @@ from ..models import Task, TaskKind
 from ..task_env import WorktreeUnavailable
 from ._markup_safe import literal
 from .merge.stages import _fmt_seconds
+from .modal_click import DismissOnClickMixin
 
 if TYPE_CHECKING:
     from .app import DrCodeApp
@@ -115,8 +116,10 @@ class _Entry:
         return f"unmerged — merge into {self.base} not done"
 
 
-class UnmergedListScreen(ModalScreen[None]):
+class UnmergedListScreen(DismissOnClickMixin, ModalScreen[None]):
     """The >1-candidates face of Ctrl+M: pick a task, act on it."""
+
+    CLICK_DISMISS_ACTION: ClassVar[str] = "close"
 
     BINDINGS: ClassVar = [
         Binding("escape", "close", "Close", priority=True),
@@ -199,6 +202,11 @@ class UnmergedListScreen(ModalScreen[None]):
         if action in ("open_screen", "auto_resolve", "land"):
             return self._selected() is not None
         return True
+
+    def click_dismiss_allowed(self) -> bool:
+        # A background click must not close the screen under a running
+        # git op (unlike esc, which is a deliberate keypress).
+        return not self._busy
 
     # -- busy state of the short blocking ops (r / m) -----------------------------
 

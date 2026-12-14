@@ -18,15 +18,18 @@ from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from ...merge_resolver import CheckResult
+from ..modal_click import DismissOnClickMixin
 from .views import CheckOutputView
 
 
-class CheckDetailsScreen(ModalScreen[None]):
+class CheckDetailsScreen(DismissOnClickMixin, ModalScreen[None]):
     """Full-screen viewer of one check's raw output, pushed OVER the
     ConflictScreen: esc returns without touching the resolution state
     (the conflict screen stays mounted underneath), ``[`` / ``]`` step
     through the check list — skipped checks show their explanatory
     output ("no tests/ directory", "pytest unavailable")."""
+
+    CLICK_DISMISS_ACTION: ClassVar[str] = "back"
 
     BINDINGS: ClassVar = [
         Binding("escape", "back", "Back", priority=True),

@@ -62,6 +62,7 @@ from ..usage_store import (
     rolling_hit_rate,
     usage_file,
 )
+from .modal_click import DismissOnClickMixin
 
 # The two window sizes the "p" toggle flips between.
 _PERIODS: tuple[int, ...] = (14, 30)
@@ -143,7 +144,7 @@ def _fmt_rate(rate: float | None) -> str:
     return f"{round(rate * 100)}%"
 
 
-class StatsDialog(ModalScreen[None]):
+class StatsDialog(DismissOnClickMixin, ModalScreen[None]):
     """Modal statistics: project day table + sparklines, and the
     per-day/per-model token usage — one tab each."""
 

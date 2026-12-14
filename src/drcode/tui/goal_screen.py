@@ -51,6 +51,7 @@ from ..models import (
     VerificationStatus,
 )
 from ._markup_safe import literal
+from .modal_click import DismissOnClickMixin
 from .sidebar import TaskItem
 
 if TYPE_CHECKING:
@@ -369,7 +370,7 @@ class GoalEditScreen(ModalScreen[GoalCaptureResult | tuple[str, str] | None]):
             self.dismiss((description, notes.strip()))
 
 
-class GoalParentPicker(ModalScreen[str | None]):
+class GoalParentPicker(DismissOnClickMixin, ModalScreen[str | None]):
     """The reparent picker (the GoalScreen's M, SearchDialog pattern):
     a filter input over the candidate goals plus a "Make top-level"
     entry. Dismisses with the new parent's id, "__top__" for top-level,
@@ -487,7 +488,7 @@ class GoalParentPicker(ModalScreen[str | None]):
             self.dismiss(item.goal_id)
 
 
-class GoalAssignPicker(ModalScreen[str | None]):
+class GoalAssignPicker(DismissOnClickMixin, ModalScreen[str | None]):
     """The "assign a goal to the viewed task" picker (the task
     statusbar's "+ assign" link): the GoalParentPicker pattern minus the
     "Make top-level" entry — a filter input over the candidate goals

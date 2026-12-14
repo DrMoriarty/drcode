@@ -52,6 +52,8 @@ from drcode.tui.app import DrCodeApp
 from drcode.tui.ctx_dialog import ContextDialog
 from drcode.tui.pipeline import PipelineLayer
 
+from .network_mocks import wait_until
+
 
 def _transcript() -> list[dict]:
     request = ModelRequest(
@@ -786,3 +788,106 @@ async def test_ctx_counter_shows_last_agent_transcript(app: DrCodeApp) -> None:
         app.refresh_task_status()
         await pilot.pause()
         assert "🧠" in str(right.render())
+
+
+_BRACKET_LABELS = [
+    "grep 'foo[' file",
+    "src/foo[1].py",
+    "[DEBUG]",
+    "arr[0]",
+    "[?",
+    "[1]",
+]
+
+
+def _bracket_transcript() -> list[dict]:
+    """A transcript whose tool calls carry raw bracket sequences in the
+    path/command args (they become the 'top-5 heaviest tool results'
+    labels)."""
+    messages: list = [ModelRequest(parts=[UserPromptPart(content="go")])]
+    for i, label in enumerate(_BRACKET_LABELS):
+        key = "command" if " " in label else "path"
+        call_id = f"call-{i}"
+        messages.append(
+            ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        tool_name="run_bash" if key == "command" else "read_file",
+                        args=json.dumps({key: label}),
+                        tool_call_id=call_id,
+                    )
+                ],
+                usage=RequestUsage(input_tokens=100, output_tokens=10),
+            )
+        )
+        messages.append(
+            ModelRequest(
+                parts=[
+                    ToolReturnPart(
+                        tool_name="run_bash" if key == "command" else "read_file",
+                        content="x" * (400 + i * 40),
+                        tool_call_id=call_id,
+                    )
+                ]
+            )
+        )
+    return serialize_messages(messages)
+
+
+def _bracket_report(project_root: Path):
+    from drcode.context_layout import CtxLine
+
+    config = Config()
+    report = build_report(
+        "Development [DEBUG] (CODING)",
+        _bracket_transcript(),
+        config,
+        system_components=system_components_coding(TaskKind.FEATURE, project_root),
+        tools=coding_tool_schemas(config, TaskKind.FEATURE, root=project_root),
+        exact_tokens=1100,
+    )
+    report.model = "prov/model[1]"
+    # Bracket-laden section/line labels and notes too.
+    section = report.sections[0]
+    section.title = "system [?"
+    section.lines.append(CtxLine("arr[0]", 5, "see [1]"))
+    section.lines.append(CtxLine("[DEBUG]", 0, "absent"))
+    return report
+
+
+def test_ctx_body_with_bracket_labels_parses(project_root: Path) -> None:
+    """Raw brackets in dynamic data (rich.escape leaves "[1]" / "foo[" raw)
+    must not break textual's markup parser."""
+    from textual.markup import to_content
+
+    report = _bracket_report(project_root)
+    labels = [r.label for r in report.heaviest]
+    assert any("[1]" in label for label in labels)
+    dialog = ContextDialog(
+        [(AGENT_DEV, report)], cumulative_usage([_bracket_transcript()])[0], 6
+    )
+    content = to_content(dialog._body_text())
+    # Only the 5 heaviest results are listed (the first call is dropped).
+    for expected in ("src/foo[1].py", "arr[0]", "[DEBUG]", "[?", "[1]"):
+        assert expected in content.plain
+
+
+async def test_ctx_dialog_renders_with_bracket_tool_args(app: DrCodeApp) -> None:
+    task = app.manager.create("brackets", "the original prompt")
+    task.messages = _bracket_transcript()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        app.view_task(task.id)
+        await pilot.pause()
+        app.action_show_ctx_dialog()
+        await wait_until(
+            lambda: isinstance(app.screen, ContextDialog), pilot, what="ctx dialog"
+        )
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, ContextDialog)
+        text = str(dialog.query_one("#ctx-body").render())
+        assert "top-5 heaviest tool results" in text
+        assert "[1]" in text

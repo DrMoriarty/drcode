@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, ClassVar
 if TYPE_CHECKING:
     from pydantic_ai.usage import RunUsage
 
-from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
@@ -39,6 +38,7 @@ from ..context_layout import (
     format_tokens,
 )
 from ..usage_store import hit_rate
+from ._markup_safe import literal
 
 _TAB_LABELS = {
     AGENT_DEV: "Development",
@@ -58,8 +58,8 @@ def _report_lines(report: CtxReport) -> list[str]:
     max_tokens = report.max_context_tokens
     out: list[str] = [
         (
-            f"[bold $accent]{escape(report.title)}[/]"
-            f" [dim]model: {escape(report.model) or '—'}[/]"
+            f"[bold $accent]{literal(report.title)}[/]"
+            f" [dim]model: {literal(report.model) or '—'}[/]"
         )
     ]
     if report.exact_tokens is not None:
@@ -75,7 +75,7 @@ def _report_lines(report: CtxReport) -> list[str]:
                 f"({format_tokens(report.threshold_tokens or 0)}): "
                 f"{format_tokens(headroom)}"
             )
-        out.append(f"  {escape(exact)}")
+        out.append(f"  {literal(exact)}")
     else:
         out.append("  [dim]exact (API): no model request yet — estimate only[/]")
     if report.last_cache_read or report.last_cache_write:
@@ -90,28 +90,28 @@ def _report_lines(report: CtxReport) -> list[str]:
         f" — chars/{CHARS_PER_TOKEN} heuristic, no tokenizer; the sum of"
         " sections will NOT match the exact usage"
     )
-    out.append(f"  [dim italic]{escape(estimate)}[/]")
+    out.append(f"  [dim italic]{literal(estimate)}[/]")
     for section in report.sections:
         out.append(
-            f"  [bold]{escape(section.title)}[/]"
+            f"  [bold]{literal(section.title)}[/]"
             f" [dim]≈{format_tokens(section.total)}{_pct(section.total, max_tokens)}[/]"
         )
         for line in section.lines:
             if line.note == "absent":
-                out.append(f"    [dim]{escape(line.label)} — absent[/]")
+                out.append(f"    [dim]{literal(line.label)} — absent[/]")
                 continue
             row = (
-                f"    {escape(line.label)} [dim]≈{format_tokens(line.tokens)}"
+                f"    {literal(line.label)} [dim]≈{format_tokens(line.tokens)}"
                 f"{_pct(line.tokens, max_tokens)}[/]"
             )
             if line.note:
-                row += f" [dim italic]({escape(line.note)})[/]"
+                row += f" [dim italic]({literal(line.note)})[/]"
             out.append(row)
     if report.heaviest:
         out.append("  [bold]top-5 heaviest tool results[/]")
         for result in report.heaviest:
             out.append(
-                f"    {escape(result.label)} [dim]≈{format_tokens(result.tokens)}[/]"
+                f"    {literal(result.label)} [dim]≈{format_tokens(result.tokens)}[/]"
             )
     service: list[str] = []
     if report.compacted:
@@ -119,7 +119,7 @@ def _report_lines(report: CtxReport) -> list[str]:
     service.append(f"{report.message_count} message(s)")
     service.append(f"{report.tool_calls} tool call(s)")
     service.append(f"max_tokens {format_tokens(report.max_output_tokens)}")
-    out.append(f"  [dim]{escape(' · '.join(service))}[/]")
+    out.append(f"  [dim]{literal(' · '.join(service))}[/]")
     return out
 
 
@@ -236,7 +236,7 @@ class ContextDialog(ModalScreen[None]):
             lines.append("")
             lines.append(
                 f"[bold]Whole task[/] [dim](exact, all transcripts): "
-                f"{escape(' · '.join(parts))}[/]"
+                f"{literal(' · '.join(parts))}[/]"
             )
         return "\n".join(lines)
 

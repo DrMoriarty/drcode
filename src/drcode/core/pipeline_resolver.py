@@ -81,16 +81,21 @@ from ..merge_resolver import (
     classify_test_failures,
     conclude,
     dirty_paths,
+    foreign_failures_description,
+    foreign_failures_title,
     mechanical_checks,
     out_of_scope_changes,
     prepare,
+    report_mentions_all,
+    resolver_touched_paths,
     restore_conflict,
     review_char_budget,
     review_diff_chunks,
     run_test_suite,
+    split_foreign_failures,
     stage_resolved,
 )
-from ..models import Task, TaskStatus
+from ..models import Task, TaskKind, TaskStatus
 from ..providers import AgentRole
 from ..read_cache import ReadCache
 from ..settings import WebFetchMode
@@ -1035,6 +1040,7 @@ class PipelineResolverLayer(CoreState):
                     note=f"classification error: {e}"
                 )
             outcome.apply_classification(classification)
+            await self._report_foreign_failures(task, root, report, outcome)
             if outcome.tests_failed:
                 return outcome
         # Level 3: intent-preservation review — window-aware and chunked.
@@ -1092,6 +1098,97 @@ class PipelineResolverLayer(CoreState):
         if outcome.review_verdict == "intact":
             outcome.verdict = "resolved"
         return outcome
+
+    async def _report_foreign_failures(
+        self,
+        task: Task,
+        root: Path,
+        report: MergeReport,
+        outcome: ResolverOutcome,
+    ) -> None:
+        """Mechanical (no LLM) bug report for the pre-existing Level-2
+        failures: tests that failed the isolated retry AND fail on the
+        merge's base commit (`outcome.unrelated_failures`) whose FILES the
+        resolution did not touch (not in the triage set, not in the
+        resolved tree's diff against our side) become a bug-report task
+        through the same `manager.create` the agents' create_bug_report
+        goes through. A test file the resolution touched is never filed —
+        it stays the resolution's business. An open (non-completed) bug
+        that already names all the node ids is linked in the service
+        event instead of creating a duplicate. Never raises: a failure
+        here is a service event, not a funnel failure."""
+        if not outcome.unrelated_failures:
+            return
+        try:
+            touched = await asyncio.to_thread(
+                resolver_touched_paths, root, [f.path for f in report.files]
+            )
+            foreign, affected = split_foreign_failures(
+                outcome.unrelated_failures, touched
+            )
+            if affected:
+                self._show_event(
+                    task,
+                    "Pre-existing failing tests in files the resolution touched "
+                    "are NOT filed as a bug report:\n"
+                    + "\n".join(f"- {i}" for i in affected),
+                    kind="workflow",
+                )
+            if not foreign:
+                return
+            existing = self._open_bug_covering(foreign)
+            if existing is not None:
+                self._show_event(
+                    task,
+                    f"Foreign failing tests {', '.join(foreign)} are already "
+                    f"covered by the open bug report #{existing.id} "
+                    f"'{existing.title}' — no new report created.",
+                    kind="workflow",
+                )
+                return
+            bug = self.manager.create(
+                foreign_failures_title(task.id, foreign),
+                foreign_failures_description(
+                    task.id,
+                    foreign,
+                    outcome.base_command,
+                    outcome.base_sha,
+                    outcome.base_output,
+                ),
+                kind=TaskKind.BUG,
+                origin="system",
+                draft=self.settings.agent_creates_drafts,
+            )
+            self._show_event(
+                task,
+                f"Filed bug report #{bug.id} '{bug.title}' for pre-existing "
+                "test failures unrelated to this resolution (they also fail "
+                "on the merge's base commit):\n" + "\n".join(f"- {i}" for i in foreign),
+                kind="workflow",
+            )
+        except Exception as e:  # noqa: BLE001 - never kill the funnel
+            self._show_event(
+                task,
+                f"Could not file a bug report for the pre-existing test "
+                f"failures: {type(e).__name__}: {e}",
+                kind="workflow",
+            )
+
+    def _open_bug_covering(self, node_ids: list[str]) -> Task | None:
+        """An OPEN (not completed) bug-report task whose title/description
+        names every one of `node_ids` (the dedup of the mechanical report).
+        The description lives in `pending_input` until the task runs and
+        in the transcript skeleton's prompts afterwards."""
+        for t in self.manager.tasks.values():
+            if t.kind is not TaskKind.BUG or t.status is TaskStatus.COMPLETED:
+                continue
+            texts = [t.title, *(p.text for p in t.pending_input)]
+            prompts = t.skeleton.get("prompts")
+            if isinstance(prompts, list):
+                texts.extend(str(p) for p in prompts)
+            if report_mentions_all(texts, node_ids):
+                return t
+        return None
 
     async def _run_reviewer_pass(
         self,

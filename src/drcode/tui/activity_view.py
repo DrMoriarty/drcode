@@ -463,6 +463,7 @@ class ActivityLayer(DrCodeState):
             self._agent_net_retry_at.pop(task.id, None)
             self._agent_net_count.pop(task.id, None)
             self._agent_retry_resumes.discard(task.id)
+            self._agent_filter_retries.pop(task.id, None)
             # Persist (the guard above saved only its own flag change —
             # before this reset).
             task.touch()

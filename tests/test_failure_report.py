@@ -58,7 +58,10 @@ def test_content_filter_incident_body_explains_and_extracts() -> None:
     assert report is not None
     explanation, facts = report
     assert "content filter" in explanation.lower()
-    assert "same way" in explanation.lower()  # "retrying won't help" advice
+    # Stochastic first-response refusals: no false "retrying is futile" claim.
+    assert "same way" not in explanation.lower()
+    assert "stochastic" in explanation.lower()
+    assert "retried automatically" in explanation.lower()
     assert "30652" in explanation  # consumed input tokens, produced 0
     assert "openai/claude-sonnet-4" in explanation  # Task.last_model_key
     for fragment in (
@@ -322,3 +325,125 @@ def test_turn_failed_context_overflow_keeps_specialized_branch_only(
     assert "exceeds the model's context" in events[1].text
     assert task.id in shim._agent_dead
     assert task.status is TaskStatus.QUEUED
+
+
+# -- first-request content-filter auto-retry ---------------------------------------
+
+
+def _refusal() -> Any:
+    """The ContentFilterError pydantic-ai raises for a refused response
+    (finish_reason=content_filter), thrown from the scripted model."""
+    return ContentFilterError(
+        "Content filter triggered. Finish reason: 'refusal'",
+        body=_incident_body(),
+    )
+
+
+@pytest.fixture
+def filter_app(project_root: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from drcode import agent_model
+    from drcode.tui.app import DrCodeApp
+    from tests.network_mocks import ScriptedState
+
+    monkeypatch.setenv("DRCODE_MODEL", "mock-model")
+    monkeypatch.setenv("DRCODE_API_KEY", "mock-key")
+    monkeypatch.setenv("DRCODE_BASE_URL", "http://127.0.0.1:1/v1")
+    state = ScriptedState()
+    monkeypatch.setattr(
+        agent_model, "build_model", lambda cfg, announce_wait=None: state.model()
+    )
+    app = DrCodeApp(project_root)
+    delays: list[float] = []
+
+    def fake_set_timer(delay: float, callback: Any, *a: Any, **kw: Any) -> None:
+        delays.append(delay)
+        app.call_later(callback, *a, **kw)
+
+    monkeypatch.setattr(app, "set_timer", fake_set_timer)
+    return app, state, delays
+
+
+async def test_content_filter_first_request_is_retried_in_place(
+    filter_app: Any,
+) -> None:
+    from drcode.models import TaskKind, TaskStatus
+    from tests.network_mocks import event_texts, text_response, wait_until
+
+    app, state, delays = filter_app
+    task = app.manager.create("t", "do work", kind=TaskKind.RESEARCH)
+    state.steps = [_refusal(), text_response("done")]
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await wait_until(
+            lambda: task.status is TaskStatus.COMPLETED,
+            pilot,
+            what="task completed on the second attempt",
+        )
+    texts = event_texts(task)
+    assert any("stochastic" in t and "retry 1/1" in t for t in texts)
+    # No failure path: no error event, no requeue exclusion.
+    assert not any(t.startswith("ContentFilterError") for t in texts)
+    assert task.id not in app._agent_failed
+    assert state.calls == ["do work", "do work"]
+    assert delays == [5.0]
+    assert task.id not in app._agent_filter_retries
+
+
+async def test_content_filter_retry_budget_exhausted_falls_through_to_failure(
+    filter_app: Any,
+) -> None:
+    from drcode.models import TaskKind, TaskStatus
+    from tests.network_mocks import event_texts, wait_until
+
+    app, state, _delays = filter_app
+    task = app.manager.create("t", "do work", kind=TaskKind.RESEARCH)
+    state.steps = [_refusal(), _refusal()]
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await wait_until(
+            lambda: task.id in app._agent_failed,
+            pilot,
+            what="task failed after the retry budget ran out",
+        )
+    assert task.status is TaskStatus.QUEUED
+    assert len(state.calls) >= 2
+    texts = event_texts(task)
+    # Exactly one automatic retry before the first failure (the failed-queue
+    # rescue may re-run the task afterwards — that is a new run).
+    first_failure = next(
+        i for i, t in enumerate(texts) if t.startswith("ContentFilterError")
+    )
+    assert (
+        sum(
+            "retrying the same history automatically" in t
+            for t in texts[:first_failure]
+        )
+        == 1
+    )
+    # The exhausted-retry explanation: no false "same way" prediction.
+    explanation = [
+        t for t in texts if "content filter" in t.lower() and "stochastic" in t
+    ]
+    assert any("same way" not in t.lower() for t in explanation)
+
+
+async def test_content_filter_after_tool_calls_is_not_retried(
+    filter_app: Any,
+) -> None:
+    from drcode.models import TaskKind, TaskStatus
+    from tests.network_mocks import event_texts, tool_response, wait_until
+
+    app, state, delays = filter_app
+    task = app.manager.create("t", "do work", kind=TaskKind.RESEARCH)
+    state.steps = [tool_response("read_file", {"path": "README.md"}), _refusal()]
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await wait_until(
+            lambda: task.id in app._agent_failed,
+            pilot,
+            what="mid-run refusal failed the turn",
+        )
+    assert task.status is TaskStatus.QUEUED
+    assert len(state.calls) >= 2
+    assert 5.0 not in delays  # no refusal-retry timer (60 s = failed-queue rescue)
+    assert not any("retrying the same history" in t for t in event_texts(task))

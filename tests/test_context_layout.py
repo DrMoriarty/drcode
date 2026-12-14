@@ -891,3 +891,42 @@ async def test_ctx_dialog_renders_with_bracket_tool_args(app: DrCodeApp) -> None
         text = str(dialog.query_one("#ctx-body").render())
         assert "top-5 heaviest tool results" in text
         assert "[1]" in text
+
+
+def test_ctx_dialog_heaviest_rows_fit_one_line() -> None:
+    """The size after a long command must not wrap onto the next line."""
+    from rich.cells import cell_len
+
+    from drcode.context_layout import CtxReport, ToolResult
+    from drcode.tui.ctx_dialog import _report_lines
+
+    report = CtxReport(
+        title="t",
+        model="m",
+        max_context_tokens=100_000,
+        threshold_pct=80,
+        max_output_tokens=16_000,
+        exact_tokens=None,
+        estimate_total=0,
+        compacted=False,
+        message_count=1,
+        tool_calls=2,
+        last_cache_read=0,
+        last_cache_write=0,
+        sections=[],
+        heaviest=[
+            ToolResult(
+                tool_name="run_bash", label="run_bash: " + "x" * 200, tokens=2500
+            ),
+            ToolResult(tool_name="read_file", label="read_file: a.py", tokens=51),
+        ],
+    )
+    lines = _report_lines(report, 60)
+    rows = [ln for ln in lines if ln.startswith("    ")]
+    assert len(rows) == 2
+    assert all(
+        cell_len(ln.replace("[dim]", "").replace("[/]", "")) <= 60 for ln in rows
+    )
+    assert rows[0].endswith("≈2.5k[/]")
+    assert "…" in rows[0]
+    assert "read_file: a.py" in rows[1]

@@ -8,10 +8,10 @@ interchangeable in the selection handlers (`FileItem.path` /
 
 from __future__ import annotations
 
-from rich.markup import escape
 from textual.widgets import Label, ListItem
 
 from ...conflict import DiffStat, FileState
+from .._markup_safe import literal
 from .stages import _elide_middle
 
 
@@ -44,7 +44,7 @@ def _diffstat_row_text(stat: DiffStat, max_row: int | None) -> str:
         path = _elide_middle(path, budget)
     # escape: the path is arbitrary repo content — literal [brackets]
     # in it must never trip the markup.
-    return f"{escape(path)}  {counts}"
+    return f"{literal(path)}  {counts}"
 
 
 class DiffStatItem(ListItem):
@@ -67,5 +67,5 @@ class DiffStatItem(ListItem):
         shown = stat.path if max_path is None else _elide_middle(stat.path, max_path)
         # escape: the path is arbitrary repo content — literal [brackets]
         # in it must never trip the markup.
-        super().__init__(Label(f"{escape(shown)}  {counts}"))
+        super().__init__(Label(f"{literal(shown)}  {counts}"))
         self.path = stat.path

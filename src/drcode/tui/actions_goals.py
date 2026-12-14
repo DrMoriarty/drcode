@@ -13,10 +13,10 @@ capture-only dialog) — see the composition in ``ActionsLayer``.
 
 from __future__ import annotations
 
-from rich.markup import escape
 from textual.widgets import Static
 
 from ..models import Goal, GoalStatus, TaskKind
+from ._markup_safe import literal
 from .goal_screen import (
     GoalAssignPicker,
     GoalCaptureResult,
@@ -198,7 +198,7 @@ class GoalsActionsLayer(DrCodeState):
         goal = self.manager.goals.get(goal_id)
         self._new_task_goal_id = goal.id
         self.query_one("#nt-goal", Static).update(
-            f"goal: [magenta]◆[/] {escape(goal.title_display)}"
+            f"goal: [magenta]◆[/] {literal(goal.title_display)}"
         )
 
     def action_unlink_viewed_goal(self) -> None:
@@ -256,6 +256,6 @@ class GoalsActionsLayer(DrCodeState):
         self.action_new_task()
         self._new_task_goal_id = goal.id
         self.query_one("#nt-goal", Static).update(
-            f"goal: [magenta]◆[/] {escape(goal.title_display)}"
+            f"goal: [magenta]◆[/] {literal(goal.title_display)}"
         )
         self.new_task_input.focus()

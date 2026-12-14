@@ -36,7 +36,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
-from rich.markup import escape
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -51,6 +50,7 @@ from ..models import (
     TaskKind,
     VerificationStatus,
 )
+from ._markup_safe import literal
 from .sidebar import TaskItem
 
 if TYPE_CHECKING:
@@ -215,14 +215,14 @@ class GoalEditScreen(ModalScreen[GoalCaptureResult | tuple[str, str] | None]):
                 if self._parent_id:
                     yield Static(
                         f"sub-goal of #{self._parent_id} "
-                        f"{escape(self._parent_label or '')}",
+                        f"{literal(self._parent_label or '')}",
                         id="goal-parent",
                     )
                 yield Input(placeholder="Goal title (required)", id="goal-title")
             else:
                 assert self._goal is not None
                 yield Static(
-                    f"Edit goal #{self._goal.id} — {escape(self._goal.title_display)}",
+                    f"Edit goal #{self._goal.id} — {literal(self._goal.title_display)}",
                     id="goal-edit-title",
                 )
             with VerticalScroll(id="goal-edit-fields"):
@@ -426,7 +426,7 @@ class GoalParentPicker(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="goal-parent-dialog"):
             yield Static(
-                f"Move goal #{self._goal.id} {escape(self._goal.title_display)} under…",
+                f"Move goal #{self._goal.id} {literal(self._goal.title_display)} under…",
                 id="goal-parent-title",
             )
             yield Input(placeholder="filter goals…", id="goal-parent-input")
@@ -448,7 +448,7 @@ class GoalParentPicker(ModalScreen[str | None]):
             listing.append(TaskItem("[bold]Make top-level[/]", None, goal_id=self._TOP))
         for goal, depth in self._candidates:
             text = (
-                f"{'  ' * depth}{_goal_type_marker(goal)} {escape(goal.title_display)}"
+                f"{'  ' * depth}{_goal_type_marker(goal)} {literal(goal.title_display)}"
             )
             if goal.status is GoalStatus.DONE:
                 text += " [green]done[/]"
@@ -559,7 +559,7 @@ class GoalAssignPicker(ModalScreen[str | None]):
         listing.clear()
         for goal, depth in self._candidates:
             text = (
-                f"{'  ' * depth}{_goal_type_marker(goal)} {escape(goal.title_display)}"
+                f"{'  ' * depth}{_goal_type_marker(goal)} {literal(goal.title_display)}"
             )
             if goal.status is GoalStatus.DONE:
                 text += " [green]done[/]"
@@ -916,7 +916,7 @@ class GoalScreen(ModalScreen[None]):
         indent = "  " * depth
         done, total = app.manager.goal_progress(goal)
         line = (
-            f"{indent}{_goal_type_marker(goal)} {escape(goal.title_display)}  "
+            f"{indent}{_goal_type_marker(goal)} {literal(goal.title_display)}  "
             f"[dim]{_goal_progress_label(goal, (done, total))}[/]"
         )
         if goal.status is GoalStatus.DONE:
@@ -988,7 +988,7 @@ class GoalScreen(ModalScreen[None]):
                 title = title[: budget - 1] + "…"
             rows.append(
                 TaskItem(
-                    f"{prefix}{escape(title)} [dim]{t.status.value}[/]{verify}",
+                    f"{prefix}{literal(title)} [dim]{t.status.value}[/]{verify}",
                     t.id,
                 )
             )
@@ -1158,7 +1158,7 @@ class GoalScreen(ModalScreen[None]):
         else:
             self._panel_original = (goal.description, goal.notes)
             title.update(
-                f"#{goal.id} — {escape(goal.title_display)}"
+                f"#{goal.id} — {literal(goal.title_display)}"
                 f" · {goal.type.value} · created {goal.created_at:%Y-%m-%d}"
             )
             desc.load_text(goal.description)

@@ -35,7 +35,6 @@ import time
 from pathlib import Path
 from typing import ClassVar
 
-from rich.markup import escape
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -60,6 +59,7 @@ from ..skill_install import (
     build_plan,
     format_plan,
 )
+from ._markup_safe import literal
 
 SCOPE_OPTIONS = [
     ("Project (.drcode/skills)", "project"),
@@ -249,7 +249,7 @@ class SkillInstallDialog(ModalScreen[bool]):
     def _show_message(self, text: str, *, error: bool) -> None:
         self._stop_progress()
         static = self.query_one("#si-message", Static)
-        static.update(escape(text))
+        static.update(literal(text))
         static.set_class(not error, "si-ok")
         self.query_one("#si-plan-body", Static).update("")
         self.query_one("#si-replace", Checkbox).display = False
@@ -262,7 +262,7 @@ class SkillInstallDialog(ModalScreen[bool]):
         conflicts = self._plan.conflicts
         if conflicts:
             message.update(
-                escape(
+                literal(
                     "Existing folder(s) will be REPLACED: "
                     + ", ".join(sorted(conflicts))
                     + " — tick the replacement checkbox to proceed."
@@ -276,7 +276,7 @@ class SkillInstallDialog(ModalScreen[bool]):
             message.update("Plan ready — review it and press Install.")
             message.set_class(True, "si-ok")
             self.query_one("#si-replace", Checkbox).display = False
-        self.query_one("#si-plan-body", Static).update(escape(format_plan(self._plan)))
+        self.query_one("#si-plan-body", Static).update(literal(format_plan(self._plan)))
         self.query_one("#si-install", Button).disabled = False
 
     @on(Checkbox.Changed, "#si-replace")

@@ -13,7 +13,6 @@ import asyncio
 import contextlib
 
 from rich.cells import cell_len
-from rich.markup import escape
 from rich.text import Text
 from textual.css.query import NoMatches
 from textual.widgets import Static
@@ -33,6 +32,7 @@ from ..models import Task, TaskKind, TaskStatus, VerificationStatus, _now
 from ..providers import AgentRole
 from ..settings import WebFetchMode
 from ..web_fetch import web_fetch_policy_for
+from ._markup_safe import literal
 from .ctx_dialog import ContextDialog
 from .state import DrCodeState, update_static_if_changed
 
@@ -314,7 +314,7 @@ class TaskStatusLayer(DrCodeState):
                 )
         else:
             status_markup = ""
-        left_markup = f"{kind}   {id_markup} {escape(title_plain)}"
+        left_markup = f"{kind}   {id_markup} {literal(title_plain)}"
         # The right cluster in text order: date → status → counter, single
         # spaces between the fragments. The date+status live in the mid
         # widget, the counter in the right one — the single space between
@@ -445,7 +445,7 @@ class TaskStatusLayer(DrCodeState):
                 # only, the id means nothing to the user (the click target
                 # still carries it).
                 f"[magenta][@click=app.open_goals('{goal.id}')]goal: "
-                f"◆ {escape(goal.title_display)}[/][/]"
+                f"◆ {literal(goal.title_display)}[/][/]"
             )
         elif task.goal_id:
             # Dangling link (the goal was deleted): no title to show and

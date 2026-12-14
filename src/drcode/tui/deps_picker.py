@@ -22,7 +22,6 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from rich.markup import escape
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -31,6 +30,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, ListView, Static
 
 from ..models import Task, TaskKind
+from ._markup_safe import literal
 from .sidebar import TaskItem
 
 _KIND_COLORS: dict[TaskKind, str] = {
@@ -97,7 +97,7 @@ class DependencyPicker(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="deps-picker-dialog"):
             yield Static(
-                f"#{self._subject.id} {escape(self._subject.title_display)} waits for…",
+                f"#{self._subject.id} {literal(self._subject.title_display)} waits for…",
                 id="deps-picker-title",
             )
             yield Input(
@@ -133,7 +133,7 @@ class DependencyPicker(ModalScreen[str | None]):
         for candidate in self._candidates:
             text = (
                 f"#[bold cyan]{candidate.id}[/] {_kind_label(candidate)} "
-                f"{escape(candidate.title_display)}"
+                f"{literal(candidate.title_display)}"
             )
             hay = f"{candidate.title} {candidate.id}".lower()
             if query and query not in hay:

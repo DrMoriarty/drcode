@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from rich.markup import escape
 from textual.containers import Vertical
 from textual.widgets import Static
 
@@ -30,6 +29,7 @@ from ..providers import (
 )
 from ..settings import ProjectSettingsStore
 from ..task_manager import validate_dependencies
+from ._markup_safe import literal
 from .actions_models import custom_entry_from_setup
 from .agents_dialog import AgentsMdDialog
 from .attach_dialog import AttachPathScreen
@@ -482,7 +482,7 @@ class TaskFormLayer(DrCodeState):
         if task.goal_id and task.goal_id in self.manager.goals:
             goal = self.manager.goals.get(task.goal_id)
             goal_label.update(
-                f"goal: [magenta]◆[/] {escape(goal.title_display)} (kept)"
+                f"goal: [magenta]◆[/] {literal(goal.title_display)} (kept)"
             )
         else:
             goal_label.update("")
@@ -532,7 +532,7 @@ class TaskFormLayer(DrCodeState):
         if task.goal_id and task.goal_id in self.manager.goals:
             goal = self.manager.goals.get(task.goal_id)
             goal_label.update(
-                f"goal: [magenta]◆[/] {escape(goal.title_display)} (kept)"
+                f"goal: [magenta]◆[/] {literal(goal.title_display)} (kept)"
             )
         else:
             goal_label.update("")
@@ -683,7 +683,7 @@ class TaskFormLayer(DrCodeState):
                 self.manager.tasks, self._editing_task_id, deps
             )
         except ValueError as e:
-            self.query_one("#nt-deps-note", Static).update(escape(str(e)))
+            self.query_one("#nt-deps-note", Static).update(literal(str(e)))
             return None
         self.query_one("#nt-deps-note", Static).update("")
         return cleaned

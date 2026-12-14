@@ -58,6 +58,7 @@ from ..core.blocks import (
     SPINNER_INTERVAL as _SPINNER_INTERVAL,
 )
 from ..task_search import TaskHit
+from ._markup_safe import literal as _literal
 from .sidebar import TaskItem
 
 # Keystroke debounce: the in-memory filtering is cheap, but re-rendering
@@ -73,16 +74,6 @@ _ERROR_CAP = 50
 # Result rows shown per query — a dialog list longer than that is useless
 # (refine the query instead); also keeps the mergedness git calls cheap.
 _DIALOG_LIMIT = 30
-
-
-def _literal(text: str) -> str:
-    """Escape *text* for textual's console markup so it renders literally.
-
-    rich.markup.escape is NOT enough: it leaves a bracket that does not
-    form a valid rich tag (e.g. "[queued/") untouched, but textual's
-    stricter parser still trips over it.
-    """
-    return text.replace("\\", "\\\\").replace("[", "\\[")
 
 
 class SearchDialog(ModalScreen[None]):

@@ -25,7 +25,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
-from rich.markup import escape
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -35,6 +34,7 @@ from textual.widgets import Button, Label, ListView, Static, TextArea
 
 from ..models import Principle, PrincipleStatus
 from ..principles import PrincipleStore
+from ._markup_safe import literal
 from .sidebar import TaskItem
 
 if TYPE_CHECKING:
@@ -86,7 +86,7 @@ def _principle_row(principle: Principle) -> TaskItem:
         marker = "[dim]§[/]"
     row = Horizontal(
         Label(
-            f"{marker} {escape(_principle_full_title(principle))}",
+            f"{marker} {literal(_principle_full_title(principle))}",
             classes="principles-row-title",
         ),
         Label(f"  {_status_label(principle.status)}", classes="principles-row-status"),
@@ -438,7 +438,7 @@ class PrinciplesScreen(ModalScreen[None]):
         else:
             self._panel_original = principle.body
             title.update(
-                f"#{principle.id} — {escape(_principle_full_title(principle))}"
+                f"#{principle.id} — {literal(_principle_full_title(principle))}"
             )
             status.update(
                 f"status: {_status_label(principle.status)} · "

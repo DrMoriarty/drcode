@@ -30,7 +30,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
-from rich.markup import escape
 from rich.segment import Segment
 from textual import on
 from textual.app import ComposeResult
@@ -43,6 +42,7 @@ from textual.widgets import Button, Checkbox, Input, RichLog, Select, Static
 
 from ..redact import redact_text
 from ..skill_session import Decision, SkillInstallSession
+from ._markup_safe import literal
 
 if TYPE_CHECKING:
     from textual.worker import Worker
@@ -224,7 +224,7 @@ class SkillInstallScreen(ModalScreen[bool]):
             return
         self._append(kind, text)
         if kind == "usage":
-            self.query_one("#sis-usage", Static).update(escape(redact_text(text)))
+            self.query_one("#sis-usage", Static).update(literal(redact_text(text)))
 
     def _show_proposal(self, proposal: Proposal) -> None:
         """Surface a pending proposal: full text, optional network
@@ -237,9 +237,9 @@ class SkillInstallScreen(ModalScreen[bool]):
         panel = self.query_one("#sis-confirm", Vertical)
         panel.display = True
         self.query_one("#sis-confirm-title", Static).update(
-            escape(f"Action requires confirmation: {proposal.title}")
+            literal(f"Action requires confirmation: {proposal.title}")
         )
-        self.query_one("#sis-confirm-details", Static).update(escape(proposal.details))
+        self.query_one("#sis-confirm-details", Static).update(literal(proposal.details))
         network = self.query_one("#sis-network", Checkbox)
         network.display = proposal.needs_network
         network.value = False

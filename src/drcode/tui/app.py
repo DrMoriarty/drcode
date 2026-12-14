@@ -12,7 +12,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
 
-from rich.markup import escape
 from textual import events, messages
 from textual.app import (
     App,
@@ -68,6 +67,7 @@ from ..tools import cleanup_orphan_scratches
 from ..usage_store import UsageStore, usage_file
 from ..workflow import load_hooks
 from . import clipboard_diag
+from ._markup_safe import literal
 from .actions import ActionsLayer
 from .attachments import StagedImage
 from .blocks import (  # noqa: F401
@@ -2547,7 +2547,7 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         if self._copy_toast_timer is not None:
             self._copy_toast_timer.stop()
             self._copy_toast_timer = None
-        preview = escape(text if len(text) <= 40 else text[:39] + "…")
+        preview = literal(text if len(text) <= 40 else text[:39] + "…")
         # The honest toast: over ssh/tmux an OSC 52 write is only a HOPE,
         # not a delivery confirmation — the wording depends on what the
         # one-shot diagnostics know (clipboard_diag). A local session

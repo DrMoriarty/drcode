@@ -49,7 +49,6 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, cast
 
-from rich.markup import escape
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -64,6 +63,7 @@ from ..core.blocks import SPINNER_FRAMES as _SPINNER_FRAMES
 from ..merge_engine import is_fast_forward
 from ..models import Task, TaskKind
 from ..task_env import WorktreeUnavailable
+from ._markup_safe import literal
 from .merge.stages import _fmt_seconds
 
 if TYPE_CHECKING:
@@ -451,7 +451,7 @@ class UnmergedListScreen(ModalScreen[None]):
         list_view.clear()
         # markup=True on both rows: the kind letter and the deepskyblue
         # branch are painted via Rich markup — every dynamic fragment
-        # (title, branch, state label) goes through escape() so literal
+        # (title, branch, state label) goes through literal() so literal
         # [brackets] in commit subjects never trip the parser.
         for entry in self._entries:
             marker = "❯" if entry.task_id == selected else " "
@@ -460,12 +460,12 @@ class UnmergedListScreen(ModalScreen[None]):
                 ListItem(
                     Label(
                         f"{marker} {kind_letter}#{entry.task_id}  "
-                        f"{escape(entry.title)}",
+                        f"{literal(entry.title)}",
                         classes="unmerged-row-title",
                     ),
                     Label(
-                        f"    [deepskyblue]{escape(entry.branch)}[/] · "
-                        f"{escape(entry.state_label)}",
+                        f"    [deepskyblue]{literal(entry.branch)}[/] · "
+                        f"{literal(entry.state_label)}",
                         classes="unmerged-row-state",
                     ),
                 )

@@ -17,7 +17,6 @@ import time
 from functools import partial
 from typing import ClassVar
 
-from rich.markup import escape
 from textual.widgets import ListView
 
 from ..agent import (
@@ -32,6 +31,7 @@ from ..models import (
 from ..settings import (
     EscAbort,
 )
+from ._markup_safe import literal
 from .attachments import StagedImage, save_staged
 from .confirm_dialog import ConfirmDialog
 from .deps_picker import DependencyPicker
@@ -499,7 +499,7 @@ class TaskLifecycleLayer(DrCodeState):
         what = f"#{dep} {dep_task.title_display}" if dep_task else f"#{dep}"
         self.push_screen(
             ConfirmDialog(
-                f"[bold]Remove dependency {escape(what)} from #{task.id}?[/]",
+                f"[bold]Remove dependency {literal(what)} from #{task.id}?[/]",
                 "Dropping the dependency unblocks the task: it becomes "
                 "eligible for development right away (a manual force-start) "
                 "and the override is logged into the task's service events.",

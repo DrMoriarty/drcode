@@ -26,10 +26,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from rich.markup import escape
-
 from ..models import ImageAttachment
 from ..storage import Storage
+from ._markup_safe import literal
 
 # Media types the attachment storage accepts (mirrors Storage's
 # _ATTACHMENT_EXTENSIONS); anything else is refused at staging time.
@@ -140,7 +139,7 @@ def render_chip_line(images: Sequence[StagedImage]) -> str:
     no images."""
     chips = [
         f"\\[image/{image.media_type.split('/', 1)[-1]}] "
-        f"{escape(image.filename)} ({image.size_label})"
+        f"{literal(image.filename)} ({image.size_label})"
         for image in images
     ]
     return " · ".join(chips)

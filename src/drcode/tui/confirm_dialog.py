@@ -15,13 +15,14 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from rich.markup import escape
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
+
+from ._markup_safe import literal
 
 
 class ConfirmDialog(ModalScreen[bool]):
@@ -74,7 +75,7 @@ class ConfirmDialog(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-dialog"):
             yield Static(self._title, id="cf-title")
-            yield Static(escape(self._body), id="cf-body")
+            yield Static(literal(self._body), id="cf-body")
             with Horizontal(id="cf-buttons"):
                 yield Button(self._confirm_label, variant="primary", id="cf-yes")
                 yield Button(self._cancel_label, id="cf-no")

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from rich.markup import escape
 from textual.css.query import NoMatches
 from textual.widgets import ListView
 
@@ -28,6 +27,7 @@ from ..models import (
 )
 from ..providers import AgentRole
 from ..settings import PrinciplesMode
+from ._markup_safe import literal
 from .sidebar import TaskItem
 from .state import DrCodeState
 
@@ -49,7 +49,7 @@ class SidebarLayer(DrCodeState):
         with the git branch (`~/pr/drcode:main`), then a blank line. The
         app name/version moved onto the activity-status line below."""
         branch = self._git_branch()
-        dir_text = escape(self._display_dir())
+        dir_text = literal(self._display_dir())
         where = f"{dir_text}:{branch}" if branch else dir_text
         self.project_info.update(f"[dim]{where}[/]\n")
 
@@ -237,7 +237,7 @@ class SidebarLayer(DrCodeState):
             panel.remove_class("hidden")
             return
         for i, item in enumerate(task.todos, 1):
-            text = escape(item.text)
+            text = literal(item.text)
             # The [x]/[ ] markers are escaped (\[) so rich keeps them
             # literal instead of eating [x] as a markup tag.
             if item.done:
@@ -458,7 +458,7 @@ class SidebarLayer(DrCodeState):
         viewed = " ●" if t.id == self.viewed_id else ""
         return (
             f"{marker} {kind_letter} #{t.id} "
-            f"{escape(t.title_display)}{suffix}{deps_suffix}{goal_suffix}"
+            f"{literal(t.title_display)}{suffix}{deps_suffix}{goal_suffix}"
             f"{human_suffix}{viewed}"
         )
 
@@ -835,9 +835,9 @@ class SidebarLayer(DrCodeState):
         be visually distinct at a glance."""
         if principle.status is PrincipleStatus.UNDER_REVIEW:
             return (
-                f"[yellow]§[/] {escape(principle.title_display)}  [yellow]· review[/]"
+                f"[yellow]§[/] {literal(principle.title_display)}  [yellow]· review[/]"
             )
-        return f"[green]§[/] {escape(principle.title_display)}"
+        return f"[green]§[/] {literal(principle.title_display)}"
 
     def _goal_marker(self, task: Task) -> str:
         """Sidebar suffix of the goal link (by analogy with the dependency
@@ -886,7 +886,7 @@ class SidebarLayer(DrCodeState):
             marker = "[magenta]◆[/]"
         done, total = progress
         counter = "[dim]—[/]" if total == 0 else f"{done}/{total}"
-        return f"{indent}{marker} {escape(goal.title_display)}  [dim]{counter}[/]"
+        return f"{indent}{marker} {literal(goal.title_display)}  [dim]{counter}[/]"
 
     def _dependency_marker(self, task: Task) -> str:
         """Sidebar suffix of the dependency gate: " ⇢ <id1>,<id2>" for a

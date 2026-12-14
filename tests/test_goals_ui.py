@@ -1325,3 +1325,41 @@ async def test_goal_assign_picker_keyboard_and_click(app: DrCodeApp) -> None:
         )
         assert app._new_task_goal_id == second.id
         assert not any(isinstance(s, GoalScreen) for s in app.screen_stack)
+
+
+@pytest.mark.parametrize("title", ["[DEBUG] x", "foo[1]", "[", "bar\\", "[1] a\\"])
+def test_literal_survives_textual_markup(title: str) -> None:
+    """rich's escape() leaves `[1]` / `[DEBUG]` / a trailing `[` raw and the
+    Textual parser then orphans the structural `[/]`; `literal` is the full
+    escape every TUI view uses for dynamic text."""
+    from textual.content import Content
+
+    from drcode.tui._markup_safe import literal
+
+    content = Content.from_markup(f"[bold]{literal(title)}[/] [dim]tail[/]")
+    assert content.plain.startswith(title.replace("\\\\", "\\"))
+
+
+async def test_goal_screen_rows_with_bracket_titles(app: DrCodeApp) -> None:
+    """Goal and linked-task titles with raw brackets render in the goal tree
+    without a MarkupError and show the title text verbatim."""
+    from textual.content import Content
+
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        titles = ["[DEBUG] crash", "foo[1]", "["]
+        goal = app.manager.goals.create(titles[0])
+        app.manager.create(titles[1], "x", goal_id=goal.id)
+        app.manager.create(titles[2], "x", goal_id=goal.id)
+        screen = _open_screen(app)
+        await pilot.pause()
+        listing = screen.query_one("#goal-tree", ListView)
+        await wait_until(lambda: len(listing.children) > 0, pilot, what="tree rows")
+        listing.index = 0
+        await pilot.press("right")
+        await pilot.pause()
+        await pilot.pause()
+        texts = [w.text for w in listing.children if isinstance(w, TaskItem)]
+        plains = [Content.from_markup(t).plain for t in texts]
+        for title in titles:
+            assert any(title in p for p in plains), (title, plains)

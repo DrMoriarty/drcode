@@ -1197,3 +1197,141 @@ def test_resolver_outcome_summary_names_scope_violations(repo: Path) -> None:
     assert "SCOPE EXPANSION" in text
     assert "src/drcode/tui/merge/screen.py" in text
     assert "NOTHING committed" in text
+
+
+# -- Level-2 failure classification (retry / baseline / unrelated) -------------------
+
+
+def test_baseline_parse_failed_test_ids_from_pytest_output() -> None:
+    out = (
+        "..F.E\n"
+        "=========== short test summary info ===========\n"
+        "FAILED tests/test_a.py::test_one - assert 1 == 2\n"
+        "FAILED tests/test_a.py::TestK::test_two[x-1] - boom\n"
+        "FAILED tests/test_a.py::test_one - assert 1 == 2\n"
+        "ERROR tests/test_broken.py - SyntaxError: invalid\n"
+        "FAILED without node id\n"
+        "2 failed, 1 error, 7 passed in 0.5s\n"
+    )
+    assert mr.parse_failed_test_ids(out) == [
+        "tests/test_a.py::test_one",
+        "tests/test_a.py::TestK::test_two[x-1]",
+        "tests/test_broken.py",
+    ]
+    assert mr.parse_failed_test_ids("3 passed in 0.1s") == []
+
+
+def _classify_env(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A repo on main with tests/ and a task worktree; deterministic
+    interpreter choice (the drcode one) and no xdist."""
+    monkeypatch.setattr(mr.shutil, "which", lambda name: None)
+    _no_xdist(monkeypatch)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "__init__.py").write_text("")
+    (repo / "tests" / "test_foreign.py").write_text(
+        "def test_foreign():\n    assert False, 'pre-existing'\n"
+    )
+    (repo / "tests" / "test_ok.py").write_text("def test_ok():\n    assert True\n")
+    _run(repo, "add", ".")
+    _run(repo, "commit", "-qm", "tests")
+    return _task_worktree(repo, "t-cls")
+
+
+def _classify(wt: Path) -> mr.FailureClassification:
+    tests = mr.run_test_suite(wt)
+    assert not tests.ok
+    return mr.classify_test_failures(wt, tests, base_ref="main")
+
+
+def test_baseline_run_test_suite_collects_failed_ids(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = _classify_env(repo, monkeypatch)
+    tests = mr.run_test_suite(wt)
+    assert tests.failed_tests == ["tests/test_foreign.py::test_foreign"]
+
+
+def test_classify_unrelated_failure_found_by_baseline(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = _classify_env(repo, monkeypatch)
+    result = _classify(wt)
+    assert result.unrelated == ["tests/test_foreign.py::test_foreign"]
+    assert result.blocking == [] and result.flaky == []
+    # The temporary baseline worktree is gone.
+    assert "drcode-baseline" not in _run(repo, "worktree", "list").stdout
+
+
+def test_classify_regression_passing_on_baseline_blocks(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = _classify_env(repo, monkeypatch)
+    (wt / "tests" / "test_ok.py").write_text("def test_ok():\n    assert False\n")
+    result = _classify(wt)
+    assert result.blocking == ["tests/test_ok.py::test_ok"]
+    assert result.unrelated == ["tests/test_foreign.py::test_foreign"]
+
+
+def test_classify_new_test_missing_on_baseline_blocks(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = _classify_env(repo, monkeypatch)
+    (wt / "tests" / "test_new.py").write_text("def test_new():\n    assert False\n")
+    result = _classify(wt)
+    assert "tests/test_new.py::test_new" in result.blocking
+    assert result.unrelated == ["tests/test_foreign.py::test_foreign"]
+
+
+def test_classify_flaky_failure_dropped_by_retry(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    wt = _classify_env(repo, monkeypatch)
+    marker = tmp_path / "ran-once"
+    (wt / "tests" / "test_flaky.py").write_text(
+        "from pathlib import Path\n\n"
+        "def test_flaky():\n"
+        f"    m = Path({str(marker)!r})\n"
+        "    first = not m.exists()\n"
+        "    m.write_text('x')\n"
+        "    assert not first\n"
+    )
+    result = _classify(wt)
+    assert result.flaky == ["tests/test_flaky.py::test_flaky"]
+    assert result.unrelated == ["tests/test_foreign.py::test_foreign"]
+    assert result.blocking == []
+
+
+def test_classify_unrelated_without_ids_or_over_cap_blocks(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty = mr.classify_test_failures(
+        repo, mr.CheckResult(name="test suite", ok=False, output="boom")
+    )
+    assert empty.blocking == [] and empty.unrelated == [] and empty.note
+    monkeypatch.setattr(mr, "MAX_CLASSIFIED_FAILURES", 1)
+    ids = ["tests/a.py::t1", "tests/a.py::t2"]
+    over = mr.classify_test_failures(
+        repo, mr.CheckResult(name="test suite", ok=False, failed_tests=ids)
+    )
+    assert over.blocking == ids
+
+
+def test_outcome_unrelated_failures_do_not_block_and_are_summarised() -> None:
+    outcome = mr.ResolverOutcome(verdict="needs-human")
+    outcome.tests = mr.CheckResult(
+        name="test suite", ok=False, output="1 failed", failed_tests=["t.py::x"]
+    )
+    assert outcome.tests_failed
+    outcome.apply_classification(mr.FailureClassification(unrelated=["t.py::x"]))
+    assert not outcome.tests_failed
+    assert outcome.unrelated_failures == ["t.py::x"]
+    text = outcome.summary()
+    assert "unrelated pre-existing test failures" in text and "- t.py::x" in text
+
+    blocked = mr.ResolverOutcome(verdict="needs-human")
+    blocked.tests = outcome.tests
+    blocked.apply_classification(
+        mr.FailureClassification(blocking=["t.py::y"], unrelated=["t.py::x"])
+    )
+    assert blocked.tests_failed
+    assert "blocking test failures" in blocked.summary()

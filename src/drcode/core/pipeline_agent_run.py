@@ -33,10 +33,12 @@ from ..agent import (
     serialize_messages,
 )
 from ..core.usage import (
+    CONTENT_FILTER_FIRST_REQUEST_RETRIES,
     NETWORK_RETRIES,
     _in_outage,
     _is_context_overflow_error,
     _is_deterministic_request_rejection,
+    _is_first_request_content_filter,
     _is_retryable_network_error,
     _network_retry_delay,
     format_turn_failure,
@@ -638,6 +640,7 @@ class PipelineAgentRunLayer(CoreState):
                     # becomes).
                     break
                 content, consumed, workflow_instructions, poi_block = turn
+                salvage_round = 0
                 try:
                     # Context compaction gate: before the history for the
                     # next turn is loaded, the fill is checked against the
@@ -824,6 +827,22 @@ class PipelineAgentRunLayer(CoreState):
                         self._agent_turn_network_error(
                             task, task_id, run, consumed, content, generation, role, e
                         )
+                        return
+                    # A content-filter refusal of the run's FIRST model
+                    # request is retried once in place (stochastic proxy
+                    # refusals — see the helper); everything else, and a
+                    # spent budget, fails the turn.
+                    if self._agent_turn_filter_retry(
+                        task,
+                        task_id,
+                        run,
+                        consumed,
+                        content,
+                        generation,
+                        role,
+                        e,
+                        first_turn_request=salvage_round == 0,
+                    ):
                         return
                     self._agent_turn_failed(
                         task, task_id, run, consumed, content, generation, e
@@ -1634,6 +1653,10 @@ class PipelineAgentRunLayer(CoreState):
         self._note_network_recovered(task, self._agent_net_count)
         self._agent_net_count.pop(task_id, None)
         self._agent_net_retry_at.pop(task_id, None)
+        # A completed turn also resets the first-request content-filter
+        # retry budget (see _agent_turn_filter_retry). NOT reset per model
+        # request: the refused response itself completes its request node.
+        self._agent_filter_retries.pop(task_id, None)
         self._failed_queue_rounds = 0
         self._failed_queue_retry_at = 0.0
 
@@ -1845,6 +1868,77 @@ class PipelineAgentRunLayer(CoreState):
                 f"Network error ({type(error).__name__}): retry {attempt}/"
                 f"{NETWORK_RETRIES} in {int(delay)} s",
             )
+        self._schedule_agent_rerun(
+            task, task_id, run, consumed, content, generation, role, delay, outage
+        )
+
+    def _agent_turn_filter_retry(
+        self,
+        task: Task,
+        task_id: str,
+        run: AgentRun[AgentDeps, str] | None,
+        consumed: list[PendingInput],
+        content: str | list[Any] | None,
+        generation: int,
+        role: AgentRole,
+        error: Exception,
+        first_turn_request: bool = True,
+    ) -> bool:
+        """Auto-retry a `ContentFilterError` that hit the FIRST model
+        request of the run (no response with content, no tool call yet).
+
+        A provider `refusal` on the very first response of a long-context
+        session is STOCHASTIC on flapping proxies (investigation of the
+        ai-npd-backend/vclaude tasks: an immediate retry of the SAME
+        context succeeded every time) — so the run is rescheduled in place
+        with the same clean history, bounded to
+        CONTENT_FILTER_FIRST_REQUEST_RETRIES attempts per task (its own
+        budget, independent of the network one; reset by any successful
+        model request). A mid-run refusal (after a response/tool call) is
+        NOT retried here: no silent history scrubbing.
+
+        Returns True when a retry was scheduled (the caller returns); False
+        means "not eligible / budget spent" — the ordinary failure path
+        takes over."""
+        if not first_turn_request or not _is_first_request_content_filter(error, run):
+            return False
+        attempt = self._agent_filter_retries.get(task_id, 0) + 1
+        if attempt > CONTENT_FILTER_FIRST_REQUEST_RETRIES:
+            # Budget spent: the ordinary failure path takes over; a later
+            # manual retry starts with a fresh budget.
+            self._agent_filter_retries.pop(task_id, None)
+            return False
+        self._agent_filter_retries[task_id] = attempt
+        delay = _network_retry_delay(attempt)
+        self._show_event(
+            task,
+            "The provider refused the very first response of this run with "
+            "its content filter (ContentFilterError). Such refusals are "
+            "often stochastic (a flapping proxy) — retrying the same "
+            f"history automatically (retry {attempt}/"
+            f"{CONTENT_FILTER_FIRST_REQUEST_RETRIES} in {int(delay)} s).",
+        )
+        self._schedule_agent_rerun(
+            task, task_id, run, consumed, content, generation, role, delay, False
+        )
+        return True
+
+    def _schedule_agent_rerun(
+        self,
+        task: Task,
+        task_id: str,
+        run: AgentRun[AgentDeps, str] | None,
+        consumed: list[PendingInput],
+        content: str | list[Any] | None,
+        generation: int,
+        role: AgentRole,
+        delay: float,
+        outage: bool,
+    ) -> None:
+        """Shared tail of the in-place retries (network error, first-request
+        content-filter refusal): persist the sanitized transcript, restore
+        a never-sent prompt, mark the attempt unfinished and arm the
+        guarded re-run timer (probe-gated in outage mode)."""
         if self._agent_generations.get(task_id) == generation:
             self._drop_stream_preview(task_id, generation)
         # Whatever re-enters run_agent from here (the retry timer, or the
@@ -2197,6 +2291,7 @@ class PipelineAgentRunLayer(CoreState):
         self._agent_net_count.pop(task_id, None)
         self._agent_net_retry_at.pop(task_id, None)
         self._agent_retry_resumes.discard(task_id)
+        self._agent_filter_retries.pop(task_id, None)
         self.manager.storage.save(task)
         # The transition happened outside the manager — report it to the
         # status observers (notifications) explicitly.

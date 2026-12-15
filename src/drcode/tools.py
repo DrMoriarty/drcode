@@ -62,6 +62,7 @@ from urllib.parse import urlsplit
 from . import config as _config
 from . import sandbox_os
 from .config import PROJECT_STATE_DIRNAME
+from .local_network import LocalNetworkAllow
 
 MAX_TOOL_OUTPUT = 10_000
 BASH_TIMEOUT = 120
@@ -1550,7 +1551,9 @@ def _network_violation(
         f"({reason}), but {instead} A shell command may only reach the LOCAL "
         f"machine — loopback addresses (localhost, 127.0.0.0/8, ::1), e.g. a "
         f"dev server or a test fixture started inside this project. Public "
-        f"and LAN hosts are not available to run_bash."
+        f"and LAN hosts are not available to run_bash. Local container/VM "
+        f"networks can be allowed via `local_network_allow` in "
+        f"`.drcode/settings.json`."
     )
 
 
@@ -1901,8 +1904,29 @@ def _resolve_addresses(host: str, port: int | None) -> list[str]:
     return addresses
 
 
-def _non_loopback_reason(host: str, port: int | None = None) -> str | None:
-    """Why `host` may NOT be used, or None when it reaches only loopback.
+def _is_private_non_link_local(address: str) -> bool:
+    """Whether this IP is private (RFC 1918 / ULA / …) and NOT link-local,
+    multicast or unspecified — the anti DNS-rebinding test for a host name
+    covered by a `local_network_allow` suffix: such a name may only resolve
+    to a local-looking address, never to a public one."""
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0].strip().strip("[]"))
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        return False
+    return ip.is_private
+
+
+def _non_loopback_reason(
+    host: str,
+    port: int | None = None,
+    allow: LocalNetworkAllow | None = None,
+) -> str | None:
+    """Why `host` may NOT be used, or None when it reaches only loopback
+    (or, with `allow`, only the project's declared local networks).
 
     An address LITERAL is judged on the spot, without the resolver (the check
     must not depend on getaddrinfo for `127.0.0.1` to be recognized as local).
@@ -1910,6 +1934,15 @@ def _non_loopback_reason(host: str, port: int | None = None) -> str | None:
     loopback: a name resolving anywhere else — a public host, a LAN box, the
     cloud metadata service — is refused. A name that does not resolve is
     refused too: it cannot be PROVEN local.
+
+    `allow` (the project's `local_network_allow`, empty = today's behavior)
+    widens the verdict: an address inside a listed network passes (link-local
+    — the cloud metadata address included — never does, see
+    `LocalNetworkAllow.address_allowed`). A host name matching a listed
+    domain suffix passes only when EVERY resolved address is loopback, in a
+    listed network, or private and not link-local — a suffix name resolving
+    to a public address is refused (DNS rebinding). Any other name passes
+    only when every address is loopback or in a listed network.
     """
     text = host.split("%", 1)[0].strip().strip("[]").strip(".")
     if not text:
@@ -1927,15 +1960,39 @@ def _non_loopback_reason(host: str, port: int | None = None) -> str | None:
         if legacy is not None:
             if ipaddress.ip_address(legacy).is_loopback:
                 return None
+            if allow and allow.address_allowed(legacy):
+                return None
             return f"{legacy} is not a loopback address"
     else:
         if _is_loopback_address(text):
+            return None
+        if allow and allow.address_allowed(text):
             return None
         return f"{text} is not a loopback address"
     addresses = _resolve_addresses(text, port)
     if not addresses:
         return f"{text} does not resolve, so it cannot be shown to be local"
-    foreign = sorted(a for a in addresses if not _is_loopback_address(a))
+    if allow and allow.host_matches_suffix(text):
+        foreign = sorted(
+            a
+            for a in addresses
+            if not (
+                _is_loopback_address(a)
+                or allow.address_allowed(a)
+                or _is_private_non_link_local(a)
+            )
+        )
+        if foreign:
+            return (
+                f"{text} resolves to {', '.join(foreign)} — not a loopback or "
+                f"private local address"
+            )
+        return None
+    foreign = sorted(
+        a
+        for a in addresses
+        if not (_is_loopback_address(a) or (allow and allow.address_allowed(a)))
+    )
     if foreign:
         return f"{text} resolves to {', '.join(foreign)} — not loopback"
     return None
@@ -1999,8 +2056,10 @@ def _check_network_command(
     *,
     web_fetch_available: bool = False,
     network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
 ) -> None:
-    """Refuse an outbound request of a network client unless it is loopback.
+    """Refuse an outbound request of a network client unless it is loopback
+    (or covered by the project's `local_network_allow`).
 
     Raises PathViolation — a plain refusal (the agent layer logs it and hands
     the text back as a retry prompt), never a crash.
@@ -2010,6 +2069,11 @@ def _check_network_command(
     target host resolution, the conservative unparsable-quoting refusal — is
     skipped, any host is reachable. The other run_bash guards (rm/mv/cp,
     stash, filesystem scans) are untouched by it.
+
+    `local_network_allow` (parsed `local_network_allow` project setting;
+    None/empty = loopback only) additionally admits targets inside the
+    declared local networks / domain suffixes — see `_non_loopback_reason`.
+    Redirect flags stay refused.
     """
     if network_unrestricted:
         return
@@ -2022,7 +2086,9 @@ def _check_network_command(
         host = _host_of_target(target)
         if host is None:
             continue  # not a network target (a local file, an empty host)
-        reason = _non_loopback_reason(host, _port_of_target(target))
+        reason = _non_loopback_reason(
+            host, _port_of_target(target), local_network_allow
+        )
         if reason is not None:
             raise _network_violation(
                 command,
@@ -2120,6 +2186,7 @@ def check_command(
     *,
     web_fetch_available: bool = False,
     network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
     hard_sandbox: bool = False,
 ) -> None:
     """Refuse rm/mv/cp whose path arguments escape the writable area.
@@ -2167,6 +2234,12 @@ def check_command(
     host, redirect flags are allowed and the conservative unparsable-quoting
     refusal for a network command is dropped. The destructive-command, git
     stash and filesystem-scan checks apply unchanged.
+
+    `local_network_allow` (the project's `local_network_allow` setting as a
+    `LocalNetworkAllow`; None/empty = today's loopback-only behavior) lets
+    network clients reach the user-declared local container/VM networks and
+    domain suffixes (see `_non_loopback_reason` for the exact rules; redirect
+    flags stay refused).
 
     `hard_sandbox` (the project's hard-sandbox setting) tightens the PATH
     half only: the targets of shell redirections (`>`, `>>`, `<`) must lie
@@ -2241,6 +2314,7 @@ def check_command(
                 words[i + 1 :],
                 web_fetch_available=web_fetch_available,
                 network_unrestricted=network_unrestricted,
+                local_network_allow=local_network_allow,
             )
             continue
         if base in SCAN_ROOT_COMMANDS:
@@ -2475,6 +2549,7 @@ async def _check_command_async(
     *,
     web_fetch_available: bool,
     network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
     hard_sandbox: bool = False,
 ) -> None:
     """`check_command` off the event loop.
@@ -2493,6 +2568,7 @@ async def _check_command_async(
                 extra_writable,
                 web_fetch_available=web_fetch_available,
                 network_unrestricted=network_unrestricted,
+                local_network_allow=local_network_allow,
                 hard_sandbox=hard_sandbox,
             ),
             timeout=_NETWORK_CHECK_TIMEOUT,
@@ -2520,6 +2596,7 @@ async def run_bash(
     task_id: str | None = None,
     web_fetch_available: bool = False,
     network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
     hard_sandbox: bool = False,
     sandbox_plan: sandbox_os.WriteSandboxPlan | None = None,
 ) -> str:
@@ -2529,6 +2606,7 @@ async def run_bash(
         extra_writable,
         web_fetch_available=web_fetch_available,
         network_unrestricted=network_unrestricted,
+        local_network_allow=local_network_allow,
         hard_sandbox=hard_sandbox,
     )
     effective = clamp_bash_timeout(timeout)

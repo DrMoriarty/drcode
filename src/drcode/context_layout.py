@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from .settings import ProjectSettings
 
 from .config import Config
+from .local_network import LocalNetworkAllow
 from .models import Goal, Task, TaskKind
 from .prompts import (
     load_resolver_prompt,
@@ -259,6 +260,7 @@ def coding_tool_schemas(
     research_web_fetch: WebFetchPolicy | None = None,
     code_index: bool = False,
     network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
 ) -> list[tuple[str, str]]:
     """Tool wire-texts of the coding agent for `kind` (builds the agent —
     no network, pure wiring). `research_git`, `subagent_limit`,
@@ -283,6 +285,7 @@ def coding_tool_schemas(
             research_web_fetch=research_web_fetch,
             code_index=code_index,
             network_unrestricted=network_unrestricted,
+            local_network_allow=local_network_allow,
         )
     )
 
@@ -295,6 +298,7 @@ def tester_tool_schemas(
     root: Path | None = None,
     code_index: bool = False,
     network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
 ) -> list[tuple[str, str]]:
     """Tool wire-texts of the tester agent (`code_index` and
     `network_unrestricted` mirror the tester's code-index decision and the
@@ -309,6 +313,7 @@ def tester_tool_schemas(
             root=root,
             code_index=code_index,
             network_unrestricted=network_unrestricted,
+            local_network_allow=local_network_allow,
         )
     )
 
@@ -336,6 +341,7 @@ def resolver_tool_schemas(
     root: Path | None = None,
     code_index: bool = False,
     network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
 ) -> list[tuple[str, str]]:
     """Tool wire-texts of the resolver agent (read/inspect tools + the
     edit pair + set_resolution — whatever `build_resolver_agent`
@@ -350,6 +356,7 @@ def resolver_tool_schemas(
             root=root,
             code_index=code_index,
             network_unrestricted=network_unrestricted,
+            local_network_allow=local_network_allow,
         )
     )
 
@@ -835,6 +842,7 @@ def task_reports(
     research_web_fetch: WebFetchPolicy | None = None,
     code_index: bool = False,
     network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
     active_goals: list[Goal] | None = None,
     linked_goal: Goal | None = None,
     dev_skills_component: tuple[str, str] | None = None,
@@ -889,6 +897,7 @@ def task_reports(
                 research_web_fetch=research_web_fetch,
                 code_index=code_index,
                 network_unrestricted=network_unrestricted,
+                local_network_allow=local_network_allow,
             ),
             goals_component=goals_system_component(
                 task.kind, task.goal_id, active_goals or [], linked_goal
@@ -913,6 +922,7 @@ def task_reports(
                 root=project_root,
                 code_index=code_index,
                 network_unrestricted=network_unrestricted,
+                local_network_allow=local_network_allow,
             ),
             skills_component=tester_skills_component,
             exact_tokens=tester_live_tokens,
@@ -930,6 +940,7 @@ def task_reports(
                 root=project_root,
                 code_index=code_index,
                 network_unrestricted=network_unrestricted,
+                local_network_allow=local_network_allow,
             ),
             exact_tokens=resolver_live_tokens,
         )

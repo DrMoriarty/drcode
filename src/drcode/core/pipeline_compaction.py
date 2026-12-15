@@ -61,6 +61,7 @@ from ..eviction import (
     evict_marked,
     marked_tokens,
 )
+from ..local_network import LocalNetworkAllow
 from ..models import Task, TaskKind, render_todos
 from ..prompts import (
     load_compaction_prompts,
@@ -575,6 +576,9 @@ class PipelineCompactionLayer(CoreState):
                     network_unrestricted=(
                         self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
                     ),
+                    local_network_allow=LocalNetworkAllow.from_entries(
+                        self.settings.local_network_allow
+                    ),
                 )
             elif role is AgentRole.RESOLVER:
                 instructions = load_resolver_prompt(root)
@@ -592,6 +596,9 @@ class PipelineCompactionLayer(CoreState):
                         ),
                         network_unrestricted=(
                             self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
+                        ),
+                        local_network_allow=LocalNetworkAllow.from_entries(
+                            self.settings.local_network_allow
                         ),
                     )
                 )
@@ -613,6 +620,9 @@ class PipelineCompactionLayer(CoreState):
                     code_index=code_index_tools_for(self.settings, role),
                     network_unrestricted=(
                         self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
+                    ),
+                    local_network_allow=LocalNetworkAllow.from_entries(
+                        self.settings.local_network_allow
                     ),
                 )
         except Exception:  # noqa: BLE001 - a measurement gap must not kill compaction

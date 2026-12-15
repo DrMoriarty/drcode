@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import tools
+from .local_network import LocalNetworkAllow
 from .service_events import log_service_event, log_violation
 from .tools import PathViolation
 
@@ -253,6 +254,15 @@ def network_unrestricted(deps: AgentDeps | TesterDeps | ResolverDeps) -> bool:
     return bool(getattr(deps, "network_unrestricted", False))
 
 
+def local_network_allow(
+    deps: AgentDeps | TesterDeps | ResolverDeps,
+) -> LocalNetworkAllow | None:
+    """The project's `local_network_allow` as stamped on this run's deps
+    (None for dep shapes that never carry it = loopback only)."""
+    value = getattr(deps, "local_network_allow", None)
+    return value if isinstance(value, LocalNetworkAllow) else None
+
+
 def hard_sandbox_enabled(deps: AgentDeps | TesterDeps | ResolverDeps) -> bool:
     """Whether this run's file tools are confined to the jail perimeter.
 
@@ -313,6 +323,8 @@ async def _run_bash_logged(
             # network guard (any host, redirect flags included) — see
             # `network_unrestricted`.
             network_unrestricted=network_unrestricted(deps),
+            # The project's `local_network_allow` (empty = loopback only).
+            local_network_allow=local_network_allow(deps),
             # Hard sandbox: redirect targets and the extra writing commands
             # must stay inside the perimeter (see `tools.check_command`).
             hard_sandbox=hard_sandbox_enabled(deps),

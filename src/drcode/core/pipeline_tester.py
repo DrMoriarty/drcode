@@ -30,6 +30,7 @@ from ..core.usage import (
     _network_retry_delay,
 )
 from ..github import issue_commit_hint
+from ..local_network import LocalNetworkAllow
 from ..models import Task, TaskStatus, VerificationStatus
 from ..providers import AgentRole
 from ..read_cache import ReadCache
@@ -441,6 +442,9 @@ class PipelineTesterLayer(CoreState):
                 network_unrestricted=(
                     self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
                 ),
+                local_network_allow=LocalNetworkAllow.from_entries(
+                    self.settings.local_network_allow
+                ),
                 # Provider slot-wait visibility (see _wait_announcer).
                 announce_wait=self._wait_announcer(task_id, AgentRole.TESTER),
                 # External MCP servers (docs/mcp-client-design.md §2), read
@@ -476,6 +480,10 @@ class PipelineTesterLayer(CoreState):
                 # run_bash network guard for this round (see AgentDeps).
                 network_unrestricted=(
                     self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
+                ),
+                # The project's `local_network_allow` (empty = loopback only).
+                local_network_allow=LocalNetworkAllow.from_entries(
+                    self.settings.local_network_allow
                 ),
                 # The project's hard-sandbox flag for this round (see
                 # AgentDeps): at the OFF default nothing changes.

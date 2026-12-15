@@ -211,6 +211,7 @@ async def test_research_task_builds_agent_with_research_role_config(
         research_web_fetch: Any = None,
         code_index: bool = False,
         network_unrestricted: bool = False,
+        local_network_allow: Any = None,
         announce_wait: Any = None,
         mcp_toolsets: Any = None,
         request_turns: Any = None,

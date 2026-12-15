@@ -55,6 +55,7 @@ from .agent_tools import (
 )
 from .code_index.agent_tools import register_code_index_tools
 from .config import Config
+from .local_network import LocalNetworkAllow
 from .merge_resolver import conflict_marker_hits, unresolved_conflict_paths
 from .models import Clarification, ClarificationItem, TaskKind, TaskStatus
 from .prompts import (
@@ -125,7 +126,10 @@ def _scratch_desc(task_id: str | None) -> str:
 
 
 def _network_desc(
-    *, web_fetch_available: bool, network_unrestricted: bool = False
+    *,
+    web_fetch_available: bool,
+    network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
 ) -> str:
     """The network half of a run_bash tool description.
 
@@ -153,12 +157,21 @@ def _network_desc(
         instead = "read web pages with the web_fetch tool, not from bash"
     else:
         instead = "there is no external network access in this run at all"
+    local = ""
+    if local_network_allow:
+        declared = [str(n) for n in local_network_allow.networks] + list(
+            local_network_allow.suffixes
+        )
+        local = (
+            " The project also declares these local networks/domains "
+            f"reachable (`local_network_allow`): {', '.join(declared)}."
+        )
     return (
         "Network: external requests from bash are REFUSED (curl, wget, "
         "http/https, ftp, and the redirect-following flags) — a shell "
         "command may only reach the LOCAL machine: loopback addresses "
         "(localhost, 127.0.0.0/8, ::1), e.g. a dev server or a test fixture "
-        f"started inside this project. For public pages {instead}."
+        f"started inside this project.{local} For public pages {instead}."
     )
 
 
@@ -243,6 +256,8 @@ class AgentDeps:
     record_usage: Callable[[RunUsage], None] | None = None
     web_fetch_gate: WebFetchGate | None = None
     network_unrestricted: bool = False
+    # The project's `local_network_allow` (parsed; empty = loopback only).
+    local_network_allow: LocalNetworkAllow = field(default_factory=LocalNetworkAllow)
     hard_sandbox: bool = False
     wait_announcer: agent_model.WaitAnnouncer | None = None
     code_index: bool = False
@@ -311,6 +326,7 @@ class TesterDeps:
     max_dev_rounds: int = 3
     agent_creates_drafts: bool = False
     network_unrestricted: bool = False
+    local_network_allow: LocalNetworkAllow = field(default_factory=LocalNetworkAllow)
     hard_sandbox: bool = False
     input_hooks: InputDeliveryHooks | None = None
     # Per-run read_file dedup (see read_cache.ReadCache); one fresh cache
@@ -342,6 +358,7 @@ class ResolverDeps:
     scratch: Path
     verdicts: list[ResolutionVerdict] = field(default_factory=list)
     network_unrestricted: bool = False
+    local_network_allow: LocalNetworkAllow = field(default_factory=LocalNetworkAllow)
     hard_sandbox: bool = False
     # Per-run read_file dedup (see read_cache.ReadCache); one fresh cache
     # per resolver round / reviewer pass. None = plain uncached reads.
@@ -516,6 +533,7 @@ def build_agent(
     research_web_fetch: WebFetchPolicy | None = None,
     code_index: bool = False,
     network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
     announce_wait: agent_model.WaitAnnouncer | None = None,
     mcp_toolsets: Sequence[AbstractToolset] | None = None,
     request_turns: Callable[[], int] | None = None,
@@ -969,7 +987,7 @@ def build_agent(
             "suites) —\nvalues above 3600 (60 minutes) are clamped to 3600.\n"
             "rm/mv/cp are only allowed with paths inside the project root or "
             f"your\nscratch directory {scratch}.\n"
-            f"{_network_desc(web_fetch_available=research_web_fetch is not None, network_unrestricted=network_unrestricted)}"
+            f"{_network_desc(web_fetch_available=research_web_fetch is not None, network_unrestricted=network_unrestricted, local_network_allow=local_network_allow)}"
         )
     )
     async def run_bash(
@@ -1782,6 +1800,7 @@ def build_tester_agent(
     task_id: str | None = None,
     code_index: bool = False,
     network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
     announce_wait: agent_model.WaitAnnouncer | None = None,
     mcp_toolsets: Sequence[AbstractToolset] | None = None,
     principles_digest: str | None = None,
@@ -1939,7 +1958,7 @@ def build_tester_agent(
             "suites, builds) —\nvalues above 3600 (60 minutes) are clamped "
             "to 3600.\nrm/mv/cp are only allowed with paths inside the "
             f"project root or your\nscratch directory {scratch}.\n"
-            f"{_network_desc(web_fetch_available=False, network_unrestricted=network_unrestricted)}"
+            f"{_network_desc(web_fetch_available=False, network_unrestricted=network_unrestricted, local_network_allow=local_network_allow)}"
         )
     )
     async def run_bash(
@@ -2275,6 +2294,7 @@ def build_resolver_agent(
     task_id: str | None = None,
     code_index: bool = False,
     network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
     announce_wait: agent_model.WaitAnnouncer | None = None,
     mcp_toolsets: Sequence[AbstractToolset] | None = None,
 ) -> Agent[ResolverDeps, str]:
@@ -2410,7 +2430,7 @@ def build_resolver_agent(
             "verification suite (the pipeline runs those checks itself\nand "
             "its verdict decides).\nrm/mv/cp are only allowed with paths "
             f"inside the worktree or your\nscratch directory {scratch}.\n"
-            f"{_network_desc(web_fetch_available=False, network_unrestricted=network_unrestricted)}"
+            f"{_network_desc(web_fetch_available=False, network_unrestricted=network_unrestricted, local_network_allow=local_network_allow)}"
         )
     )
     async def run_bash(

@@ -1840,6 +1840,109 @@ def test_network_guard_unrestricted_keeps_other_refusals(project_root: Path) -> 
             check_command(project_root, command, None, network_unrestricted=True)
 
 
+# -- network guard: local_network_allow -----------------------------------------------
+
+
+def _allow(*entries: str):
+    from drcode.local_network import LocalNetworkAllow
+
+    return LocalNetworkAllow.from_entries(list(entries))
+
+
+def _refused(project_root: Path, command: str, allow) -> bool:
+    try:
+        check_command(project_root, command, None, local_network_allow=allow)
+    except PathViolation:
+        return True
+    return False
+
+
+def test_network_guard_local_allow_ip_literals(project_root: Path, fake_dns) -> None:
+    allow = _allow("orb.local", "192.168.97.0/24")
+    assert not _refused(project_root, "curl http://192.168.97.4:8080/", allow)
+    assert not _refused(project_root, "curl 127.0.0.1:5000", allow)
+    # legacy numeric form of an allowed address (192.168.97.4)
+    assert not _refused(project_root, "curl http://3232260356/", allow)
+    assert _refused(project_root, "curl http://192.168.98.4/", allow)
+    # link-local always wins over an entry
+    link_local = _allow("169.254.169.0/24")
+    assert _refused(project_root, "curl http://169.254.169.254/", link_local)
+
+
+def test_network_guard_local_allow_suffix_hosts(project_root: Path, fake_dns) -> None:
+    allow = _allow("orb.local", "192.168.97.0/24")
+    fake_dns["frontend.x.orb.local"] = ["192.168.138.4"]  # private, outside nets
+    assert not _refused(project_root, "curl http://frontend.x.orb.local/", allow)
+    # anti DNS-rebinding: a suffix host resolving to a public address
+    fake_dns["frontend.x.orb.local"] = ["8.8.8.8"]
+    assert _refused(project_root, "curl http://frontend.x.orb.local/", allow)
+    fake_dns["frontend.x.orb.local"] = ["192.168.138.4", "8.8.8.8"]
+    assert _refused(project_root, "curl http://frontend.x.orb.local/", allow)
+    # link-local is not an acceptable suffix-host answer
+    fake_dns["frontend.x.orb.local"] = ["169.254.169.254"]
+    assert _refused(project_root, "curl http://frontend.x.orb.local/", allow)
+    # unresolvable stays refused
+    assert _refused(project_root, "curl http://missing.orb.local/", allow)
+
+
+def test_network_guard_local_allow_plain_hosts(project_root: Path, fake_dns) -> None:
+    allow = _allow("orb.local", "192.168.97.0/24")
+    fake_dns["db.internal"] = ["192.168.97.9"]
+    assert not _refused(project_root, "curl http://db.internal/", allow)
+    # private but outside the listed networks: a non-suffix name is refused
+    fake_dns["other.internal"] = ["192.168.138.4"]
+    assert _refused(project_root, "curl http://other.internal/", allow)
+    fake_dns["example.com"] = ["93.184.216.34"]
+    assert _refused(project_root, "curl https://example.com", allow)
+
+
+def test_network_guard_local_allow_keeps_redirect_refusal(
+    project_root: Path, fake_dns
+) -> None:
+    allow = _allow("orb.local", "192.168.97.0/24")
+    for command in (
+        "curl -L http://192.168.97.4/",
+        "curl --max-redirs 3 http://192.168.97.4/",
+        "wget --max-redirect=2 http://192.168.97.4/",
+    ):
+        assert _refused(project_root, command, allow)
+
+
+def test_network_guard_empty_allow_is_todays_behavior(
+    project_root: Path, fake_dns
+) -> None:
+    fake_dns["frontend.x.orb.local"] = ["192.168.138.4"]
+    for allow in (None, _allow()):
+        for command in (
+            "curl http://192.168.97.4:8080/",
+            "curl http://192.168.98.4/",
+            "curl http://frontend.x.orb.local/",
+            "curl http://169.254.169.254/",
+            "curl -L http://192.168.97.4/",
+        ):
+            assert _refused(project_root, command, allow)
+        assert not _refused(project_root, "curl localhost:8000", allow)
+
+
+def test_network_guard_refusal_mentions_local_network_allow(
+    project_root: Path, fake_dns
+) -> None:
+    with pytest.raises(PathViolation, match="local_network_allow"):
+        check_command(project_root, "curl http://192.168.97.4/")
+
+
+def test_network_guard_local_allow_unrestricted_still_short_circuits(
+    project_root: Path, fake_dns
+) -> None:
+    check_command(
+        project_root,
+        "curl -L https://example.com",
+        None,
+        network_unrestricted=True,
+        local_network_allow=_allow("orb.local"),
+    )
+
+
 # -- run_bash (async) ----------------------------------------------------------------
 
 

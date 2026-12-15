@@ -70,6 +70,7 @@ from ..core.usage import (
     _is_context_overflow_error,
     _is_retryable_network_error,
 )
+from ..local_network import LocalNetworkAllow
 from ..merge_engine import MergeReport, in_progress, remove_report, report_path
 from ..merge_resolver import (
     CheckResult,
@@ -647,6 +648,9 @@ class PipelineResolverLayer(CoreState):
                 network_unrestricted=(
                     self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
                 ),
+                local_network_allow=LocalNetworkAllow.from_entries(
+                    self.settings.local_network_allow
+                ),
                 # External MCP servers (docs/mcp-client-design.md §2), read
                 # at activation; empty roles matrix = none. The reviewer
                 # agent below deliberately gets none (read-only pass).
@@ -661,6 +665,10 @@ class PipelineResolverLayer(CoreState):
                 # run_bash network guard for this round (see AgentDeps).
                 network_unrestricted=(
                     self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
+                ),
+                # The project's `local_network_allow` (empty = loopback only).
+                local_network_allow=LocalNetworkAllow.from_entries(
+                    self.settings.local_network_allow
                 ),
                 # The project's hard-sandbox flag for this round (see
                 # AgentDeps): at the OFF default nothing changes.
@@ -1073,6 +1081,10 @@ class PipelineResolverLayer(CoreState):
             # run_bash network guard for this pass (see AgentDeps).
             network_unrestricted=(
                 self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
+            ),
+            # The project's `local_network_allow` (empty = loopback only).
+            local_network_allow=LocalNetworkAllow.from_entries(
+                self.settings.local_network_allow
             ),
             # The project's hard-sandbox flag for this pass (see AgentDeps).
             hard_sandbox=self.settings.hard_sandbox,

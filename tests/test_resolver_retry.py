@@ -139,6 +139,7 @@ async def test_retry_survives_stale_needs_human(
         task_id: str | None = None,
         code_index: bool = False,
         network_unrestricted: bool = False,
+        local_network_allow: Any = None,
         announce_wait: Any = None,
         mcp_toolsets: Any = None,
     ) -> Agent[Any, str]:

@@ -206,10 +206,15 @@ class Notifier:
         self._settled_state: str | None = None
         # Startup: a saved pending file must be delivered before anything
         # new — the freshly loaded notifications are flushed right away.
-        if self._pending:
+        if self._pending and self._enabled():
             with self._lock:
                 self._flushing = True
             self._spawn_flush()
+        elif self._pending:
+            # Switched off: keep the saved queue untouched, no requests;
+            # the waiter re-checks the switch every interval.
+            with self._lock:
+                self._schedule_retry_locked()
 
     # -- low-level delivery ---------------------------------------------------
 
@@ -220,6 +225,14 @@ class Notifier:
         if self.project:
             return f"DrCode ({self.project}): {text}"
         return f"DrCode: {text}"
+
+    def _enabled(self) -> bool:
+        """The master switch. Delivery of the pending queue is paused while
+        it is off (entries are kept for a later re-enable)."""
+        try:
+            return bool(self._settings_getter().notifications_enabled)
+        except Exception:  # noqa: BLE001 - a broken getter must not kill delivery threads
+            return True
 
     def _topic(self) -> str:
         """Configured ntfy topic, or "" when notifications are off."""
@@ -346,6 +359,15 @@ class Notifier:
                 with self._lock:
                     entry = self._pending[0] if self._pending else None
                 if entry is None:
+                    return
+                if not self._enabled():
+                    # Switched off: pause delivery (no request, no error
+                    # toast) but keep the queue. The retry waiter re-checks
+                    # the switch every interval and resumes after a
+                    # re-enable.
+                    with self._lock:
+                        self._schedule_retry_locked()
+                    retry_scheduled = True
                     return
                 if not self._attempt_send(entry):
                     # Keep the notification (with the arisen-at timestamp)

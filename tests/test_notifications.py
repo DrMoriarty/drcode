@@ -235,6 +235,46 @@ def test_new_notifications_queue_behind_unsent_ones(
     assert [e["title"] for e in raw] == ["first", "second", "third"]
 
 
+async def test_disabled_switch_pauses_pending_queue_and_resumes(
+    monkeypatch: pytest.MonkeyPatch, project_root: Path
+) -> None:
+    """notifications_enabled=False pauses the saved queue (startup flush and
+    retry waiter send nothing, no error toasts); the queue is kept and
+    delivered after re-enabling."""
+    _run_notifier_now(monkeypatch)
+    import drcode.notifications as mod
+
+    monkeypatch.setattr(mod.httpx, "post", _failing_post)
+    settings = ProjectSettings(notifications_enabled=True, ntfy_topic="t")
+    _notifier(settings, project_root).notify("first", "m1")
+    assert len(_read_pending_file(project_root)) == 1
+
+    # Restart with the switch off: nothing is sent.
+    settings.notifications_enabled = False
+    _sent.clear()
+    monkeypatch.setattr(mod.httpx, "post", _capture_post)
+    errors: list[str] = []
+    notifier = Notifier(
+        lambda: settings,
+        project_root=project_root,
+        retry_interval=0.05,
+        on_error=errors.append,
+    )
+    import asyncio
+
+    await asyncio.sleep(0.3)  # several waiter cycles
+    assert _sent == [] and errors == []
+    assert len(_read_pending_file(project_root)) == 1
+
+    # Re-enabled: the waiter resumes and drains the queue.
+    settings.notifications_enabled = True
+    await wait_until(
+        lambda: len(notifier._pending) == 0,
+        what="queue resumes after re-enabling",
+    )
+    assert [e["title"] for e in _sent] == ["first"]
+
+
 async def test_retry_delivers_in_order_with_delay_note_then_clears_file(
     monkeypatch: pytest.MonkeyPatch, project_root: Path
 ) -> None:

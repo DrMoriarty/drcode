@@ -1285,3 +1285,154 @@ def test_max_bytes_constant_is_sane() -> None:
     """The documented cap: ~1–2 MB, never more (a bigger body must never
     land in memory, let alone in the context)."""
     assert 1_000_000 <= MAX_BYTES <= 2_000_000
+
+
+# -- local_network_allow ----------------------------------------------------------
+
+
+def _local_policy(
+    *entries: str,
+    mode: WebFetchMode = WebFetchMode.ALL,
+    allow: tuple[str, ...] = (),
+    block: tuple[str, ...] = (),
+) -> WebFetchPolicy:
+    from drcode.local_network import LocalNetworkAllow
+
+    return WebFetchPolicy(
+        mode=mode,
+        allow_hosts=allow,
+        block_hosts=block,
+        local_allow=LocalNetworkAllow.from_entries(list(entries)),
+    )
+
+
+_LOCAL = ("orb.local", "192.168.97.0/24")
+
+
+def _check(url: str, policy: WebFetchPolicy, *addresses: str, allow_local=True):
+    from drcode.web_fetch import _check_target
+
+    _check_target(
+        httpx.URL(url), policy, _resolver(*addresses), allow_local=allow_local
+    )
+
+
+def test_policy_built_from_settings_carries_local_allow() -> None:
+    policy = web_fetch_policy(
+        ProjectSettings(
+            web_fetch_mode=WebFetchMode.ALL, local_network_allow=list(_LOCAL)
+        )
+    )
+    assert policy.is_local_host("192.168.97.4")
+    assert policy.is_local_host("a.orb.local")
+    assert not policy.is_local_host("192.168.98.4")
+
+
+def test_local_ip_literal_any_port_passes() -> None:
+    policy = _local_policy(*_LOCAL)
+    _check("http://192.168.97.4:8080/", policy)
+    # The structural check (used before the slot is claimed) agrees.
+    from drcode.web_fetch import _parse_url
+
+    assert _parse_url("http://192.168.97.4:8080/", policy).port == 8080
+
+
+def test_local_suffix_host_resolving_locally_passes() -> None:
+    policy = _local_policy(*_LOCAL)
+    _check("https://frontend.x.orb.local/", policy, "192.168.138.4")
+
+
+def test_local_suffix_host_resolving_public_refused() -> None:
+    policy = _local_policy(*_LOCAL)
+    with pytest.raises(WebFetchError, match="public address"):
+        _check("https://frontend.x.orb.local/", policy, "8.8.8.8")
+    with pytest.raises(WebFetchError):
+        _check("https://frontend.x.orb.local/", policy, "192.168.138.4", "8.8.8.8")
+
+
+def test_local_suffix_host_resolving_loopback_or_metadata_refused() -> None:
+    policy = _local_policy(*_LOCAL)
+    for addr in ("127.0.0.1", "169.254.169.254"):
+        with pytest.raises(WebFetchError):
+            _check("http://a.orb.local/", policy, addr)
+
+
+def test_unlisted_and_link_local_literals_refused() -> None:
+    policy = _local_policy(*_LOCAL)
+    for url in (
+        "http://192.168.98.4/",
+        "http://169.254.169.254/",
+        "http://127.0.0.1:8080/",
+    ):
+        with pytest.raises(WebFetchError):
+            _check(url, policy)
+    msg = ""
+    try:
+        _check("http://192.168.98.4/", policy)
+    except WebFetchError as e:
+        msg = str(e)
+    assert "local_network_allow" in msg and ".drcode/settings.json" in msg
+
+
+def test_local_block_list_still_wins() -> None:
+    policy = _local_policy(*_LOCAL, block=("orb.local",))
+    with pytest.raises(WebFetchError, match="BLOCK list"):
+        _check("http://a.orb.local/", policy, "192.168.97.4")
+
+
+def test_local_skips_allowlist_but_public_does_not() -> None:
+    policy = _local_policy(
+        *_LOCAL, mode=WebFetchMode.ALLOWLIST, allow=("docs.python.org",)
+    )
+    _check("http://192.168.97.4:3000/", policy)
+    _check("http://a.orb.local:3000/", policy, "192.168.97.9")
+    with pytest.raises(WebFetchError, match="allow list"):
+        _check("https://example.com/", policy, PUBLIC)
+
+
+def test_public_host_keeps_port_rule_with_local_allow() -> None:
+    policy = _local_policy(*_LOCAL)
+    with pytest.raises(WebFetchError, match="port 8443"):
+        fetch("https://example.com:8443/", policy, resolver=_resolver(PUBLIC))
+
+
+def test_public_redirect_into_local_refused_at_hop() -> None:
+    policy = _local_policy(*_LOCAL)
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(302, headers={"location": "http://192.168.97.4:8080/"})
+
+    with pytest.raises(WebFetchError, match="redirect"):
+        fetch(
+            "https://example.com/",
+            policy,
+            transport=_client(handler),
+            resolver=_resolver(PUBLIC),
+        )
+    assert seen == ["https://example.com/"]
+
+
+def test_local_start_may_redirect_to_local() -> None:
+    policy = _local_policy(*_LOCAL)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.port == 8080:
+            return _page("<p>hello</p>")
+        return httpx.Response(302, headers={"location": "http://192.168.97.5:8080/"})
+
+    page = fetch(
+        "http://192.168.97.4:9000/",
+        policy,
+        transport=_client(handler),
+        resolver=_resolver(PUBLIC),
+    )
+    assert "hello" in page.text
+
+
+def test_empty_local_allow_changes_nothing() -> None:
+    policy = _local_policy()
+    for url in ("http://192.168.97.4:8080/", "http://192.168.97.4/"):
+        with pytest.raises(WebFetchError):
+            fetch(url, policy, resolver=_resolver("192.168.97.4"))

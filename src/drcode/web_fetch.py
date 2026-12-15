@@ -11,7 +11,8 @@ of curl/wget/http/https/ftp for every role, loopback excepted. This module
 is the single place an outbound HTTP request of an agent goes through a
 policy:
 
-- **GET only**, `http`/`https` only, port 80/443 only. No custom headers
+- **GET only**, `http`/`https` only, port 80/443 only (exception: a LOCAL
+  target, see the SSRF bullet, accepts any port 1–65535). No custom headers
   (`User-Agent`, `Accept`, `Accept-Language` are fixed), no cookies, no
   credentials — neither from the model nor from the environment.
 - **SSRF guard**: the target host is resolved and EVERY resolved address
@@ -23,6 +24,16 @@ policy:
   tricks (`0x7f.1`, `2130706433`, `::ffff:127.0.0.1`) — those resolve to
   loopback, and it is the RESOLVED address that is judged. Every redirect
   hop is validated from scratch (scheme, port, host policy AND SSRF).
+  Exception — the project's `local_network_allow` (`drcode.local_network`):
+  a target is LOCAL when its host is an IP literal inside a listed network
+  or a name under a listed suffix. A local target skips the allow-list
+  part of the host policy (the block list still wins), is exempt from the
+  80/443 port rule, and its resolved addresses must each be inside a
+  listed network or private-and-not-link-local (a listed suffix resolving
+  to a PUBLIC address is refused — anti DNS-rebinding). Loopback and
+  link-local/metadata stay refused whatever is listed. A redirect hop into
+  a local target is followed only when the ORIGINAL first URL was itself
+  local: a public page cannot bounce the agent into the LAN.
 - **Host policy** (project setting `web_fetch_mode`): `off` (the tool is
   not registered at all), `allowlist` (only the configured hosts and their
   subdomains; an empty list refuses everything with a hint to configure
@@ -84,6 +95,7 @@ from urllib.parse import urljoin
 
 import httpx
 
+from .local_network import LocalNetworkAllow
 from .providers import AgentRole
 from .service_events import log_service_event
 from .settings import WebFetchMode, normalize_host_entry
@@ -211,13 +223,30 @@ class WebFetchPolicy:
     mode: WebFetchMode = WebFetchMode.OFF
     allow_hosts: tuple[str, ...] = ()
     block_hosts: tuple[str, ...] = ()
+    # The project's `local_network_allow` (empty = nothing is local).
+    local_allow: LocalNetworkAllow = field(default_factory=LocalNetworkAllow)
 
     @property
     def enabled(self) -> bool:
         """Whether the tool is available at all."""
         return self.mode is not WebFetchMode.OFF
 
-    def host_refusal(self, host: str) -> str | None:
+    def is_local_host(self, host: str) -> bool:
+        """Whether `host` is declared local: an IP literal inside a listed
+        network (`address_allowed`) or a name under a listed suffix."""
+        if not self.local_allow:
+            return False
+        bare = normalize_host_entry(host)
+        if not bare:
+            return False
+        literal = bare.split("%", 1)[0]
+        try:
+            ipaddress.ip_address(literal)
+        except ValueError:
+            return self.local_allow.host_matches_suffix(bare)
+        return self.local_allow.address_allowed(literal)
+
+    def host_refusal(self, host: str, *, allow_local: bool = True) -> str | None:
         """The refusal reason for a host, or None when it may be fetched.
 
         The block list wins over everything (including the `all` mode); in
@@ -227,6 +256,9 @@ class WebFetchPolicy:
         `unrestricted` mode BOTH host lists are dormant: the saved values
         have no effect and every host passes this check (the SSRF guard in
         `_check_target` still refuses the non-public ones).
+
+        A LOCAL host (`is_local_host`, only when `allow_local`) skips the
+        allow-list part — the block list still wins.
         """
         if not self.enabled:
             return (
@@ -243,6 +275,8 @@ class WebFetchPolicy:
                 f"the host {bare} is on the project's web-fetch BLOCK list "
                 "(Settings → web fetch). Pick another source."
             )
+        if allow_local and self.is_local_host(bare):
+            return None
         if self.mode is WebFetchMode.ALLOWLIST:
             if not self.allow_hosts:
                 return (
@@ -267,6 +301,7 @@ def web_fetch_policy(settings: ProjectSettings) -> WebFetchPolicy:
         mode=settings.web_fetch_mode,
         allow_hosts=tuple(settings.web_fetch_allow_hosts),
         block_hosts=tuple(settings.web_fetch_block_hosts),
+        local_allow=LocalNetworkAllow.from_entries(settings.local_network_allow),
     )
 
 
@@ -339,12 +374,14 @@ class WebFetchGate:
 # ---------------------------------------------------------------------------
 
 
-def _parse_url(url: str) -> httpx.URL:
+def _parse_url(url: str, policy: WebFetchPolicy | None = None) -> httpx.URL:
     """Structural validation of a fetch target (cheap, no network).
 
     Scheme, port, credentials and length are checked here; the host policy
     and the SSRF check happen per hop in `_check_target` (a redirect may
-    change every one of them).
+    change every one of them). With a `policy`, a host it declares local
+    may use any port (whether a local hop is ALLOWED at all is decided in
+    `_check_target`); without one the 80/443 rule is absolute.
     """
     text = (url or "").strip()
     if not text:
@@ -371,13 +408,30 @@ def _parse_url(url: str) -> httpx.URL:
             "never sends authentication; drop the credentials."
         )
     port = _port_of(parsed)
-    if port not in ALLOWED_PORTS:
-        allowed = ", ".join(str(p) for p in sorted(ALLOWED_PORTS))
-        raise WebFetchError(
-            f"port {port} is not allowed (only {allowed}): web_fetch reads "
-            "public web pages, it cannot talk to arbitrary services."
-        )
+    if port in ALLOWED_PORTS:
+        pass
+    elif policy is not None and policy.is_local_host(_host_of(parsed)):
+        if not 1 <= port <= 65535:
+            raise WebFetchError(f"port {port} is out of range (1-65535).")
+    else:
+        raise WebFetchError(_port_refusal(port))
     return parsed
+
+
+def _port_refusal(port: int) -> str:
+    allowed = ", ".join(str(p) for p in sorted(ALLOWED_PORTS))
+    return (
+        f"port {port} is not allowed (only {allowed}): web_fetch reads "
+        "public web pages, it cannot talk to arbitrary services."
+    )
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    return True
 
 
 def _port_of(url: httpx.URL) -> int:
@@ -457,22 +511,83 @@ def _forbidden_address_reason(address: str) -> str | None:
     return None
 
 
+def _local_address_reason(address: str, allow: LocalNetworkAllow) -> str | None:
+    """Why `address` may not be reached even by a LOCAL target, or None.
+
+    Accepted: inside a listed network, or private (RFC1918/ULA/…). Never
+    accepted whatever is listed: loopback, link-local (cloud metadata),
+    multicast, unspecified. A public address is refused — a listed suffix
+    must not resolve out to the internet (DNS rebinding).
+    """
+    text = address.split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return f"{address} is not a valid IP address"
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if ip.is_loopback:
+        return f"{address} is a loopback address"
+    if ip.is_link_local:
+        return f"{address} is a link-local address (cloud metadata services live there)"
+    if ip.is_multicast:
+        return f"{address} is a multicast address"
+    if ip.is_unspecified:
+        return f"{address} is the unspecified address"
+    if allow.address_allowed(str(ip)) or ip.is_private:
+        return None
+    return f"{address} is a public address, not in a `local_network_allow` network"
+
+
 def _check_target(
     url: httpx.URL,
     policy: WebFetchPolicy,
     resolver: Callable[[str, int], list[str]],
+    *,
+    allow_local: bool = True,
 ) -> None:
     """Validate ONE hop: host policy, then DNS + address guard.
 
     Called before the request and again for every redirect target, so a
     public page redirecting to `http://127.0.0.1:80/` is refused at the hop,
     not after the fact.
+
+    A host the policy declares local (`local_network_allow`) is judged by
+    the local rules (any port, addresses must be listed/private, never
+    loopback or link-local) — but only while `allow_local` holds; `fetch`
+    clears it for a chain whose first URL was public, so such a chain can
+    never enter the local network.
     """
     host = _host_of(url)
-    refusal = policy.host_refusal(host)
+    local = allow_local and policy.is_local_host(host)
+    if not allow_local and policy.is_local_host(host):
+        raise WebFetchError(
+            f"refused: the redirect leads into the local network ({host}). "
+            "A page that was not itself a `local_network_allow` target "
+            "cannot redirect web_fetch inward."
+        )
+    refusal = policy.host_refusal(host, allow_local=local)
     if refusal is not None:
         raise WebFetchError(refusal)
     port = _port_of(url)
+    if local:
+        if not 1 <= port <= 65535:
+            raise WebFetchError(f"port {port} is out of range (1-65535).")
+        for address in (
+            [host.split("%", 1)[0]] if _is_ip(host) else resolver(host, port)
+        ):
+            reason = _local_address_reason(address, policy.local_allow)
+            if reason is not None:
+                raise WebFetchError(
+                    f"refused: the local-network host {host} points to an "
+                    f"address that may not be fetched ({reason}). Only "
+                    "addresses inside `local_network_allow` (or private ones) "
+                    "are reachable; loopback and link-local never are."
+                )
+        return
+    if port not in ALLOWED_PORTS:
+        raise WebFetchError(_port_refusal(port))
     # A host that IS an address literal is judged on the spot, without
     # asking the resolver: the check must not depend on getaddrinfo being
     # available or honest (`http://127.0.0.1/` never has to be resolved to
@@ -491,7 +606,9 @@ def _check_target(
                     f"refused: the URL points straight at the non-public "
                     f"address {literal} ({reason}). web_fetch only reads "
                     "public web pages — it never touches the local machine, "
-                    "the LAN or cloud metadata."
+                    "the LAN or cloud metadata. A private network the user "
+                    "declares in `local_network_allow` (.drcode/settings.json) "
+                    "is the only exception."
                 )
     for address in resolver(host, port):
         reason = _forbidden_address_reason(address)
@@ -499,7 +616,9 @@ def _check_target(
             raise WebFetchError(
                 f"refused: the host {host} points to a non-public address "
                 f"({reason}). web_fetch only reads public web pages — it "
-                "never touches the local machine, the LAN or cloud metadata."
+                "never touches the local machine, the LAN or cloud metadata "
+                "(a private network can be declared in `local_network_allow` "
+                "in .drcode/settings.json)."
             )
 
 
@@ -783,11 +902,14 @@ def fetch(
         raise WebFetchError(
             "web fetch is disabled for this project (Settings → web fetch)."
         )
-    current = _parse_url(url)
+    current = _parse_url(url, policy)
+    # Redirects into the local network are followed only when the FIRST
+    # URL was itself local: a public page cannot bounce the agent inward.
+    started_local = policy.is_local_host(_host_of(current))
     hops: list[str] = []
     with _build_client(transport) as client:
         for _hop in range(MAX_REDIRECTS + 1):
-            _check_target(current, policy, resolver)
+            _check_target(current, policy, resolver, allow_local=started_local)
             try:
                 with client.stream(
                     "GET", current, headers=HEADERS, timeout=timeout
@@ -801,7 +923,7 @@ def fetch(
                                 "header."
                             )
                         hops.append(str(current))
-                        current = _parse_url(urljoin(str(current), location))
+                        current = _parse_url(urljoin(str(current), location), policy)
                         continue
                     if response.status_code >= 400:
                         raise WebFetchError(
@@ -950,7 +1072,7 @@ async def run_web_fetch(deps: AgentDeps | SubagentDeps, url: str) -> str:
         )
     # Pre-flight: everything decidable from the URL alone, no slot spent.
     try:
-        parsed = _parse_url(url)
+        parsed = _parse_url(url, gate.policy)
     except WebFetchError as e:
         log_service_event(deps, "web-fetch", f"web_fetch {url} failed: {e}")
         return _fetch_failure_text(str(e))

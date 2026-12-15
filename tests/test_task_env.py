@@ -231,6 +231,26 @@ def test_ignored_files_copied_into_worktree(
     assert (root / ".env").read_text() == "SECRET=1"
 
 
+def test_copy_survives_source_vanishing_after_enumeration(
+    env: TaskEnvironment, git_root: Path, tmp_path: Path
+) -> None:
+    """A file listed by the enumeration pass but gone by its copy turn is
+    skipped; the rest is still seeded and no "stopped early" note appears."""
+    (git_root / "a.txt").write_text("a")
+    (git_root / "b.txt").write_text("b")
+    (git_root / "c.txt").write_text("c")
+    files = env._collect_untracked()
+    (git_root / "b.txt").unlink()
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    env._collect_untracked = lambda: files  # type: ignore[method-assign]
+    note = env._copy_untracked_files(wt)
+    assert "stopped early" not in note
+    assert (wt / "a.txt").read_text() == "a"
+    assert (wt / "c.txt").read_text() == "c"
+    assert not (wt / "b.txt").exists()
+
+
 def test_copy_skips_dependency_dirs(env: TaskEnvironment, git_root: Path) -> None:
     heavy = git_root / "node_modules" / "pkg"
     heavy.mkdir(parents=True)

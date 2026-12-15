@@ -823,7 +823,15 @@ class _WorktreeLifecycleMixin:
                 if not src.is_file():
                     continue
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
+                try:
+                    shutil.copy2(src, dst)
+                except FileNotFoundError:
+                    if src.exists() or not dst.parent.is_dir():
+                        raise  # genuine destination problem — abort
+                    # The source vanished after enumeration (concurrent
+                    # rebuild in the main checkout): skip, keep seeding.
+                    dst.unlink(missing_ok=True)
+                    continue
                 copied += 1
         except OSError as e:
             return f"untracked-file copy stopped early ({copied} files copied): {e}"

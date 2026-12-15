@@ -154,6 +154,11 @@ class SettingsLayer(DrCodeState):
         executes, so pushing the dialog is safe."""
         if isinstance(self.screen, CommandPalette):
             return
+        # Lazy import below: after an on-disk rebuild/upgrade it would
+        # read the replaced files (zlib.error in a frozen bundle) — the
+        # guard toasts the drift and refuses instead of crashing the app.
+        if self.package_drift_guard():
+            return
         from .task_settings_dialog import ProjectEnvironmentDialog
 
         self.push_screen(
@@ -173,6 +178,8 @@ class SettingsLayer(DrCodeState):
         palette has already dismissed itself by the time this executes,
         so pushing the dialog is safe."""
         if isinstance(self.screen, CommandPalette):
+            return
+        if self.package_drift_guard():  # see action_open_project_environment
             return
         from .task_settings_dialog import AgentRuntimeDialog
 

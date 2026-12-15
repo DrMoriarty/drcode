@@ -159,7 +159,7 @@ class PipelineNetLayer(CoreState):
             # Only when nothing took over in the meantime: a recovery
             # (probe/_recover_from_outage) may already have re-run the task.
             if tester:
-                if not self.tester_running:
+                if task_id not in self._tester_runs and self.tester_slots_free:
                     self._tester_retry_at.pop(task_id, None)
                     self._advance()
             elif task_id not in self._agent_runs:

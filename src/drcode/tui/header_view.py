@@ -73,7 +73,7 @@ class HeaderLayer(DrCodeState):
         for task_id in [
             tid
             for tid, c in self._tester_net_count.items()
-            if c > NETWORK_RETRIES and not self.tester_running
+            if c > NETWORK_RETRIES and tid not in self._tester_runs
         ]:
             self._tester_retry_at.pop(task_id, None)
         self._advance()

@@ -94,8 +94,8 @@ class ActivityLayer(DrCodeState):
             # dismantled and its status widgets are already gone.
             return
         agent_ids = list(self._agent_runs)
-        tester_id = self._tester_task_id if self.tester_running else None
-        if not (agent_ids or tester_id):
+        tester_ids = list(self._tester_runs)
+        if not (agent_ids or tester_ids):
             for active in self.manager.active_tasks():
                 # Network-retried run waiting for its delayed retry: the
                 # task is fine, the re-run timer just has not fired yet.
@@ -135,12 +135,12 @@ class ActivityLayer(DrCodeState):
                 return
             self._render_activity("○ idle", "")
             return
-        if len(agent_ids) + (1 if tester_id else 0) == 1:
+        if len(agent_ids) + len(tester_ids) == 1:
             # Single live run: the detailed rendering as before.
             if agent_ids:
                 task_id, who = agent_ids[0], "agent"
             else:
-                task_id, who = tester_id or "", "tester"
+                task_id, who = tester_ids[0], "tester"
             self._render_single_run_activity(task_id, who)
             return
         # Several runs at once (parallel slots): a compact summary line —
@@ -148,9 +148,10 @@ class ActivityLayer(DrCodeState):
         # still surfaces without a per-run detail wall.
         n_agents = len(agent_ids)
         parts = [f"{n_agents} agent" + ("s" if n_agents != 1 else "")]
-        if tester_id is not None:
-            parts.append("1 tester")
-        all_running = agent_ids + ([tester_id] if tester_id else [])
+        if tester_ids:
+            n_testers = len(tester_ids)
+            parts.append(f"{n_testers} tester" + ("s" if n_testers != 1 else ""))
+        all_running = agent_ids + tester_ids
         oldest = min(
             (self._last_activity.get(t, time.monotonic()) for t in all_running),
             default=time.monotonic(),
@@ -307,8 +308,7 @@ class ActivityLayer(DrCodeState):
         running: list[tuple[str, str]] = [
             (task_id, "agent") for task_id in list(self._agent_runs)
         ]
-        if self.tester_running and self._tester_task_id:
-            running.append((self._tester_task_id, "tester"))
+        running.extend((tid, "tester") for tid in self._tester_task_ids)
         if self._resolver_running and self._resolver_task_id:
             running.append((self._resolver_task_id, "resolver"))
         for task_id, who in running:
@@ -388,9 +388,9 @@ class ActivityLayer(DrCodeState):
             self.workers.cancel_group(self, f"agent-{task_id}")
             self._agent_runs.pop(task_id, None)
             self._current_tool[task_id] = None
-        if self.tester_running and self._tester_task_id == task_id:
-            self.workers.cancel_group(self, "tester")
-            self.tester_running = False
+        if task_id in self._tester_runs:
+            self.workers.cancel_group(self, f"tester-{task_id}")
+            self._tester_runs.pop(task_id, None)
             self._current_tool[task_id] = None
         # A cancelled task's tester pipeline state must not linger: with a
         # live tester run the cancelled worker's `finally` clears it, but
@@ -402,8 +402,6 @@ class ActivityLayer(DrCodeState):
         self._tester_resume_round.discard(task_id)
         self._tester_compaction_resumed.discard(task_id)
         self._tester_compaction_verdict.discard(task_id)
-        if self._tester_task_id == task_id and not self.tester_running:
-            self._tester_task_id = None
         task = self.manager.tasks.get(task_id)
         if task is not None:
             self._flush_in_flight_prompt(task)
@@ -473,21 +471,21 @@ class ActivityLayer(DrCodeState):
             )
             scheduled = True
         elif task.status is TaskStatus.TESTING:
-            if self.tester_running:
-                self.workers.cancel_group(self, "tester")
-                self.tester_running = False
+            if task.id in self._tester_runs:
+                self.workers.cancel_group(self, f"tester-{task.id}")
+                self._tester_runs.pop(task.id, None)
                 self._current_tool[task.id] = None
                 self.refresh_status()
             self._schedule_pipeline_timer(self._NUDGE_RESTART_DELAY, self._advance)
             scheduled = True
-        elif self.tester_running and self._tester_task_id == task.id:
+        elif task.id in self._tester_runs:
             # The run hung AFTER its useful work: set_verification already
             # flipped the task to COMPLETED mid-run. Nothing to restart —
-            # but the hung worker keeps tester_running True, which blocks
+            # but the hung worker keeps its tester registration, which blocks
             # the whole pipeline (_advance is a no-op while testing runs),
             # so it must be aborted and the pipeline re-advanced.
-            self.workers.cancel_group(self, "tester")
-            self.tester_running = False
+            self.workers.cancel_group(self, f"tester-{task.id}")
+            self._tester_runs.pop(task.id, None)
             self._current_tool[task.id] = None
             self.refresh_status()
             self._schedule_pipeline_timer(self._NUDGE_RESTART_DELAY, self._advance)

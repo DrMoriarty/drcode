@@ -133,7 +133,7 @@ class SidebarLayer(DrCodeState):
             self.manager.storage.metadata_epoch,
             len(self.manager.tasks),
             self.viewed_id,
-            self._tester_task_id,
+            tuple(self._tester_task_ids),
             self._resolver_running,
             self._resolver_task_id,
             self._merge_state_epoch,
@@ -348,9 +348,9 @@ class SidebarLayer(DrCodeState):
         # the section (closest to the pipeline's exit into COMPLETED).
         testing.sort(key=lambda t: (t.kind is not TaskKind.BUG, t.created_at))
         testing.reverse()
-        testing_active_id = self._tester_task_id
-        testing = [t for t in testing if t.id != testing_active_id] + [
-            t for t in testing if t.id == testing_active_id
+        testing_active_ids = set(self._tester_task_ids)
+        testing = [t for t in testing if t.id not in testing_active_ids] + [
+            t for t in testing if t.id in testing_active_ids
         ]
         completed = sorted(
             by_status.get(TaskStatus.COMPLETED, []),

@@ -85,7 +85,7 @@ class PipelineDepsLayer(CoreState):
         # guard).
         if self._review_running and self.parallel_limit == 1:
             return
-        if not self.tester_running and self._next_testing() is not None:
+        if self.tester_slots_free and self._next_testing() is not None:
             return
         if self.parallel_limit == 1 and (
             self.tester_running

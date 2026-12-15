@@ -61,12 +61,58 @@ class PipelineCoreLayer(CoreState):
         return 1
 
     @property
+    def tester_limit(self) -> int:
+        """Effective number of parallel tester rounds: the
+        `parallel_testers` project setting, but only under worktree
+        isolation (each concurrently tested task needs its own tree) —
+        anything else behaves as 1 (the persisted value stays, warned
+        about at startup). Testers never occupy a development slot."""
+
+        if (
+            self.settings.task_isolation is TaskIsolation.WORKTREE
+            and self.task_env.active
+        ):
+            return max(1, self.settings.parallel_testers)
+
+        return 1
+
+    @property
+    def tester_running(self) -> bool:
+        """Whether ANY tester round is in flight (one flag over the
+        per-task `_tester_runs` registry). The setter is a compatibility
+        seam: True registers an anonymous placeholder run when the
+        registry is empty, False drops every entry."""
+
+        return bool(self._tester_runs)
+
+    @tester_running.setter
+    def tester_running(self, value: bool) -> None:
+        if value:
+            if not self._tester_runs:
+                self._tester_runs[""] = 0
+        else:
+            self._tester_runs.clear()
+
+    @property
+    def tester_slots_free(self) -> bool:
+        """Whether another tester round may start right now."""
+
+        return len(self._tester_runs) < self.tester_limit
+
+    @property
+    def _tester_task_ids(self) -> list[str]:
+        """Ids of the tasks with a tester round in flight (registration
+        order; anonymous placeholders excluded)."""
+
+        return [tid for tid in self._tester_runs if tid]
+
+    @property
     def agent_running(self) -> bool:
         """Whether ANY development agent run is in flight (parallel
 
-        slots: one flag over the per-task run registry — the tester
+        slots: one flag over the per-task run registry — the testers
 
-        keeps its own singular `tester_running`)."""
+        have their own registry, `_tester_runs`)."""
 
         return bool(self._agent_runs)
 
@@ -328,6 +374,7 @@ class PipelineCoreLayer(CoreState):
             if t.status is TaskStatus.TESTING
             and t.verification is not VerificationStatus.PASSED
             and self._tester_retry_at.get(t.id, 0.0) <= now
+            and t.id not in self._tester_runs
         ]
         if not candidates:
             return None
@@ -443,7 +490,7 @@ class PipelineCoreLayer(CoreState):
             # so anything below (chat_log access via refresh paths) would
             # raise NoMatches. Skip the tick (same pattern as _poll_activity).
             return
-        if not self.tester_running:
+        if self.tester_slots_free:
             # Tester-side duties — any of them firing returns: while a
             # test can start right now, no development is promoted.
             if self.settings.verification is Verification.NONE:
@@ -500,11 +547,16 @@ class PipelineCoreLayer(CoreState):
                     self.refresh_sidebar()
             testing = self._next_testing()
             if testing is not None:
-                # Set synchronously: two _advance() calls within one event-loop
-                # tick must not start two tester workers (the exclusive group
-                # would cancel the first before it does anything).
-                self.tester_running = True
-                self.run_tester(testing.id)
+                # Registered synchronously: two _advance() calls within one
+                # event-loop tick must neither exceed the tester limit nor
+                # pick the same task twice (_next_testing skips registered
+                # tasks). Fill every free tester slot in this pass.
+                while testing is not None:
+                    self._tester_runs[testing.id] = 0
+                    self.run_tester(testing.id)
+                    if not self.tester_slots_free:
+                        break
+                    testing = self._next_testing()
                 return
         # -- promotion tail (reached with the tester busy, too) ------------
         if self.parallel_limit == 1 and (

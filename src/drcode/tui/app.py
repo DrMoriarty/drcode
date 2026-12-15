@@ -753,11 +753,11 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         self.viewed_id: str | None = None
         # Counted run state (parallel development slots): the in-flight
         # agent runs (task id -> generation) and the per-task run
-        # generation counter. The tester stays single (plain flag).
+        # generation counter. Tester rounds are counted the same way
+        # (parallel testers): task id -> generation of its round;
+        # `tester_running` is a property over this registry.
         self._agent_runs: dict[str, int] = {}
-        self.tester_running = False
-        # Task id the tester worker is currently verifying (for Ctrl+X).
-        self._tester_task_id: str | None = None
+        self._tester_runs: dict[str, int] = {}
         # Armed-ESC confirmation (project setting `esc_abort`, default
         # double_press): the signature of the run state the arming saw
         # (None = not armed), the monotonic time it was armed at, the time

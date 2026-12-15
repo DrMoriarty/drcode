@@ -1982,7 +1982,7 @@ async def test_sidebar_testing_section_mirrors_tester_pick_order(
     for t in (feat_old, feat_new, bug_old, bug_new):
         t.status = TaskStatus.TESTING
     # The tester is working on the oldest bug (its actual pick).
-    app._tester_task_id = bug_old.id
+    app._tester_runs[bug_old.id] = 1
     async with app.run_test() as pilot:
         await pilot.pause()
         sections = dict(app._sidebar_sections())

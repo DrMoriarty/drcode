@@ -882,6 +882,132 @@ async def test_dependency_gate_still_blocks_while_tester_busy(
         assert x.status is TaskStatus.QUEUED
 
 
+# -- parallel testers --------------------------------------------------------------------
+
+
+def _save_testers(root: Path, *, isolation: TaskIsolation, testers: int) -> None:
+    store = ProjectSettingsStore(root)
+    settings = store.load()
+    settings.task_isolation = isolation
+    settings.parallel_tasks = 3
+    settings.parallel_testers = testers
+    store.save(settings)
+
+
+def _stub_run_tester(app: DrCodeApp, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Replace the tester worker dispatch with a recorder: the slot
+    registration `_advance` made stays, nothing runs."""
+    started: list[str] = []
+    monkeypatch.setattr(app, "run_tester", lambda task_id: started.append(task_id))
+    return started
+
+
+async def test_two_testers_run_concurrently_third_waits(
+    git_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _save_testers(git_root, isolation=TaskIsolation.WORKTREE, testers=2)
+    app = DrCodeApp(git_root)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        started = _stub_run_tester(app, monkeypatch)
+        tasks = [app.manager.create(f"t{i}", f"do {i}") for i in range(3)]
+        for i, t in enumerate(tasks):
+            t.created_at -= timedelta(seconds=30 - i)
+            _to_testing(app, t)
+        assert app.tester_limit == 2
+        app._advance()
+        # Same tick: both slots taken synchronously, the third waits.
+        assert started == [tasks[0].id, tasks[1].id]
+        assert set(app._tester_runs) == {tasks[0].id, tasks[1].id}
+        assert app._next_testing() is None or app._next_testing() is tasks[2]
+        assert not app.tester_slots_free
+        # A repeated tick in the same loop iteration starts nothing more.
+        app._advance()
+        assert started == [tasks[0].id, tasks[1].id]
+        # One round ends: the third task takes the freed slot.
+        del app._tester_runs[tasks[0].id]
+        _complete(app, tasks[0])
+        app._advance()
+        assert started[-1] == tasks[2].id
+        await pilot.pause()
+
+
+async def test_next_testing_skips_task_under_tester(
+    git_root: Path,
+) -> None:
+    _save_testers(git_root, isolation=TaskIsolation.WORKTREE, testers=2)
+    app = DrCodeApp(git_root)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        a = app.manager.create("a", "do a")
+        b = app.manager.create("b", "do b")
+        a.created_at -= timedelta(seconds=20)
+        b.created_at -= timedelta(seconds=10)
+        _to_testing(app, a)
+        _to_testing(app, b)
+        app._tester_runs[a.id] = 1
+        assert app._next_testing() is b
+
+
+async def test_parallel_testers_without_isolation_behave_as_one(
+    git_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _save_testers(git_root, isolation=TaskIsolation.OFF, testers=3)
+    app = DrCodeApp(git_root)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        started = _stub_run_tester(app, monkeypatch)
+        a = app.manager.create("a", "do a")
+        b = app.manager.create("b", "do b")
+        _to_testing(app, a)
+        _to_testing(app, b)
+        assert app.tester_limit == 1
+        app._advance()
+        assert len(started) == 1
+        assert app.tester_running
+
+
+async def test_default_single_tester(
+    parallel_app: DrCodeApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = parallel_app
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        started = _stub_run_tester(app, monkeypatch)
+        a = app.manager.create("a", "do a")
+        b = app.manager.create("b", "do b")
+        _to_testing(app, a)
+        _to_testing(app, b)
+        assert app.tester_limit == 1
+        app._advance()
+        assert len(started) == 1
+
+
+async def test_testers_do_not_occupy_dev_slots(
+    git_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both tester slots busy, TESTING tasks waiting: the queue still
+    flows into the free development slots."""
+    _save_testers(git_root, isolation=TaskIsolation.WORKTREE, testers=2)
+    app = DrCodeApp(git_root)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _stub_run_tester(app, monkeypatch)
+        a = app.manager.create("a", "do a")
+        b = app.manager.create("b", "do b")
+        c = app.manager.create("c", "do c")
+        d = app.manager.create("d", "do d")
+        for t in (a, b, c):
+            _to_testing(app, t)
+        app._tester_runs[a.id] = 1
+        app._tester_runs[b.id] = 2
+        app._advance()
+        await pilot.pause()
+        assert d.status is TaskStatus.ACTIVE
+        assert c.status is TaskStatus.TESTING
+        assert not app._agent_runs.keys() & app._tester_runs.keys()
+
+
 # -- armed ESC (esc_abort: double_press) -------------------------------------------------
 
 

@@ -302,6 +302,18 @@ class CoreState:
     @property
     def parallel_limit(self) -> int: ...
 
+    @property
+    def tester_limit(self) -> int: ...
+
+    @property
+    def tester_running(self) -> bool: ...
+
+    @property
+    def tester_slots_free(self) -> bool: ...
+
+    @property
+    def _tester_task_ids(self) -> list[str]: ...
+
     async def _check_model(self) -> None: ...
 
     def refresh_sidebar(self) -> None: ...
@@ -748,11 +760,11 @@ class CoreState:
     viewed_id: str | None
     # Counted run state (parallel development slots): task id -> the
     # generation of its in-flight agent run. `agent_running` above is a
-    # property over `_agent_runs`; the tester keeps its own singular
-    # `tester_running`.
+    # property over `_agent_runs`. The testers use the same shape
+    # (parallel testers): task id -> generation of its in-flight tester
+    # round; `tester_running` is a property over `_tester_runs`.
     _agent_runs: dict[str, int]
-    tester_running: bool
-    _tester_task_id: str | None
+    _tester_runs: dict[str, int]
     # Armed-ESC confirmation (project setting `esc_abort`, default
     # double_press): the run-state signature the arming saw (None = not
     # armed), when it was armed, the last accepted ESC press time (the

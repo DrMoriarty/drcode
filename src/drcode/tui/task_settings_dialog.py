@@ -185,6 +185,21 @@ def _parse_host_list(text: str) -> list[str]:
     return hosts
 
 
+def _split_entries(text: str) -> list[str]:
+    """Split a comma-/space-/newline-separated Input into raw entries.
+
+    Same separators as `_parse_host_list`, but WITHOUT host normalization
+    (it would mangle `192.168.97.0/24` into `192.168.97.0`): entries are
+    kept verbatim, in the user's order, minus exact duplicates. Validation
+    belongs to `ProjectSettings` (`local_network_allow` validator).
+    """
+    entries: list[str] = []
+    for chunk in text.replace(",", " ").replace("\n", " ").split():
+        if chunk not in entries:
+            entries.append(chunk)
+    return entries
+
+
 class DialogScroll(VerticalScroll):
     """Dialog scroll area: on a line-granular scroll change a full
     refresh — the CHOPS renderer misses the viewport's last line in its
@@ -1152,6 +1167,18 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                                 id="ts-web-fetch-block",
                                 placeholder="(empty — nothing blocked)",
                             )
+                    # Always visible: the setting also governs run_bash, not
+                    # only web_fetch, so it is NOT mode-driven.
+                    yield Label(
+                        "Local networks (comma-separated subnets / domain "
+                        "suffixes) — reachable by agents' curl and web_fetch",
+                        classes="ts-label",
+                    )
+                    yield Input(
+                        value=", ".join(d.local_network_allow),
+                        id="ts-local-network-allow",
+                        placeholder="orb.local, 192.168.97.0/24, 172.17.0.0/16",
+                    )
                     yield Label("Code index", classes="ts-section")
                     yield ToggleRow(
                         "Code index — the agents get the code_symbols/"
@@ -1385,6 +1412,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
             "#ts-code-index-mode": d.code_index_mode is not o.code_index_mode,
             "#ts-web-fetch-allow": d.web_fetch_allow_hosts != o.web_fetch_allow_hosts,
             "#ts-web-fetch-block": d.web_fetch_block_hosts != o.web_fetch_block_hosts,
+            "#ts-local-network-allow": d.local_network_allow != o.local_network_allow,
             "#ts-verification": d.verification is not o.verification,
             "#ts-dev-rounds": d.max_dev_rounds != o.max_dev_rounds,
             "#ts-nudge": d.stall_nudge is not o.stall_nudge,
@@ -1672,6 +1700,15 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         hosts = _parse_host_list(event.value)
         if hosts != self._draft.web_fetch_block_hosts:
             self._draft.web_fetch_block_hosts = hosts
+            self._refresh()
+
+    @on(Input.Changed, "#ts-local-network-allow")
+    def _local_network_allow_changed(self, event: Input.Changed) -> None:
+        # No validation here: over-broad/junk entries are dropped by the
+        # ProjectSettings validator on save/load.
+        entries = _split_entries(event.value)
+        if entries != self._draft.local_network_allow:
+            self._draft.local_network_allow = entries
             self._refresh()
 
     @on(RadioButton.Changed, "#ts-verification")

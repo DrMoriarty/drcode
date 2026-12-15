@@ -144,6 +144,7 @@ def copy_task_settings(dst: ProjectSettings, src: ProjectSettings) -> None:
     dst.principles_mode = src.principles_mode
     dst.web_fetch_allow_hosts = list(src.web_fetch_allow_hosts)
     dst.web_fetch_block_hosts = list(src.web_fetch_block_hosts)
+    dst.local_network_allow = list(src.local_network_allow)
     dst.agent_creates_drafts = src.agent_creates_drafts
     dst.generate_task_titles = src.generate_task_titles
     dst.task_sizer = src.task_sizer

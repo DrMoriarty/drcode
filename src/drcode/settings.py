@@ -812,6 +812,17 @@ class ProjectSettings(BaseModel):
     # and over the "blacklist" mode). The private-network / metadata-address
     # guard of `drcode.web_fetch` applies in every mode regardless.
     web_fetch_block_hosts: list[str] = Field(default_factory=list)
+    # Networks/domains the user explicitly declares "local" (e.g. container
+    # networks such as OrbStack's 192.168.97.0/24 or *.orb.local): an IP
+    # network in CIDR form (a bare IP = /32 or /128) or a domain suffix
+    # (matches itself and its subdomains). Normalized by
+    # `drcode.local_network.normalize_entries`: over-broad entries (IPv4
+    # wider than /16, IPv6 wider than /48, single-label suffixes) and junk
+    # are dropped, duplicates removed. Link-local/metadata, multicast and
+    # unspecified addresses stay denied whatever is listed. Only the
+    # setting + validation live here; the run_bash guard and the
+    # web_fetch SSRF guard consume it separately. Empty = nothing local.
+    local_network_allow: list[str] = Field(default_factory=list)
     # Hard sandbox (the "hardened sandbox" chain, stage 1 — the flag and
     # its plumbing only): when on, the agents' tool layer and the OS
     # layer of the child processes are expected to run in their hardened
@@ -1185,6 +1196,16 @@ class ProjectSettings(BaseModel):
         hand-edited settings.json may carry a comma-separated string, a
         pasted URL or junk — none of it may invalidate the WHOLE file."""
         return _normalized_hosts(value)
+
+    @field_validator("local_network_allow", mode="before")
+    @classmethod
+    def _clean_local_network_allow(cls, value: object) -> object:
+        """Normalize `local_network_allow` (never raises): junk, over-broad
+        entries and duplicates are dropped; a non-list/str value becomes
+        the empty default instead of resetting the whole file."""
+        from .local_network import normalize_entries
+
+        return normalize_entries(value)
 
     @field_validator("compaction_resume_min_tokens", mode="before")
     @classmethod

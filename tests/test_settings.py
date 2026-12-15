@@ -755,3 +755,50 @@ async def test_hard_sandbox_toggle_in_project_environment_dialog(
         await pilot.pause()
         assert app.settings.hard_sandbox is True
         assert ProjectSettingsStore(project_root).load().hard_sandbox is True
+
+
+# -- local_network_allow ------------------------------------------------------
+
+
+def test_local_network_allow_roundtrip(project_root: Path) -> None:
+    store = ProjectSettingsStore(project_root)
+    assert store.load().local_network_allow == []
+    store.save(ProjectSettings(local_network_allow=["192.168.97.0/24", "orb.local"]))
+    loaded = ProjectSettingsStore(project_root).load()
+    assert loaded.local_network_allow == ["192.168.97.0/24", "orb.local"]
+
+
+def test_local_network_allow_junk_does_not_reset_file(project_root: Path) -> None:
+    path = project_root / ".drcode" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "stall_nudge": StallNudge.HOUR_2.value,
+                "local_network_allow": [
+                    " 192.168.97.0/24 ",
+                    "192.168.97.0/24",
+                    "0.0.0.0/0",
+                    "10.0.0.0/8",
+                    "local",
+                    "garbage entry",
+                    42,
+                    "ORB.local.",
+                ],
+            }
+        )
+    )
+    loaded = ProjectSettingsStore(project_root).load()
+    assert loaded.stall_nudge is StallNudge.HOUR_2
+    assert loaded.local_network_allow == ["192.168.97.0/24", "orb.local"]
+
+
+def test_local_network_allow_non_list_becomes_empty(project_root: Path) -> None:
+    path = project_root / ".drcode" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps({"stall_nudge": StallNudge.HOUR_2.value, "local_network_allow": 5})
+    )
+    loaded = ProjectSettingsStore(project_root).load()
+    assert loaded.stall_nudge is StallNudge.HOUR_2
+    assert loaded.local_network_allow == []

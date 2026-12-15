@@ -248,6 +248,7 @@ async def test_resolver_runs_for_unmerged_branch(
         root: Path | None = None,
         task_id: str | None = None,
         network_unrestricted: bool = False,
+        local_network_allow: Any = None,
     ) -> Agent[Any, str]:
         return Agent(state.model())
 

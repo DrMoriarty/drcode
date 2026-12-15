@@ -44,6 +44,7 @@ from ..core.usage import (
     format_turn_failure,
 )
 from ..description_linter import lint_draft_description
+from ..local_network import LocalNetworkAllow
 from ..models import ImageAttachment, PendingInput, Task, TaskKind, TaskStatus
 from ..providers import AgentRole, resolve_available, subagent_usage_key
 from ..read_cache import ReadCache
@@ -473,6 +474,11 @@ class PipelineAgentRunLayer(CoreState):
             # project-level decision).
             network_unrestricted=(
                 self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
+            ),
+            # The project's `local_network_allow`: run_bash may also reach
+            # these declared local networks (empty = loopback only).
+            local_network_allow=LocalNetworkAllow.from_entries(
+                self.settings.local_network_allow
             ),
             # The project's hard-sandbox flag for THIS run (see AgentDeps):
             # at the OFF default the tool layer behaves exactly as before.
@@ -1114,6 +1120,9 @@ class PipelineAgentRunLayer(CoreState):
             # description must say so (see build_agent).
             network_unrestricted=(
                 self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
+            ),
+            local_network_allow=LocalNetworkAllow.from_entries(
+                self.settings.local_network_allow
             ),
             # The real scratch path is baked into the write tools'
             # descriptions (no literal <task-id> placeholder for the model

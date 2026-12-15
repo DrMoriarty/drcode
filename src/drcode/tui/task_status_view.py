@@ -28,6 +28,7 @@ from ..context_layout import (
     task_reports,
 )
 from ..cost import fmt_cost_compact
+from ..local_network import LocalNetworkAllow
 from ..models import Task, TaskKind, TaskStatus, VerificationStatus, _now
 from ..providers import AgentRole
 from ..settings import WebFetchMode
@@ -725,6 +726,9 @@ class TaskStatusLayer(DrCodeState):
                 # the project's `unrestricted` web-fetch mode.
                 network_unrestricted=(
                     self.settings.web_fetch_mode is WebFetchMode.UNRESTRICTED
+                ),
+                local_network_allow=LocalNetworkAllow.from_entries(
+                    self.settings.local_network_allow
                 ),
                 # The goals data for the dev report's dynamic-instructions line:
                 # the roadmap block needs the active list, the per-task block

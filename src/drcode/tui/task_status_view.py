@@ -623,12 +623,18 @@ class TaskStatusLayer(DrCodeState):
 
     def _subagent_limit_for(self, role: AgentRole) -> int:
         # Deferred: pydantic_ai (subagents) off the TUI cold start.
+        # Drift guard first: the lazy facade would read a rebuilt package
+        # from disk (crash class 1eedba41); render path → neutral default.
+        if self.package_drift_guard():
+            return 0
         from ..agent import subagent_limit_for
 
         return subagent_limit_for(self.settings, role)
 
     def _code_index_tools_for(self, role: AgentRole) -> bool:
         # Deferred: tree-sitter (code_index) off the TUI cold start.
+        if self.package_drift_guard():  # see _subagent_limit_for
+            return False
         from ..agent import code_index_tools_for
 
         return code_index_tools_for(self.settings, role)

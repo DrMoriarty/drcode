@@ -2731,7 +2731,11 @@ def run_app(project_root: Path) -> None:
     """
     install_crash_hooks()
     install_termination_handlers()
+    from .duplicate_launch_dialog import run_guarded
+
     try:
-        DrCodeApp(project_root).run()
+        # Single-instance guard (instance_lock): dialog before the heavy
+        # app exists, claim before the run, release on every way out.
+        run_guarded(project_root, lambda: DrCodeApp(project_root).run())
     finally:
         discard_empty_faulthandler_log()

@@ -355,6 +355,7 @@ def build_subagent_agent(
     announce_wait: agent_model.WaitAnnouncer | None = None,
     web_fetch_policy: WebFetchPolicy | None = None,
     code_index: bool = False,
+    tool_batch_limit: int | None = None,
 ) -> Agent[SubagentDeps, str]:
     """Build the read-only research subagent: the bundled `subagent.md`
     system prompt (project-overridable) and exactly five tools, all
@@ -396,7 +397,12 @@ def build_subagent_agent(
     )
     # Degenerate-batch guard (dedup + per-response cap, see tool_runtime):
     # a subagent with five read tools can degenerate just like a parent.
-    attach_batch_guard(agent, model_config.tool_batch_limit)
+    # The project's `tool_batch_limit` setting (inherited from the parent
+    # run via `AgentDeps.tool_batch_limit`) outranks the legacy Config value.
+    attach_batch_guard(
+        agent,
+        model_config.tool_batch_limit if tool_batch_limit is None else tool_batch_limit,
+    )
 
     @agent.tool
     async def read_file(
@@ -679,6 +685,7 @@ async def run_delegate_tool(deps: AgentDeps, config: Config, brief: str) -> str:
                 else None
             ),
             code_index=deps.code_index,
+            tool_batch_limit=deps.tool_batch_limit,
         )
         subagent_deps = SubagentDeps(
             root=deps.root,

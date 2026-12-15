@@ -233,6 +233,98 @@ def test_config_default_is_sane() -> None:
     assert config.tool_batch_limit == 8
 
 
+# -- the project's `tool_batch_limit` setting reaches every guard site --------
+
+
+def _guard_limit(agent: Any) -> int:
+    return agent._function_toolset.guard.limit
+
+
+def test_project_setting_default_and_validation() -> None:
+    from drcode.settings import TOOL_BATCH_LIMIT_OPTIONS, ProjectSettings
+
+    assert TOOL_BATCH_LIMIT_OPTIONS == (8, 16, 32)
+    assert ProjectSettings().tool_batch_limit == 8
+    for value in TOOL_BATCH_LIMIT_OPTIONS:
+        assert ProjectSettings(tool_batch_limit=value).tool_batch_limit == value
+    for junk in (0, -1, 7, 64, True, None, "16", "x", 1.5, [], {}):
+        assert ProjectSettings(tool_batch_limit=junk).tool_batch_limit == 8  # type: ignore[arg-type]
+
+
+def test_project_setting_roundtrip_and_junk_file(project_root: Path) -> None:
+    from drcode.settings import ProjectSettings, ProjectSettingsStore
+
+    store = ProjectSettingsStore(project_root)
+    store.save(ProjectSettings(tool_batch_limit=32))
+    assert store.load().tool_batch_limit == 32
+    store.path.write_text('{"tool_batch_limit": "lots", "max_dev_rounds": 5}')
+    loaded = store.load()
+    assert loaded.tool_batch_limit == 8
+    assert loaded.max_dev_rounds == 5  # the rest of the file survives
+
+
+def test_project_setting_outranks_config_in_every_builder(
+    fake_config: Config, project_root: Path
+) -> None:
+    from drcode.agent_build import (
+        build_agent,
+        build_resolver_agent,
+        build_resolver_reviewer_agent,
+        build_tester_agent,
+    )
+    from drcode.subagents import build_subagent_agent
+
+    config = fake_config.model_copy(update={"tool_batch_limit": 4})
+    # No project value: the legacy Config value stays in charge.
+    assert _guard_limit(build_agent(config)) == 4
+    assert _guard_limit(build_tester_agent(config)) == 4
+    assert _guard_limit(build_resolver_agent(config)) == 4
+    assert _guard_limit(build_resolver_reviewer_agent(config)) == 4
+    assert _guard_limit(build_subagent_agent(config, root=project_root)) == 4
+    # A project value wins over the diverging Config value.
+    assert _guard_limit(build_agent(config, tool_batch_limit=16)) == 16
+    assert _guard_limit(build_tester_agent(config, tool_batch_limit=16)) == 16
+    assert _guard_limit(build_resolver_agent(config, tool_batch_limit=32)) == 32
+    reviewer = build_resolver_reviewer_agent(config, tool_batch_limit=32)
+    assert _guard_limit(reviewer) == 32
+    subagent = build_subagent_agent(config, root=project_root, tool_batch_limit=16)
+    assert _guard_limit(subagent) == 16
+
+
+def test_agent_deps_tool_batch_limit_defaults_to_config(deps: AgentDeps) -> None:
+    """No project value on the deps = the subagents fall back to Config."""
+    assert deps.tool_batch_limit is None
+
+
+async def test_tool_batch_limit_select_in_runtime_dialog(app: Any) -> None:
+    """AgentRuntimeDialog offers exactly 8/16/32 (default 8); a pick is
+    persisted on Apply and reaches the live settings."""
+    from textual.widgets import Button, Select
+
+    from drcode.settings import ProjectSettingsStore
+    from drcode.tui.task_settings_dialog import AgentRuntimeDialog
+
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        app.action_open_agent_runtime()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, AgentRuntimeDialog)
+        select = dialog.query_one("#ts-tool-batch-limit", Select)
+        assert select.value == 8
+        values = [v for _label, v in select._options if v is not Select.BLANK]
+        assert values == [8, 16, 32]
+
+        select.value = 16
+        await pilot.pause()
+        assert app.settings.tool_batch_limit == 8  # draft only
+        dialog.query_one("#ts-apply", Button).press()
+        await pilot.pause()
+        assert app.settings.tool_batch_limit == 16
+        assert ProjectSettingsStore(app.project_root).load().tool_batch_limit == 16
+
+
 # -- degradation detection (service-event on a pathological batch) ------------
 
 

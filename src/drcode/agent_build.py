@@ -175,6 +175,14 @@ def _network_desc(
     )
 
 
+def _batch_limit(config: Config, override: int | None) -> int:
+    """The batch guard's per-response cap: the project's `tool_batch_limit`
+    setting (`override`, passed by the pipeline) outranks the legacy
+    `Config.tool_batch_limit` (kept for a hand-edited drcode.json and for
+    callers without project settings)."""
+    return config.tool_batch_limit if override is None else override
+
+
 def code_index_tools_for(settings: ProjectSettings, role: AgentRole) -> bool:
     """The single role-gating seam of the code index (§5, modeled after
     `web_fetch.web_fetch_policy_for`): whether the role's agent gets the
@@ -261,6 +269,9 @@ class AgentDeps:
     hard_sandbox: bool = False
     wait_announcer: agent_model.WaitAnnouncer | None = None
     code_index: bool = False
+    # The project's `tool_batch_limit` for THIS run; inherited by the
+    # delegate_research subagents. None = fall back to the Config value.
+    tool_batch_limit: int | None = None
     input_hooks: InputDeliveryHooks | None = None
     # Per-run read_file dedup (see read_cache.ReadCache): created in
     # _prepare_agent_run next to the gates — ONE object shared by every
@@ -539,6 +550,7 @@ def build_agent(
     request_turns: Callable[[], int] | None = None,
     principles_digest: str | None = None,
     skills_block: str | None = None,
+    tool_batch_limit: int | None = None,
 ) -> Agent[AgentDeps, str]:
     """Build the coding agent. Every task kind gets a dedicated system prompt:
     bug tasks instruct minimal changes, feature tasks encourage refactoring and
@@ -764,8 +776,9 @@ def build_agent(
     )
     # Degenerate-batch guard (dedup + per-response cap, see tool_runtime):
     # wrapped around the agent's own function toolset so every registered
-    # tool funnels through it. Config value; 0 disables.
-    attach_batch_guard(agent, config.tool_batch_limit)
+    # tool funnels through it. The project's setting wins over the legacy
+    # Config value (`_batch_limit`); 0 (Config only) disables.
+    attach_batch_guard(agent, _batch_limit(config, tool_batch_limit))
     # The feature task's checklist does NOT ride here: dynamic instructions
     # render into the LEADING system messages of every request, so a
     # todo_create/todo_update mid-activation would move the request
@@ -1805,6 +1818,7 @@ def build_tester_agent(
     mcp_toolsets: Sequence[AbstractToolset] | None = None,
     principles_digest: str | None = None,
     skills_block: str | None = None,
+    tool_batch_limit: int | None = None,
 ) -> Agent[TesterDeps, str]:
     """Build the QA tester agent.
 
@@ -1877,7 +1891,7 @@ def build_tester_agent(
         toolsets=list(mcp_toolsets) if mcp_toolsets else None,
     )
     # Degenerate-batch guard (dedup + per-response cap, see tool_runtime).
-    attach_batch_guard(agent, config.tool_batch_limit)
+    attach_batch_guard(agent, _batch_limit(config, tool_batch_limit))
 
     @agent.tool
     async def read_file(
@@ -2297,6 +2311,7 @@ def build_resolver_agent(
     local_network_allow: LocalNetworkAllow | None = None,
     announce_wait: agent_model.WaitAnnouncer | None = None,
     mcp_toolsets: Sequence[AbstractToolset] | None = None,
+    tool_batch_limit: int | None = None,
 ) -> Agent[ResolverDeps, str]:
     """Build the merge-conflict resolver agent.
 
@@ -2345,7 +2360,7 @@ def build_resolver_agent(
         toolsets=list(mcp_toolsets) if mcp_toolsets else None,
     )
     # Degenerate-batch guard (dedup + per-response cap, see tool_runtime).
-    attach_batch_guard(agent, config.tool_batch_limit)
+    attach_batch_guard(agent, _batch_limit(config, tool_batch_limit))
     _resolver_shared_tools(agent, config)
 
     # Symbolic code index (project setting code_index_mode, resolved per
@@ -2501,6 +2516,7 @@ def build_resolver_reviewer_agent(
     root: Path | None = None,
     announce_wait: agent_model.WaitAnnouncer | None = None,
     mcp_toolsets: Sequence[AbstractToolset] | None = None,
+    tool_batch_limit: int | None = None,
 ) -> Agent[ResolverDeps, str]:
     """Build the intent-preservation reviewer of a resolved merge.
 
@@ -2532,7 +2548,7 @@ def build_resolver_reviewer_agent(
         toolsets=list(mcp_toolsets) if mcp_toolsets else None,
     )
     # Degenerate-batch guard (dedup + per-response cap, see tool_runtime).
-    attach_batch_guard(agent, config.tool_batch_limit)
+    attach_batch_guard(agent, _batch_limit(config, tool_batch_limit))
     _resolver_shared_tools(agent, config)
 
     @agent.tool

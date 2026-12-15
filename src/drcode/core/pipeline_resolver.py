@@ -640,6 +640,7 @@ class PipelineResolverLayer(CoreState):
                 # the project's code_index_mode is ON — read at
                 # activation, so a settings change reaches the next round.
                 code_index=code_index_tools_for(self.settings, AgentRole.RESOLVER),
+                tool_batch_limit=self.settings.tool_batch_limit,
                 # Provider slot-wait visibility (see _wait_announcer).
                 announce_wait=self._wait_announcer(task_id, AgentRole.RESOLVER),
                 # The project's `unrestricted` web-fetch mode lifts the
@@ -1067,6 +1068,7 @@ class PipelineResolverLayer(CoreState):
         reviewer = build_resolver_reviewer_agent(
             cfg,
             root=root,
+            tool_batch_limit=self.settings.tool_batch_limit,
             # Provider slot-wait visibility (see _wait_announcer).
             announce_wait=self._wait_announcer(task.id, AgentRole.RESOLVER),
             # No MCP toolsets: a read-only intent-preservation pass must

@@ -487,6 +487,9 @@ class PipelineAgentRunLayer(CoreState):
             # delegate_research subagents inherit it (they are the index's
             # main beneficiaries).
             code_index=code_index,
+            # The project's tool_batch_limit: the nested subagents' batch
+            # guard inherits it.
+            tool_batch_limit=self.settings.tool_batch_limit,
             # Provider slot-wait visibility for the nested delegate_research
             # runs (see _wait_announcer).
             wait_announcer=self._wait_announcer(task_id, role),
@@ -1116,6 +1119,8 @@ class PipelineAgentRunLayer(CoreState):
             # The code-index tools (code_symbols/code_outline): None
             # effect at the OFF default — nothing is registered.
             code_index=code_index,
+            # The project's batch-guard cap (outranks Config's value).
+            tool_batch_limit=self.settings.tool_batch_limit,
             # The project's `unrestricted` web-fetch mode lifts the
             # run_bash network guard for THIS run — run_bash's
             # description must say so (see build_agent).

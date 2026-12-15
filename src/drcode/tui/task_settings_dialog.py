@@ -84,6 +84,7 @@ from ..settings import (
     RETENTION_OPTIONS,
     STALL_NUDGE_OPTIONS,
     SUBAGENTS_OPTIONS,
+    TOOL_BATCH_LIMIT_OPTIONS,
     WEB_FETCH_MODE_OPTIONS,
     WORKTREE_REMOVAL_OPTIONS,
     WORKTREE_SNAPSHOT_OPTIONS,
@@ -108,6 +109,7 @@ from ..settings import (
     parallel_testers_label,
     subagents_label,
     task_settings_hints,
+    tool_batch_limit_label,
 )
 from ..skills import GLOBAL_SKILLS_DIRNAME, ROLE_KEYS, discover_skills
 from .command_providers import WORKFLOW_PRESETS, workflow_preset_for
@@ -140,6 +142,7 @@ def copy_task_settings(dst: ProjectSettings, src: ProjectSettings) -> None:
     dst.task_isolation = src.task_isolation
     dst.parallel_tasks = src.parallel_tasks
     dst.parallel_testers = src.parallel_testers
+    dst.tool_batch_limit = src.tool_batch_limit
     dst.subagents_coder = src.subagents_coder
     dst.subagents_researcher = src.subagents_researcher
     dst.web_fetch_mode = src.web_fetch_mode
@@ -1308,6 +1311,21 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                                 id="ts-esc-abort",
                             )
                     yield Label("Agent behavior", classes="ts-section")
+                    yield Label(
+                        "Tool calls per response — how many distinct tool "
+                        "calls of ONE model response run; the rest are "
+                        "answered with a re-issue notice",
+                        classes="ts-label",
+                    )
+                    yield Select(
+                        [
+                            (tool_batch_limit_label(n), n)
+                            for n in TOOL_BATCH_LIMIT_OPTIONS
+                        ],
+                        value=d.tool_batch_limit,
+                        allow_blank=False,
+                        id="ts-tool-batch-limit",
+                    )
                     yield ToggleRow(
                         "Agent creates drafts — the agents' task-creation tools "
                         "(research: bug/feature, tester: bug) create DRAFT tasks; "
@@ -1411,6 +1429,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         self._set_select("#ts-dev-rounds", d.max_dev_rounds)
         self._set_select("#ts-nudge", d.stall_nudge)
         self._set_select("#ts-esc-abort", d.esc_abort)
+        self._set_select("#ts-tool-batch-limit", d.tool_batch_limit)
         self._set_toggle("#ts-agent-drafts", d.agent_creates_drafts)
         self._set_toggle("#ts-generate-titles", d.generate_task_titles)
         self._set_toggle("#ts-task-sizer", d.task_sizer is TaskSizerMode.ON)
@@ -1441,6 +1460,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
             "#ts-dev-rounds": d.max_dev_rounds != o.max_dev_rounds,
             "#ts-nudge": d.stall_nudge is not o.stall_nudge,
             "#ts-esc-abort": d.esc_abort is not o.esc_abort,
+            "#ts-tool-batch-limit": d.tool_batch_limit != o.tool_batch_limit,
             "#ts-agent-drafts": d.agent_creates_drafts != o.agent_creates_drafts,
             "#ts-generate-titles": (d.generate_task_titles != o.generate_task_titles),
             "#ts-task-sizer": d.task_sizer is not o.task_sizer,
@@ -1759,6 +1779,12 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
             and event.value is not self._draft.stall_nudge
         ):
             self._draft.stall_nudge = event.value
+            self._refresh()
+
+    @on(Select.Changed, "#ts-tool-batch-limit")
+    def _tool_batch_limit_changed(self, event: Select.Changed) -> None:
+        if isinstance(event.value, int) and event.value != self._draft.tool_batch_limit:
+            self._draft.tool_batch_limit = event.value
             self._refresh()
 
     @on(Select.Changed, "#ts-esc-abort")

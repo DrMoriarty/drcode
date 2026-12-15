@@ -491,7 +491,7 @@ class Notifier:
         """Voice one event phrase through the speaker callback (when the
         event's checkbox is on). Best-effort: a failed/broken speaker is
         swallowed, exactly like a failed push."""
-        if not enabled or self._speaker is None:
+        if not enabled or self._speaker is None or not text:
             return
         try:
             self._speaker(text)
@@ -501,12 +501,22 @@ class Notifier:
     def _phrase(self, key: str, **kwargs: object) -> str:
         """A spoken phrase in the language configured for this project
         (``voice_language``, auto-derived from the terminal locale when
-        empty) — see :func:`drcode.voice.effective_voice_language`."""
-        from .voice import announcement_phrase, effective_voice_language
+        empty) — see :func:`drcode.voice.effective_voice_language`.
 
-        return announcement_phrase(
-            effective_voice_language(self._settings_getter()), key, **kwargs
-        )
+        Degrades like the speaker itself: the phrase is computed as an
+        argument OUTSIDE `_speak`'s try, and the lazy import may fail
+        (bundle/package rebuilt on disk under a running app, class
+        1eedba41). On any failure an event is reported and "" is returned
+        (`_speak` skips empty text) so a manager listener never raises."""
+        try:
+            from .voice import announcement_phrase, effective_voice_language
+
+            return announcement_phrase(
+                effective_voice_language(self._settings_getter()), key, **kwargs
+            )
+        except Exception as e:  # noqa: BLE001 - announcements never break anything
+            self._report_error(f"voice announcement skipped: {e}")
+            return ""
 
     def bug_report_created(self, task: Task, origin: str) -> None:
         """A bug report task was created (TaskManager creation listener).

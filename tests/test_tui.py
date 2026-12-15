@@ -4966,6 +4966,60 @@ async def test_task_settings_dialog_web_fetch_host_lists_hidden(
         await pilot.pause()
 
 
+async def test_task_settings_dialog_local_network_allow_field(
+    app: DrCodeApp,
+) -> None:
+    """`#ts-local-network-allow` is always visible (the setting also governs
+    run_bash, so it ignores web_fetch_mode), pre-filled from the saved list,
+    and an edit persists on Apply."""
+    from textual.widgets import Button, Input
+
+    from drcode.settings import ProjectSettingsStore, WebFetchMode
+    from drcode.tui.task_settings_dialog import AgentRuntimeDialog
+
+    def visible(dialog: AgentRuntimeDialog) -> bool:
+        node = dialog.query_one("#ts-local-network-allow")
+        while node is not dialog:
+            if not node.display or "ts-hidden" in node.classes:
+                return False
+            assert node.parent is not None
+            node = node.parent
+        return True
+
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        app.settings.local_network_allow = ["orb.local", "192.168.97.0/24"]
+
+        for mode in WebFetchMode:
+            app.settings.web_fetch_mode = mode
+            app.action_open_agent_runtime()
+            await pilot.pause()
+            dialog = app.screen
+            assert isinstance(dialog, AgentRuntimeDialog)
+            field = dialog.query_one("#ts-local-network-allow", Input)
+            assert visible(dialog), f"mode={mode}"
+            assert field.placeholder == "orb.local, 192.168.97.0/24, 172.17.0.0/16"
+            assert field.value == "orb.local, 192.168.97.0/24"
+            await pilot.press("escape")
+            await pilot.pause()
+
+        app.action_open_agent_runtime()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, AgentRuntimeDialog)
+        field = dialog.query_one("#ts-local-network-allow", Input)
+        field.value = "orb.local, 10.10.0.0/24"
+        await pilot.pause()
+        assert "changed" in field.classes
+        dialog.query_one("#ts-apply", Button).press()
+        await pilot.pause()
+        assert ProjectSettingsStore(app.project_root).load().local_network_allow == [
+            "orb.local",
+            "10.10.0.0/24",
+        ]
+
+
 async def test_task_settings_dialog_label_click_toggles(app: DrCodeApp) -> None:
     """Clicking a toggle row's explanatory Label flips the RadioButton and
     runs the same draft handler as a click on the glyph (the rows are the

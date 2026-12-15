@@ -192,6 +192,24 @@ def test_worktree_reused_not_recreated(env: TaskEnvironment, git_root: Path) -> 
     assert (root2 / "README.md").read_text() == "changed in the worktree"
 
 
+def test_husk_directory_is_cleaned_before_add(
+    env: TaskEnvironment, git_root: Path
+) -> None:
+    """A directory that is no longer a registered worktree and holds only
+    stale ignored files must not be reused as the task's root: it is cleared
+    and the worktree is checked out properly."""
+    wt = git_root / ".drcode" / "worktrees" / "t1"
+    (wt / "dist-desktop").mkdir(parents=True)
+    (wt / "dist-desktop" / "old.bin").write_text("stale")
+    (wt / ".env").write_text("OLD=1")
+    root, _ = env.ensure_root("t1")
+    assert root == wt
+    assert (wt / "README.md").is_file()
+    assert not (wt / "dist-desktop").exists()
+    assert not (wt / ".env").exists()
+    assert (wt / ".git").exists()
+
+
 def test_unfinished_task_keeps_its_worktree(
     env: TaskEnvironment, manager: TaskManager
 ) -> None:

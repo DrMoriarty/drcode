@@ -487,9 +487,18 @@ class _WorktreeLifecycleMixin:
         # prune them first — it never touches healthy worktrees.
         self._git("worktree", "prune")
         wt.parent.mkdir(parents=True, exist_ok=True)
-        if wt.is_dir() and wt.iterdir():
-            # A non-empty directory: ours, created by an earlier activation.
-            return wt, ""
+        if wt.is_dir() and (wt / ".git").exists():
+            code, _ = self._git("rev-parse", "--git-dir", cwd=wt)
+            if code == 0:
+                # A live checkout, created by an earlier activation.
+                return wt, ""
+        if wt.is_dir():
+            # A husk: the directory is not a registered worktree (it holds
+            # only ignored/untracked leftovers of a removed one, or is
+            # empty). Reusing it would run the task without a checkout and
+            # seeding over it copies stale files — clear it (drcode's own
+            # private state) before `worktree add`.
+            shutil.rmtree(wt, ignore_errors=True)
         code, out, created = self._worktree_add(wt, branch)
         if code != 0:
             # Last resort: a broken leftover directory blocks `add` —
@@ -511,6 +520,13 @@ class _WorktreeLifecycleMixin:
                     f"git worktree add failed for {branch}: "
                     f"{_add_failure_detail(first_out, created or out)}"
                 )
+        if not wt.is_dir():
+            # Never hand a root that is not on disk to the run (it dies
+            # with FileNotFoundError on the first access): refuse, the
+            # caller's failure path requeues and the next activation retries.
+            raise WorktreeUnavailable(
+                f"worktree {wt} does not exist after `git worktree add` for {branch}"
+            )
         # Submodules: `git worktree add` never populates them — populate
         # here (best effort, see _init_submodules) so the agent does not
         # burn a manual `git submodule update --init` on every task in a

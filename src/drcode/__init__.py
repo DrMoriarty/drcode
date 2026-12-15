@@ -194,6 +194,17 @@ def _pop_option_value(args: list[str], flag: str) -> str | None:
 
 
 def main() -> None:
+    try:
+        _main()
+    finally:
+        # Headless exits (--version, --help, --run-hook, …) and SystemExit
+        # paths leave the stub's empty faulthandler file behind otherwise.
+        from .crash_log import discard_empty_faulthandler_log
+
+        discard_empty_faulthandler_log()
+
+
+def _main() -> None:
     _install_stderr_filter()
 
     args = sys.argv[1:]

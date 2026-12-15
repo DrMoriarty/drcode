@@ -141,3 +141,36 @@ def test_write_never_raises_on_unusable_dir(tmp_path: Path) -> None:
     # writer degrades to None instead of worsening the crash.
     (tmp_path / "drcode").write_text("not a directory", encoding="utf-8")
     assert crash_log.write_crash_log("test", "tb", state_root=tmp_path) is None
+
+
+def test_install_sweeps_empty_fault_logs_of_dead_pids(tmp_path: Path) -> None:
+    d = crash_dir(tmp_path)
+    d.mkdir(parents=True)
+    dead_empty = d / "faulthandler-999999999.log"
+    dead_empty.write_text("")
+    dead_dump = d / "faulthandler-999999998.log"
+    dead_dump.write_text("Fatal Python error")
+    crash_log.install_crash_hooks(state_root=tmp_path)
+    assert not dead_empty.exists()
+    assert dead_dump.exists()
+    assert (d / f"faulthandler-{os.getpid()}.log").exists()
+
+
+def test_install_rotates_old_logs(tmp_path: Path) -> None:
+    d = crash_dir(tmp_path)
+    d.mkdir(parents=True)
+    for i in range(crash_log.MAX_CRASH_LOGS + 5):
+        (d / f"crash-old-{i}.log").write_text("x")
+    crash_log.install_crash_hooks(state_root=tmp_path)
+    assert len(list(d.glob("*.log"))) <= crash_log.MAX_CRASH_LOGS
+
+
+def test_headless_main_exit_discards_fault_file(tmp_path: Path, monkeypatch) -> None:
+    import drcode
+
+    crash_log.install_crash_hooks(state_root=tmp_path)
+    fault = crash_dir(tmp_path) / f"faulthandler-{os.getpid()}.log"
+    assert fault.exists()
+    monkeypatch.setattr(sys, "argv", ["drcode", "--version"])
+    drcode.main()
+    assert not fault.exists()

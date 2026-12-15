@@ -11,9 +11,11 @@ be opened after the tab (and the process) is gone.
 
 Covered crash paths (installed by ``install_crash_hooks``):
 
-- unhandled exception in the main thread → ``sys.excepthook`` (Textual
-  re-raises an app crash out of ``App.run`` after restoring the
-  terminal, so this also catches Textual panics);
+- unhandled exception in the main thread → ``sys.excepthook``;
+- unhandled exception inside the Textual app → Textual SWALLOWS it
+  (``App._handle_exception`` paints the crash screen and ``App.run``
+  returns normally), so ``DrCodeApp._handle_exception`` calls
+  ``write_crash_log`` itself;
 - unhandled exception in a worker thread → ``threading.excepthook``;
 - fatal signals / hard faults (SIGSEGV, SIGBUS, …) → ``faulthandler``
   with a file opened at TUI start — a signal never reaches an
@@ -67,6 +69,7 @@ __all__ = [
     "crash_log_dir",
     "discard_empty_faulthandler_log",
     "install_crash_hooks",
+    "install_termination_handlers",
     "write_crash_log",
 ]
 
@@ -155,6 +158,27 @@ _fault_file_path: Path | None = None
 _fault_file_handle = None
 
 
+def install_termination_handlers(state_root: Path | None = None) -> None:
+    """On SIGTERM/SIGHUP drop the empty faulthandler file, then die by the
+    same signal (default disposition restored and re-sent), so the exit
+    status is unchanged. Main thread only; never raises."""
+    import signal
+
+    def _handler(signum: int, frame: object) -> None:
+        discard_empty_faulthandler_log(state_root=state_root)
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    for name in ("SIGTERM", "SIGHUP"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _handler)
+        except (ValueError, OSError):
+            pass
+
+
 def _close_fault_file() -> None:
     global _fault_file_path, _fault_file_handle
     if _fault_file_handle is not None:
@@ -176,6 +200,51 @@ def _unique_path(log_dir: Path, stamp: str) -> Path:
     return path
 
 
+def _fault_file_pid(path: Path) -> int | None:
+    """The pid encoded in ``faulthandler-<pid>.log``, else None."""
+    prefix = f"{FAULT_LOG_PREFIX}-"
+    if not path.name.startswith(prefix):
+        return None
+    try:
+        return int(path.stem[len(prefix) :])
+    except ValueError:
+        return None
+
+
+def _pid_alive(pid: int) -> bool:
+    """Best effort; when unsure (non-POSIX, odd errors) report alive."""
+    if sys.platform == "win32":
+        return True  # os.kill(pid, 0) would TERMINATE the process there
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OverflowError:
+        return False  # not a valid pid at all
+    except OSError:
+        return True
+    return True
+
+
+def _sweep_dead_fault_logs(log_dir: Path) -> None:
+    """Delete EMPTY faulthandler files left by processes that are gone
+    (SIGTERM / headless runs / tab closes die without Python cleanup).
+    Non-empty files hold a real fault dump and are kept for rotation."""
+    try:
+        candidates = list(log_dir.glob(f"{FAULT_LOG_PREFIX}-*.log"))
+    except OSError:
+        return
+    for path in candidates:
+        pid = _fault_file_pid(path)
+        if pid is None or pid == os.getpid() or _pid_alive(pid):
+            continue
+        try:
+            if path.stat().st_size == 0:
+                path.unlink()
+        except OSError:
+            pass
+
+
 def _rotate(log_dir: Path) -> None:
     """Keep only the ``MAX_CRASH_LOGS`` newest ``*.log`` files."""
     try:
@@ -186,6 +255,9 @@ def _rotate(log_dir: Path) -> None:
     for old in excess:
         if _fault_file_path is not None and old == _fault_file_path:
             continue  # still open for faulthandler in this process
+        pid = _fault_file_pid(old)
+        if pid is not None and _pid_alive(pid):
+            continue  # another live drcode process still holds it open
         try:
             old.unlink()
         except OSError:
@@ -215,6 +287,10 @@ def install_crash_hooks(state_root: Path | None = None) -> None:
     _fault_file_path = fault_path
     _fault_file_handle = fault_handle
     faulthandler.enable(file=fault_handle)
+    # Housekeeping at start, not only on write: processes killed by
+    # SIGTERM leave empty files and no crash is ever written to rotate.
+    _sweep_dead_fault_logs(log_dir)
+    _rotate(log_dir)
 
     def _excepthook(
         exc_type: type[BaseException],

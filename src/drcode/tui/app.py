@@ -33,7 +33,12 @@ from textual.widgets import (
 from ..config import Config
 from ..core.pipeline_compaction import BackgroundCompaction
 from ..core.usage import CacheHitRateMonitor, SessionTokenUsage
-from ..crash_log import discard_empty_faulthandler_log, install_crash_hooks
+from ..crash_log import (
+    discard_empty_faulthandler_log,
+    install_crash_hooks,
+    install_termination_handlers,
+    write_crash_log,
+)
 from ..github import GitHubSyncState, GitHubSyncStateStore
 from ..keepawake import KeepAwake
 from ..mcp import McpService
@@ -2695,6 +2700,19 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
             timeout=6,
         )
 
+    def _handle_exception(self, error: Exception) -> None:
+        # Textual swallows app crashes (crash screen + normal return from
+        # App.run), so neither sys.excepthook nor the finally in run_app
+        # sees them: write the crash log here, before the PTY dies.
+        # write_crash_log never raises.
+        import traceback
+
+        write_crash_log(
+            "unhandled app exception",
+            "".join(traceback.format_exception(error)),
+        )
+        super()._handle_exception(error)
+
     def get_system_commands(self, screen: Screen) -> Iterable[SystemCommand]:
         for command in super().get_system_commands(screen):
             if command.title == "Maximize":
@@ -2712,6 +2730,7 @@ def run_app(project_root: Path) -> None:
     run must leave nothing in the crash directory.
     """
     install_crash_hooks()
+    install_termination_handlers()
     try:
         DrCodeApp(project_root).run()
     finally:

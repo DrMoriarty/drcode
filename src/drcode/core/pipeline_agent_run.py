@@ -740,21 +740,22 @@ class PipelineAgentRunLayer(CoreState):
                                         self._agent_model_request_done(
                                             task, task_id, run, consumed, content, role
                                         )
-                                    elif Agent.is_call_tools_node(node):
-                                        if await self._agent_tools_node(
-                                            task,
-                                            task_id,
-                                            run_key,
-                                            node,
-                                            run,
-                                            role,
-                                            stream,
-                                            generation,
-                                        ):
-                                            # Mid-run compaction pause: the attempt
-                                            # is marked unfinished and resumed via a
-                                            # continuation turn (see the helper).
-                                            break
+                                    # Mid-run compaction pause (the helper returns
+                                    # True): the attempt is marked unfinished and
+                                    # resumed via a continuation turn (see the helper).
+                                    elif Agent.is_call_tools_node(
+                                        node
+                                    ) and await self._agent_tools_node(
+                                        task,
+                                        task_id,
+                                        run_key,
+                                        node,
+                                        run,
+                                        role,
+                                        stream,
+                                        generation,
+                                    ):
+                                        break
                                     # Keep the stored history current while the
                                     # turn runs: view_task() renders from
                                     # task.messages, so without a per-node snapshot

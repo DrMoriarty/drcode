@@ -356,6 +356,7 @@ def salvage_truncated_tool_calls(
     from dataclasses import replace
 
     from pydantic_ai.messages import (
+        SYNTHESIZED_TOOL_RETURN_METADATA_KEY,
         ModelRequest,
         ModelResponse,
         ToolCallPart,
@@ -396,22 +397,49 @@ def salvage_truncated_tool_calls(
     if not dropped or not any(isinstance(p, ToolCallPart) for p in kept):
         return None
     corrected = replace(response, parts=kept, finish_reason="stop")
+
+    def _cut_off_report(call: ToolCallPart) -> str:
+        return (
+            f"Tool call '{call.tool_name}' was cut off by the model's "
+            "output-token limit: its arguments arrived truncated "
+            "(incomplete JSON) and the call was NOT executed. Continue "
+            "from the results of the other calls; re-issue this call "
+            "(smaller, or alone in its own response) if it is still "
+            "needed."
+        )
+
     returns = [
         ToolReturnPart(
             tool_name=call.tool_name,
-            content=(
-                f"Tool call '{call.tool_name}' was cut off by the model's "
-                "output-token limit: its arguments arrived truncated "
-                "(incomplete JSON) and the call was NOT executed. Continue "
-                "from the results of the other calls; re-issue this call "
-                "(smaller, or alone in its own response) if it is still "
-                "needed."
-            ),
+            content=_cut_off_report(call),
             tool_call_id=call.tool_call_id,
         )
         for call in dropped
     ]
-    return tail[:-1] + [corrected], returns
+    # pydantic-ai >= 2.81 closes out the dangling calls of an earlier
+    # (retried) truncated response in this very history with a generic
+    # "The tool call was interrupted ..." placeholder return (marked with
+    # SYNTHESIZED_TOOL_RETURN_METADATA_KEY). For a call that really was cut
+    # off by the output limit that placeholder hides the honest reason, so
+    # replace its content with the same report (the part is otherwise left
+    # as pydantic-ai wrote it).
+    reports = {call.tool_call_id: _cut_off_report(call) for call in dropped}
+    history: list[ModelMessage] = []
+    for message in tail[:-1]:
+        if isinstance(message, ModelRequest):
+            new_parts = [
+                replace(part, content=reports[part.tool_call_id])
+                if isinstance(part, ToolReturnPart)
+                and part.tool_call_id in reports
+                and isinstance(part.metadata, dict)
+                and part.metadata.get(SYNTHESIZED_TOOL_RETURN_METADATA_KEY)
+                else part
+                for part in message.parts
+            ]
+            if any(a is not b for a, b in zip(new_parts, message.parts)):
+                message = replace(message, parts=new_parts)
+        history.append(message)
+    return history + [corrected], returns
 
 
 def strip_thinking_parts(

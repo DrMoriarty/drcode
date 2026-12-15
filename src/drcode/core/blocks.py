@@ -223,9 +223,8 @@ def streamable_markdown(text: str, width: int) -> Text:
                 elif not fences:
                     fences.append(c)
                 # A mismatched-char fence inside a block is literal code.
-        elif c == "\n":
-            if not fences:
-                last_safe = i
+        elif c == "\n" and not fences:
+            last_safe = i
         i += 1
 
     if last_safe == -1:

@@ -177,6 +177,18 @@ def parallel_testers_label(count: int) -> str:
     return "1 tester" if count == 1 else f"{count} testers"
 
 
+# Options of the `tool_batch_limit` setting: how many distinct tool calls
+# of ONE model response the batch guard lets run (the rest are answered
+# with a re-issue notice). 8 is the default and the historical value.
+TOOL_BATCH_LIMIT_OPTIONS: tuple[int, ...] = (8, 16, 32)
+DEFAULT_TOOL_BATCH_LIMIT = 8
+
+
+def tool_batch_limit_label(count: int) -> str:
+    """Human-readable option label for the Settings UI."""
+    return f"{count} tool calls per response"
+
+
 # Options of the `subagents_coder` / `subagents_researcher` settings (the
 # per-role cap on concurrently running read-only subagents the coding /
 # research agent may spawn via delegate_research). 0 (the default) = the
@@ -782,6 +794,10 @@ class ProjectSettings(BaseModel):
     # without it, still persisted). The runtime does not execute values > 1
     # yet — parallel tester rounds are a follow-up task.
     parallel_testers: int = 1
+    # How many distinct tool calls of ONE model response the batch guard
+    # lets run (TOOL_BATCH_LIMIT_OPTIONS; default 8). Takes priority over
+    # the legacy `Config.tool_batch_limit`. Junk degrades to the default.
+    tool_batch_limit: int = DEFAULT_TOOL_BATCH_LIMIT
     # How many delegate_research calls the CODING agent has per run
     # (total budget: a few may run in parallel within it, the slots are
     # never renewed — spawned via its delegate_research tool; each
@@ -1164,6 +1180,21 @@ class ProjectSettings(BaseModel):
     # The cumulative-token cap of one skill-install session (all model
     # requests of the session summed, `UsageLimits.total_tokens_limit`).
     skill_session_max_tokens: int = 150_000
+
+    @field_validator("tool_batch_limit", mode="before")
+    @classmethod
+    def _clean_tool_batch_limit(cls, value: object) -> object:
+        """Only the offered options are valid; anything else (junk, bool,
+        an unoffered number) degrades to the default instead of
+        invalidating the WHOLE settings file."""
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or int(value) != value
+            or int(value) not in TOOL_BATCH_LIMIT_OPTIONS
+        ):
+            return DEFAULT_TOOL_BATCH_LIMIT
+        return int(value)
 
     @field_validator("role_max_tokens", mode="before")
     @classmethod

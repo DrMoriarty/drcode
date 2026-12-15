@@ -426,6 +426,7 @@ class PipelineTesterLayer(CoreState):
                 # the project's code_index_mode is ON — read at
                 # activation, so a settings change reaches the next round.
                 code_index=code_index_tools_for(self.settings, AgentRole.TESTER),
+                tool_batch_limit=self.settings.tool_batch_limit,
                 # The external review (`.drcode/workflow.py` on_review)
                 # splits "the tester passed" from "the task is accepted":
                 # a PASSED verdict then leaves the task TESTING.

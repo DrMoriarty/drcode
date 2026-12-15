@@ -1627,6 +1627,17 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
             # Detach BEFORE the thread dies (the toggle-off path; the
             # startup path has no surface yet and the no-op is free).
             surface.stop_notifications()
+        if (
+            self.settings.mcp_enabled
+            and self._mcp_surface is None
+            and not {"drcode.mcp.mutations", "drcode.mcp.wiring"} <= sys.modules.keys()
+            # The server factory (`_build_mcp_server`, run on the service
+            # thread) lazily imports these two modules: on a hot start (the
+            # Settings toggle) after an on-disk upgrade that reads the
+            # replaced files. Guard here, on the app thread, instead.
+            and self.package_drift_guard()
+        ):
+            return
         try:
             running = self.mcp_service.apply(self.settings.mcp_enabled)
         finally:

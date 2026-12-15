@@ -1740,6 +1740,17 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
                 severity="warning",
                 timeout=12,
             )
+        if self.settings.parallel_testers > 1 and not self.task_env.active:
+            # Same gating as parallel tasks: concurrent tester rounds need
+            # separate worktrees, so the persisted value is dormant.
+            self.notify(
+                f"Parallel testers: {self.settings.parallel_testers} is saved, "
+                "but needs Task isolation: worktree (a git repository) — "
+                "tester rounds run one at a time until it is on.",
+                title="Parallel testers",
+                severity="warning",
+                timeout=12,
+            )
         if (
             self.settings.verification is Verification.NONE
             and self.settings.git_policy.tester is not GitPolicy.OFF

@@ -167,6 +167,16 @@ def parallel_tasks_label(count: int) -> str:
     return "1 task" if count == 1 else f"{count} tasks"
 
 
+# Options of the `parallel_testers` setting (how many tester rounds may run
+# at once). Like parallel tasks, only meaningful under worktree isolation.
+PARALLEL_TESTERS_OPTIONS: tuple[int, ...] = (1, 2, 3)
+
+
+def parallel_testers_label(count: int) -> str:
+    """Human-readable option label for the Settings UI."""
+    return "1 tester" if count == 1 else f"{count} testers"
+
+
 # Options of the `subagents_coder` / `subagents_researcher` settings (the
 # per-role cap on concurrently running read-only subagents the coding /
 # research agent may spawn via delegate_research). 0 (the default) = the
@@ -764,10 +774,14 @@ class ProjectSettings(BaseModel):
     # How many tasks may develop in parallel (development slots). Only
     # effective under worktree isolation — each parallel task needs its
     # own worktree, so without it the effective limit is 1 (the value is
-    # still persisted; the app warns and behaves as 1). The tester stays
-    # single: testing never occupies a development slot and never runs
-    # concurrently with another tester round.
+    # still persisted; the app warns and behaves as 1). Testing never
+    # occupies a development slot.
     parallel_tasks: int = 1
+    # How many tester rounds may run at once (1 = single tester, the
+    # default). Like parallel_tasks it needs worktree isolation (dormant
+    # without it, still persisted). The runtime does not execute values > 1
+    # yet — parallel tester rounds are a follow-up task.
+    parallel_testers: int = 1
     # How many delegate_research calls the CODING agent has per run
     # (total budget: a few may run in parallel within it, the slots are
     # never renewed — spawned via its delegate_research tool; each
@@ -1410,6 +1424,23 @@ def task_settings_hints(
                     "is dormant without worktree isolation — every parallel "
                     "task needs its own git worktree, so the effective limit "
                     "is 1."
+                ),
+                fix=lambda s: setattr(s, "task_isolation", TaskIsolation.WORKTREE),
+                fix_label="Enable isolation",
+                scope="environment",
+            )
+        )
+
+    if draft.parallel_testers > 1 and not isolated:
+        hints.append(
+            SettingsHint(
+                severity="dormant",
+                text=(
+                    "Parallel testers: "
+                    f"{parallel_testers_label(draft.parallel_testers)} "
+                    "is dormant without worktree isolation — concurrent "
+                    "tester rounds need separate git worktrees, so the "
+                    "effective limit is 1."
                 ),
                 fix=lambda s: setattr(s, "task_isolation", TaskIsolation.WORKTREE),
                 fix_label="Enable isolation",

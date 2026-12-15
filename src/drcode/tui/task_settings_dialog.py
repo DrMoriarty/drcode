@@ -79,6 +79,7 @@ from ..settings import (
     GIT_POLICY_OPTIONS,
     ISOLATION_OPTIONS,
     PARALLEL_TASKS_OPTIONS,
+    PARALLEL_TESTERS_OPTIONS,
     PRINCIPLES_MODE_OPTIONS,
     RETENTION_OPTIONS,
     STALL_NUDGE_OPTIONS,
@@ -104,6 +105,7 @@ from ..settings import (
     dev_rounds_label,
     normalize_host_entry,
     parallel_tasks_label,
+    parallel_testers_label,
     subagents_label,
     task_settings_hints,
 )
@@ -137,6 +139,7 @@ def copy_task_settings(dst: ProjectSettings, src: ProjectSettings) -> None:
     dst.stall_nudge = src.stall_nudge
     dst.task_isolation = src.task_isolation
     dst.parallel_tasks = src.parallel_tasks
+    dst.parallel_testers = src.parallel_testers
     dst.subagents_coder = src.subagents_coder
     dst.subagents_researcher = src.subagents_researcher
     dst.web_fetch_mode = src.web_fetch_mode
@@ -726,6 +729,18 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
                             id="ts-parallel",
                         )
                     with Vertical(classes="ts-col"):
+                        yield Label("Parallel testers", classes="ts-label")
+                        yield Select(
+                            [
+                                (parallel_testers_label(n), n)
+                                for n in PARALLEL_TESTERS_OPTIONS
+                            ],
+                            value=d.parallel_testers,
+                            allow_blank=False,
+                            id="ts-testers",
+                        )
+                with Horizontal(classes="ts-row"):
+                    with Vertical(classes="ts-col"):
                         yield Label("Worktree removal", classes="ts-label")
                         yield Select(
                             [(o.label, o) for o in WORKTREE_REMOVAL_OPTIONS],
@@ -733,7 +748,6 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
                             allow_blank=False,
                             id="ts-removal",
                         )
-                with Horizontal(classes="ts-row"):
                     with Vertical(classes="ts-col"):
                         yield Label("Worktree snapshot", classes="ts-label")
                         yield Select(
@@ -742,14 +756,14 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
                             allow_blank=False,
                             id="ts-snapshot",
                         )
-                    with Vertical(classes="ts-col"):
-                        yield Label("Auto-delete completed tasks", classes="ts-label")
-                        yield Select(
-                            [(o.label, o) for o in RETENTION_OPTIONS],
-                            value=d.completed_retention,
-                            allow_blank=False,
-                            id="ts-retention",
-                        )
+                with Horizontal(classes="ts-row"), Vertical(classes="ts-col"):
+                    yield Label("Auto-delete completed tasks", classes="ts-label")
+                    yield Select(
+                        [(o.label, o) for o in RETENTION_OPTIONS],
+                        value=d.completed_retention,
+                        allow_blank=False,
+                        id="ts-retention",
+                    )
                 yield Label("Git", classes="ts-section")
                 with Horizontal(classes="ts-row"):
                     with Vertical(classes="ts-col"):
@@ -885,6 +899,7 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
         self._set_select("#ts-isolation", d.task_isolation)
         self._set_select("#ts-start-branch", d.isolation_start_branch)
         self._set_select("#ts-parallel", d.parallel_tasks)
+        self._set_select("#ts-testers", d.parallel_testers)
         self._set_select("#ts-removal", d.worktree_removal)
         self._set_select("#ts-snapshot", d.worktree_snapshot)
         self._set_select("#ts-git-tester", d.git_policy.tester)
@@ -898,6 +913,7 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
             "#ts-isolation": d.task_isolation is not o.task_isolation,
             "#ts-start-branch": d.isolation_start_branch != o.isolation_start_branch,
             "#ts-parallel": d.parallel_tasks != o.parallel_tasks,
+            "#ts-testers": d.parallel_testers != o.parallel_testers,
             "#ts-removal": d.worktree_removal is not o.worktree_removal,
             "#ts-snapshot": d.worktree_snapshot is not o.worktree_snapshot,
             "#ts-git-tester": d.git_policy.tester is not o.git_policy.tester,
@@ -921,6 +937,7 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
             dormant |= {
                 "#ts-start-branch",
                 "#ts-parallel",
+                "#ts-testers",
                 "#ts-removal",
                 "#ts-snapshot",
             }
@@ -929,6 +946,7 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
         for selector in (
             "#ts-start-branch",
             "#ts-parallel",
+            "#ts-testers",
             "#ts-removal",
             "#ts-snapshot",
             "#ts-git-tester",
@@ -981,6 +999,12 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
     def _parallel_changed(self, event: Select.Changed) -> None:
         if isinstance(event.value, int) and event.value != self._draft.parallel_tasks:
             self._draft.parallel_tasks = event.value
+            self._refresh()
+
+    @on(Select.Changed, "#ts-testers")
+    def _testers_changed(self, event: Select.Changed) -> None:
+        if isinstance(event.value, int) and event.value != self._draft.parallel_testers:
+            self._draft.parallel_testers = event.value
             self._refresh()
 
     @on(Select.Changed, "#ts-removal")

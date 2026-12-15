@@ -490,6 +490,52 @@ def test_hints_no_parallel_hint_under_isolation() -> None:
     ]
 
 
+def test_parallel_testers_roundtrip(project_root: Path) -> None:
+    """parallel_testers defaults to 1 and persists through the store."""
+    from drcode.settings import (
+        PARALLEL_TESTERS_OPTIONS,
+        parallel_testers_label,
+    )
+
+    store = ProjectSettingsStore(project_root)
+    assert store.load().parallel_testers == 1
+    assert PARALLEL_TESTERS_OPTIONS == (1, 2, 3)
+    assert parallel_testers_label(1) == "1 tester"
+    assert parallel_testers_label(3) == "3 testers"
+    settings = ProjectSettings(parallel_testers=3)
+    store.save(settings)
+    assert ProjectSettingsStore(project_root).load().parallel_testers == 3
+
+
+def test_hints_parallel_testers_dormant_without_isolation() -> None:
+    from drcode.settings import TaskIsolation, task_settings_hints
+
+    draft = ProjectSettings(parallel_testers=2)
+    hints = task_settings_hints(draft, git_available=True)
+    dormant = [
+        h for h in hints if h.severity == "dormant" and "Parallel testers" in h.text
+    ]
+    assert len(dormant) == 1
+    assert dormant[0].fix is not None
+    assert dormant[0].fix_label
+    dormant[0].fix(draft)
+    assert draft.task_isolation is TaskIsolation.WORKTREE
+
+
+def test_hints_no_parallel_testers_hint_when_single_or_isolated() -> None:
+    from drcode.settings import TaskIsolation, task_settings_hints
+
+    for draft in (
+        ProjectSettings(),
+        ProjectSettings(parallel_testers=3, task_isolation=TaskIsolation.WORKTREE),
+    ):
+        assert not [
+            h
+            for h in task_settings_hints(draft, git_available=True)
+            if "Parallel testers" in h.text
+        ]
+
+
 def test_hints_tester_git_policy_dormant_under_no_verification() -> None:
     """A non-off tester git policy with verification none is dormant; the
     fix sets the tester policy to off."""

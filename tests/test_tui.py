@@ -4556,6 +4556,7 @@ async def test_settings_menu_task_settings_entries(app: DrCodeApp) -> None:
             "#ts-isolation",
             "#ts-start-branch",
             "#ts-parallel",
+            "#ts-testers",
             "#ts-removal",
             "#ts-snapshot",
             "#ts-git-tester",
@@ -5191,7 +5192,12 @@ async def test_task_settings_dialog_dormant_fields_dim_and_park(
         removal_select = dialog.query_one("#ts-removal", Select)
         assert dialog.query_one("#ts-isolation", Select).value is TaskIsolation.OFF
         # Dormant: dimmed but editable.
-        for selector in ("#ts-start-branch", "#ts-parallel", "#ts-removal"):
+        for selector in (
+            "#ts-start-branch",
+            "#ts-parallel",
+            "#ts-testers",
+            "#ts-removal",
+        ):
             assert dialog.query_one(selector, Select).has_class("ts-dormant")
         removal_select.value = WorktreeRemoval.NEVER
         await pilot.pause()
@@ -5199,8 +5205,45 @@ async def test_task_settings_dialog_dormant_fields_dim_and_park(
         # Turning isolation on un-dims the governed fields.
         dialog.query_one("#ts-isolation", Select).value = TaskIsolation.WORKTREE
         await pilot.pause()
-        for selector in ("#ts-start-branch", "#ts-parallel", "#ts-removal"):
+        for selector in (
+            "#ts-start-branch",
+            "#ts-parallel",
+            "#ts-testers",
+            "#ts-removal",
+        ):
             assert not dialog.query_one(selector, Select).has_class("ts-dormant")
+
+
+async def test_task_settings_dialog_parallel_testers_select(app: DrCodeApp) -> None:
+    """Parallel testers: options 1..3, changed marker, dormant hint with fix."""
+    from textual.widgets import Select
+
+    from drcode.settings import TaskIsolation
+    from drcode.tui.task_settings_dialog import ProjectEnvironmentDialog
+
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        dialog = ProjectEnvironmentDialog(app.settings, git_available=True)
+        app.push_screen(dialog)
+        await pilot.pause()
+        select = dialog.query_one("#ts-testers", Select)
+        assert select.value == 1
+        assert not select.has_class("changed")
+        select.value = 2
+        await pilot.pause()
+        assert dialog._draft.parallel_testers == 2  # pyright: ignore[reportAttributeAccessIssue]
+        assert select.has_class("changed")
+        rows = list(dialog.query("#ts-hints .ts-hint"))
+        assert len(rows) == 1
+        assert "dormant" in rows[0].classes
+        assert "Parallel testers" in str(rows[0].query_one(".ts-hint-text").render())
+        rows[0].query_one(".ts-fix").press()  # type: ignore[attr-defined]
+        await pilot.pause()
+        assert dialog.query_one("#ts-isolation", Select).value is (
+            TaskIsolation.WORKTREE
+        )
+        assert not dialog.query("#ts-hints .ts-hint")
 
 
 async def test_task_settings_dialog_rapid_dual_subagent_change(

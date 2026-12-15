@@ -78,6 +78,7 @@ from ..settings import (
     CODE_INDEX_MODE_OPTIONS,
     ISOLATION_OPTIONS,
     PARALLEL_TASKS_OPTIONS,
+    PARALLEL_TESTERS_OPTIONS,
     STALL_NUDGE_OPTIONS,
     VERIFICATION_OPTIONS,
     WEB_FETCH_MODE_OPTIONS,
@@ -87,6 +88,7 @@ from ..settings import (
     ProjectSettingsStore,
     TaskSizerMode,
     parallel_tasks_label,
+    parallel_testers_label,
 )
 
 # A slow gateway deserves more patience than the background probes.
@@ -891,6 +893,20 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
                 id="rt-parallel",
             )
         )
+        runtime_list.mount(
+            Static(
+                "Parallel tester rounds (needs worktree isolation)",
+                classes="wiz-label",
+            )
+        )
+        runtime_list.mount(
+            Select(
+                [(parallel_testers_label(n), str(n)) for n in PARALLEL_TESTERS_OPTIONS],
+                value=str(ProjectSettings().parallel_testers),
+                allow_blank=False,
+                id="rt-testers",
+            )
+        )
         runtime_list.mount(Static("Git policy (tester commits)", classes="wiz-label"))
         runtime_list.mount(
             Select(
@@ -958,6 +974,7 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
         self.query_one("#rt-verification", Select).value = defaults.verification.value
         self.query_one("#rt-isolation", Select).value = defaults.task_isolation.value
         self.query_one("#rt-parallel", Select).value = str(defaults.parallel_tasks)
+        self.query_one("#rt-testers", Select).value = str(defaults.parallel_testers)
         self.query_one("#rt-git", Select).value = defaults.git_policy.tester.value
         self.query_one("#rt-stall", Select).value = defaults.stall_nudge.value
         self.query_one("#rt-titles", Switch).value = defaults.generate_task_titles
@@ -971,11 +988,13 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
         if self._project_settings_exist or not self._runtime_visited:
             return None
         parallel_raw = str(self.query_one("#rt-parallel", Select).value)
+        testers_raw = str(self.query_one("#rt-testers", Select).value)
         git_raw = str(self.query_one("#rt-git", Select).value)
         return ProjectSettings(
             verification=self._select_enum("#rt-verification", VERIFICATION_OPTIONS),
             task_isolation=self._select_enum("#rt-isolation", ISOLATION_OPTIONS),
             parallel_tasks=int(parallel_raw),
+            parallel_testers=int(testers_raw),
             git_policy=GitPolicySetting(tester=GitPolicy(git_raw)),
             stall_nudge=self._select_enum("#rt-stall", STALL_NUDGE_OPTIONS),
             generate_task_titles=self.query_one("#rt-titles", Switch).value,

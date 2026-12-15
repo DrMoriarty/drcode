@@ -1160,11 +1160,10 @@ def preview_max_tokens(
         if provider is not None:
             entry = next((m for m in provider.models if m.id == draft_slot.model), None)
             ready = True
-    elif draft_slot == "custom":
-        if draft_custom is not None:
-            entry = draft_custom
-            ready = True
-        # a "custom" slot without an entry falls through, like resolve()
+    elif draft_slot == "custom" and draft_custom is not None:
+        entry = draft_custom
+        ready = True
+    # a "custom" slot without an entry falls through, like resolve()
     if not ready and role is not AgentRole.SUBAGENT:
         for ref in catalog.role_refs(role):
             provider = _match_ref(catalog, ref)
@@ -1247,11 +1246,10 @@ def preview_reasoning_effort(
         if provider is not None:
             entry = next((m for m in provider.models if m.id == draft_slot.model), None)
             ready = True
-    elif draft_slot == "custom":
-        if draft_custom is not None:
-            entry = draft_custom
-            ready = True
-        # a "custom" slot without an entry falls through, like resolve()
+    elif draft_slot == "custom" and draft_custom is not None:
+        entry = draft_custom
+        ready = True
+    # a "custom" slot without an entry falls through, like resolve()
     if not ready and role is not AgentRole.SUBAGENT:
         for ref in catalog.role_refs(role):
             provider = _match_ref(catalog, ref)

@@ -1714,9 +1714,8 @@ def _scan_recursive(args: list[str], cmd: str) -> bool:
             name = w.partition("=")[0]
             if name in ("--recursive",):
                 return True
-        elif w.startswith("-"):
-            if want in w[1:]:
-                return True
+        elif w.startswith("-") and want in w[1:]:
+            return True
     return False
 
 

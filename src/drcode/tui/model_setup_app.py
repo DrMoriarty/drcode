@@ -1080,6 +1080,12 @@ class ModelCatalogScreen(ChangedHighlightMixin, ModalScreen[None]):
         ordered per-role fallback lists of the user catalog. The dialog
         edits THIS screen's in-memory catalog object, so its unsaved
         provider edits stay authoritative; its own Save persists both."""
+        # The screen also runs in the standalone ModelCatalogApp (no guard
+        # there); in the main app the lazy import below must not read a
+        # package replaced on disk.
+        guard = getattr(self.app, "package_drift_guard", None)
+        if guard is not None and guard():
+            return
         from .agent_chains_dialog import AgentChainsScreen
 
         if not self._commit_form():

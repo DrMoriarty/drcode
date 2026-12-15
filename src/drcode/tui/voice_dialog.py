@@ -415,7 +415,14 @@ class VoiceSettingsDialog(ChangedHighlightMixin, ModalScreen[VoiceSetup | None])
     @on(Button.Pressed, "#voice-check")
     async def _check_clicked(self) -> None:
         """Probe ``GET /models`` in a worker thread (asyncio.to_thread —
-        the network call must never freeze the modal)."""
+        the network call must never freeze the modal).
+
+        The probe and the confirmation lazily import voice.client/playback
+        (`_ensure_voice_names`) — after an on-disk upgrade that reads the
+        replaced files, so the drift guard refuses first."""
+        guard = getattr(self.app, "package_drift_guard", None)
+        if guard is not None and guard():
+            return
         config = self._config()
         status = self.query_one("#voice-status", Static)
         status.remove_class("ok", "error")

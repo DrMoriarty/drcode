@@ -67,6 +67,10 @@ class SettingsLayer(DrCodeState):
         (`manager.storage.root`) — under worktree isolation the task files
         live in the main checkout's `.drcode/tasks/`, never in a task
         worktree (see the note in drcode.task_search's docstring)."""
+        if (
+            self.package_drift_guard()
+        ):  # lazy import below, see action_open_project_environment
+            return
         from .search_dialog import SearchDialog
 
         self.push_screen(SearchDialog(self.manager.storage.root))
@@ -80,6 +84,10 @@ class SettingsLayer(DrCodeState):
         not consulted, a pure read must not race the pipeline's writes.
         The token-usage tab shares the app's single UsageStore instance
         (the pipeline's write side) as a read-only viewer."""
+        if (
+            self.package_drift_guard()
+        ):  # lazy import below, see action_open_project_environment
+            return
         from .stats_dialog import StatsDialog
 
         self.push_screen(StatsDialog(self.manager.storage.root, self._usage_store))
@@ -367,6 +375,10 @@ class SettingsLayer(DrCodeState):
         project settings. The API key field is pre-filled from the
         user-catalog provider whose host matches the audio URL."""
         if isinstance(self.screen, CommandPalette):
+            return
+        if (
+            self.package_drift_guard()
+        ):  # PEP 562 attr import reads voice/config.py from disk
             return
         from ..voice import catalog_api_key_for_host
 

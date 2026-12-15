@@ -1629,6 +1629,8 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         """Open the "Install skill" dialog (the deterministic installer);
         a successful install re-scans the skills list so the new folder
         shows up with its per-role toggles (all OFF)."""
+        if self._drcode_app().package_drift_guard():  # lazy import below
+            return
         from .skill_install_dialog import SkillInstallDialog
 
         self.app.push_screen(
@@ -1643,9 +1645,11 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         cannot mine (an llms.txt-style instruction file) — every
         side-effecting step confirmed in the UI. A successful install
         re-scans the skills list (the new folder shows up all OFF)."""
+        app = self._drcode_app()
+        if app.package_drift_guard():  # lazy import below
+            return
         from .skill_install_screen import SkillInstallScreen
 
-        app = self._drcode_app()
         self.app.push_screen(
             SkillInstallScreen(app.project_root, app.config),
             self._skill_installed,

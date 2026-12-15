@@ -113,17 +113,16 @@ class TaskLifecycleLayer(DrCodeState):
 
     def _run_alive_signature(
         self,
-    ) -> tuple[frozenset[str], bool, str | None, str | None]:
+    ) -> tuple[frozenset[str], frozenset[str], str | None]:
         """Everything about the current run state that the armed-ESC
-        confirmation cares about: which agent runs are live, whether the
-        tester runs (and on what), and which task is viewed. A change in
-        any of these between the arming and the confirming ESC invalidates
-        the arming — a stale "armed" state must never fire against runs
-        the user has not just seen."""
+        confirmation cares about: which agent runs are live, which tasks
+        have a tester round in flight, and which task is viewed. A change
+        in any of these between the arming and the confirming ESC
+        invalidates the arming — a stale "armed" state must never fire
+        against runs the user has not just seen."""
         return (
             frozenset(self._agent_runs),
-            self.tester_running,
-            self._tester_task_id,
+            frozenset(self._tester_runs),
             self.viewed_id,
         )
 
@@ -136,9 +135,7 @@ class TaskLifecycleLayer(DrCodeState):
         task = self.viewed
         if task is None:
             return False
-        return task.id in self._agent_runs or (
-            self.tester_running and self._tester_task_id == task.id
-        )
+        return task.id in self._agent_runs or task.id in self._tester_runs
 
     def _esc_disarm(self) -> None:
         """Drop the armed-ESC confirmation state (window expired, runs
@@ -193,15 +190,12 @@ class TaskLifecycleLayer(DrCodeState):
             ]
             for group in [f"agent-{tid}" for tid in list(self._agent_runs)]:
                 self.workers.cancel_group(self, group)
-            if self.tester_running:
-                self.workers.cancel_group(self, "tester")
-                if (
-                    self._tester_task_id is not None
-                    and self._tester_task_id in self.manager.tasks
-                ):
-                    stopped_tasks.append(self.manager.get(self._tester_task_id))
+            for tid in list(self._tester_runs):
+                self.workers.cancel_group(self, f"tester-{tid}")
+                if tid and tid in self.manager.tasks:
+                    stopped_tasks.append(self.manager.get(tid))
             self._agent_runs.clear()
-            self.tester_running = False
+            self._tester_runs.clear()
             self._current_tool.clear()
             # Hide AND empty: the aborted run's partial text must not be
             # resurrected by a later add_class("visible").
@@ -218,9 +212,9 @@ class TaskLifecycleLayer(DrCodeState):
                 self._current_tool[task.id] = None
                 stopped = True
                 stopped_tasks.append(task)
-            if self.tester_running and self._tester_task_id == task.id:
-                self.workers.cancel_group(self, "tester")
-                self.tester_running = False
+            if task.id in self._tester_runs:
+                self.workers.cancel_group(self, f"tester-{task.id}")
+                self._tester_runs.pop(task.id, None)
                 self._current_tool[task.id] = None
                 stopped = True
                 stopped_tasks.append(task)

@@ -45,8 +45,6 @@ if TYPE_CHECKING:
 
     from ..agent import TesterDeps
 
-from .worker_runtime import work
-
 # The user message a paused testing round is resumed with after a SUCCESSFUL
 # mid-round compaction. Without it the model sees only the original prompt
 # plus the summary and — nudged by the system prompt's "run each detected
@@ -330,8 +328,23 @@ class PipelineTesterLayer(CoreState):
         self._tester_compaction_verdict.discard(task.id)
         self.manager.set_verification(task.id, success=False)
 
-    @work(exclusive=True, group="tester")
-    async def run_tester(self, task_id: str) -> None:
+    def run_tester(self, task_id: str) -> None:
+        """Dispatch one tester round of `task_id` into its own worker
+        group (`tester-<id>`, exclusive per task): with parallel testers
+        a start for another task must not cancel a round in flight (a
+        single shared exclusive group would). The round is registered in
+        `_tester_runs` BEFORE the worker is spawned — the caller
+        (`_advance_gate`) normally did already; this keeps direct callers
+        safe too — so a same-tick `_advance()` sees the slot as taken."""
+        self._tester_runs.setdefault(task_id, 0)
+        self.host.host_spawn_worker(
+            partial(self._run_tester_worker, task_id),
+            name=f"tester run {task_id}",
+            group=f"tester-{task_id}",
+            exclusive=True,
+        )
+
+    async def _run_tester_worker(self, task_id: str) -> None:
         # Deferred heavy imports (pydantic_ai / agent_build): this module
         # loads on the TUI cold-start path.
         from pydantic_ai import Agent
@@ -344,9 +357,10 @@ class PipelineTesterLayer(CoreState):
         from ..agent_build import TesterDeps, build_tester_agent, code_index_tools_for
 
         """After any task completes, verify the project and label the task."""
-        self._tester_task_id = task_id
         self._tester_generation += 1
-        run_key: tuple[str, str, int] = ("tester", task_id, self._tester_generation)
+        generation = self._tester_generation
+        self._tester_runs[task_id] = generation
+        run_key: tuple[str, str, int] = ("tester", task_id, generation)
         task = self.manager.get(task_id)
         # A network-retry continues the current testing round in place
         # instead of starting a new one (the flag is set by the network
@@ -379,9 +393,9 @@ class PipelineTesterLayer(CoreState):
                     "DRCODE_BASE_URL env vars).",
                 )
                 return
-            # Idempotent: _advance() sets this before starting the worker so
-            # two _advance() calls in one tick cannot double-start the tester.
-            self.tester_running = True
+            # Idempotent: _advance() registered the run before starting the
+            # worker so two _advance() calls in one tick cannot double-start
+            # the tester.
             self._current_tool[task_id] = None
             self._tps_samples.pop(task_id, None)
             self._touch_activity(task_id, bookkeeping=True)
@@ -957,8 +971,11 @@ class PipelineTesterLayer(CoreState):
             # Stop any spinner whose result event was lost to an abort or a
             # tester error (normally all of them are already stopped).
             self._stop_run_tools(run_key)
-            self.tester_running = False
-            self._tester_task_id = None
+            # Only the round's own registration: an aborted round may have
+            # been dropped already and a newer round of the same task (a
+            # nudge restart) re-registered with a newer generation.
+            if self._tester_runs.get(task_id) == generation:
+                del self._tester_runs[task_id]
             self._live_ctx_tester.pop(task_id, None)
             self.refresh_status()
             self.refresh_sidebar()

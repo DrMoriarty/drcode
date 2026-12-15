@@ -9,10 +9,13 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     # Fast churn: pydantic-ai ships breaking-ish minor releases weekly and
-    # already switched its HTTP layer once (httpx→httpx2). Locked at
-    # 2.81.0 — the verified-working floor; capped before the next major
-    # (3.x is untested here).
-    "pydantic-ai>=2.81.0,<3",
+    # already switched its HTTP layer once (httpx→httpx2); a newer schema
+    # also breaks reading transcripts written by another version
+    # (ValidationError on new message fields). So it is pinned EXACTLY:
+    # `uv tool install` (which ignores uv.lock) and the desktop bundle
+    # (built from uv.lock) must get the same version. Bump = change this
+    # pin + `uv lock --upgrade-package pydantic-ai` in ONE commit.
+    "pydantic-ai==2.81.0",
     # Stable 2.x line, verified at 2.16.0; cap before the next major —
     # 3.x would be a settings-API break we have not tested against.
     "pydantic-settings>=2.16.0,<3",

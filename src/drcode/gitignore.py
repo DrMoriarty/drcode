@@ -37,6 +37,7 @@ GITIGNORE_ENTRIES: tuple[str, ...] = (
     ".drcode/tasks/",
     ".drcode/settings.json",
     ".drcode/mcp.json",
+    ".drcode/tui.json",
     ".drcode/mcp-servers.json",
     ".drcode/github_state.json",
     ".drcode/search_index.json",

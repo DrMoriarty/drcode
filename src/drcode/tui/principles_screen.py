@@ -40,9 +40,10 @@ from .sidebar import TaskItem
 if TYPE_CHECKING:
     from .app import DrCodeApp
 
-# The status buttons of the detail panel, left to right: promote to
+# The status buttons of the detail panel, top to bottom: promote to
 # force, mark as being reconsidered, retire, and the undo that drops a
-# principle back to the proposed draft state.
+# principle back to the proposed draft state. Save (the primary action)
+# is composed separately, BELOW them — the bottom-most button.
 _STATUS_BUTTONS: list[tuple[str, str, PrincipleStatus]] = [
     ("principles-status-accept", "Accept", PrincipleStatus.ACCEPTED),
     ("principles-status-review", "Under review", PrincipleStatus.UNDER_REVIEW),
@@ -190,15 +191,19 @@ class PrinciplesScreen(ModalScreen[None]):
     }
     /* Docked to the pane's bottom edge: stays visible on a small
     terminal while the TextArea above squeezes (the goal-detail-save
-    pattern). */
+    pattern). The actions form a vertical column aligned to the pane's
+    right edge (the #mc-btn-col pattern): the four status buttons on
+    top, the primary Save at the very bottom, one blank line between
+    the buttons. The per-button margin-top doubles as the column's gap
+    to the TextArea above, so the container itself needs none. */
     #principles-detail-buttons {
         dock: bottom;
         height: auto;
-        margin-top: 1;
+        align-horizontal: right;
     }
     #principles-detail-buttons Button {
         width: auto;
-        margin-right: 1;
+        margin-top: 1;
     }
     #principles-screen-footer {
         dock: bottom;
@@ -270,7 +275,10 @@ class PrinciplesScreen(ModalScreen[None]):
                         id="principles-detail-body-label",
                     )
                     yield TextArea("", id="principles-detail-body")
-                    with Horizontal(id="principles-detail-buttons"):
+                    with Vertical(id="principles-detail-buttons"):
+                        for button_id, label, _status in _STATUS_BUTTONS:
+                            yield Button(label, id=button_id)
+                        yield Button("Вернуть", id=_RESTORE_BUTTON_ID)
                         yield Button(
                             "Save",
                             variant="primary",
@@ -279,9 +287,6 @@ class PrinciplesScreen(ModalScreen[None]):
                             tooltip="enabled while the text differs from the "
                             "loaded principle",
                         )
-                        for button_id, label, _status in _STATUS_BUTTONS:
-                            yield Button(label, id=button_id)
-                        yield Button("Вернуть", id=_RESTORE_BUTTON_ID)
             yield Static(
                 "enter = edit in panel · tab list↔body · "
                 "no delete — deprecate instead · esc close",

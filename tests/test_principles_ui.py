@@ -14,6 +14,9 @@ principle file degrades to a dropped entry, never a crash.
 
 from __future__ import annotations
 
+from itertools import pairwise
+
+from textual.containers import Vertical
 from textual.widgets import Button, ListView, TextArea
 
 from drcode.models import PrincipleStatus, TaskKind
@@ -230,6 +233,48 @@ async def test_sidebar_principle_click_opens_screen_focused(app: DrCodeApp) -> N
 
 
 # -- PrinciplesScreen -----------------------------------------------------------------
+
+
+async def test_screen_action_buttons_vertical_column_save_bottom(
+    app: DrCodeApp,
+) -> None:
+    """The detail pane's footer is a vertical column docked to the
+    bottom edge and aligned to the right (the #mc-btn-col pattern):
+    the four status buttons on top, the primary Save at the very
+    bottom, one blank line between the buttons."""
+    async with app.run_test() as pilot:
+        await _started(app, pilot)
+        principle = app.manager.principles.create("Small PRs")
+        screen = _open_screen(app, principle.id)
+        await wait_until(lambda: _screen_ready(app), pilot=pilot)
+        await pilot.pause()
+
+        container = screen.query_one("#principles-detail-buttons")
+        assert isinstance(container, Vertical)
+        assert container.styles.dock == "bottom"
+        buttons = list(container.query(Button))
+        assert [b.id for b in buttons] == [
+            "principles-status-accept",
+            "principles-status-review",
+            "principles-status-deprecate",
+            "principles-status-restore",
+            "principles-detail-save",
+        ]
+        save = buttons[-1]
+        assert save.variant == "primary"
+        # Right-aligned: Save's right edge matches the container's.
+        assert (
+            save.region.x + save.region.width
+            == container.region.x + container.region.width
+        )
+        # Save pressed to the docked container's bottom edge.
+        assert (
+            save.region.y + save.region.height
+            == container.region.y + container.region.height
+        )
+        # Exactly one blank line between every pair of buttons.
+        for prev, cur in pairwise(buttons):
+            assert cur.region.y == prev.region.y + prev.region.height + 1
 
 
 async def test_screen_lists_all_statuses_including_deprecated(app: DrCodeApp) -> None:

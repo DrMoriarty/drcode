@@ -46,6 +46,13 @@ dependencies = [
     # 0.x package: verified at 0.5.6; capped at the next minor (0.6) —
     # sounddevice minors historically touched the native binding layer.
     "sounddevice>=0.5,<0.6",
+    # HTTP shells: the headless REST server (`drcode serve`,
+    # src/drcode/server/web.py) and the desktop shell's ws/pty bridge
+    # (desktop/server.py) import it directly — a runtime dependency, not
+    # a dev-only convenience. Verified at 3.14.5; cap before the next
+    # major — aiohttp majors are breaking by design (3.x already dropped
+    # whole APIs).
+    "aiohttp>=3.9,<4",
     # Symbolic code index (drcode.code_index, docs/code-index-design.md):
     # the tree-sitter extractor. The pip package itself is small — the
     # grammars are DOWNLOADED on demand into a local cache (§2.4), so the
@@ -128,14 +135,6 @@ dev = [
     # formatting of untouched code; verified at 0.17.1 — capped at the
     # next minor.
     "ruff>=0.17.1,<0.18",
-    # aiohttp backs the desktop shell's ws/pty bridge (desktop/server.py)
-    # AND its tests; it is pure-python and light, so it lives in `dev` —
-    # the default `uv sync` (core+dev) must be able to collect the whole
-    # test suite, including tests/test_desktop.py. pywebview/PyGObject
-    # stay desktop-only (platform-heavy GTK/native stacks).
-    # Verified at 3.14.5; cap before the next major — aiohttp majors are
-    # breaking by design (3.x already dropped whole APIs).
-    "aiohttp>=3.9,<4",
     # Pure-python imports the desktop shell's sources need for TYPE
     # CHECKING (`uv run pyright` is part of the default gate, and it
     # resolves imports against this venv): pywebview (no platform extras

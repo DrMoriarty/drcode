@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -631,3 +632,104 @@ class ServerAppState(PipelineLayer):
                 self.manager.storage.save_metadata(cost_task)
             except Exception:  # noqa: BLE001, S110 - statistics never fatal
                 pass
+
+
+# -- `drcode serve`: the E1 pipeline inside a server process (epic E2) ----------
+
+#: The periodic pipeline tick of the server process (the TUI's 1 s poll
+#: drives the same `_advance()` gate; the REST mutations only SCHEDULE an
+#: advance — the tick is what keeps retry backoffs, the failed-queue
+#: rescue and the queue promotion moving without any UI event).
+_SERVE_TICK_SECONDS = 1.0
+
+
+async def run_serve(project_root: Path) -> None:
+    """Run the assembled headless pipeline (E1) inside the server process
+    and open the REST surface over it.
+
+    Builds a :class:`ServerAppState` (the full core pipeline over a JSONL
+    host), wraps its manager + post-mutation triggers into a
+    :class:`~drcode.server.web.WebContext` and serves the aiohttp app on
+    ``127.0.0.1:<ephemeral>``. The port and the per-run token are printed
+    to stdout — the spawning process reads exactly those two lines.
+
+    The REST mutations schedule their re-advance onto THIS loop via
+    ``loop.call_soon`` (the `schedule_advance` pattern): a mutation
+    applies on the loop thread (aiohttp handlers run there), the
+    pipeline gate fires right after the handler returns. A 1 s tick
+    re-enters ``_advance()`` unconditionally — retry backoffs and queue
+    promotion must move without any request arriving. SIGTERM (and
+    SIGINT, via ``asyncio.run``) cancels the loop: the runner is closed
+    and every in-flight worker is torn down through
+    :meth:`ServerAppState.shutdown`.
+    """
+    import signal
+
+    from aiohttp import web
+
+    from .auth import generate_token
+    from .web import WebContext, WebHooks, make_app
+
+    state = ServerAppState(project_root)
+    loop = asyncio.get_running_loop()
+
+    # The schedule_advance seam: hop onto the pipeline's loop (the aiohttp
+    # handlers already run there; call_soon is the deferred nudge, and the
+    # never-raise discipline lives in WebHooks itself).
+    def on_loop(fn: Callable[[], None]) -> None:
+        loop.call_soon(fn)
+
+    def on_loop_task(fn: Callable[[str], None], task_id: str) -> None:
+        loop.call_soon(fn, task_id)
+
+    ctx = WebContext(
+        token=generate_token(),
+        manager=state.manager,
+        hooks=WebHooks(
+            advance=lambda: on_loop(state._advance),
+            restart_run=lambda task_id: on_loop_task(state.run_agent, task_id),
+            abort_runs=lambda task_id: on_loop_task(state._abort_task_runs, task_id),
+        ),
+    )
+
+    runner = web.AppRunner(make_app(ctx), access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = runner.addresses[0][1]
+    # The stdout contract: the spawning process reads the URL and the
+    # token from exactly these two lines (desktop/server.py's pattern).
+    print(f"drcode serve: http://127.0.0.1:{port}", flush=True)
+    print(f"drcode serve: token {ctx.token}", flush=True)
+
+    main_task = asyncio.current_task()
+    try:
+        loop.add_signal_handler(signal.SIGTERM, main_task.cancel)  # type: ignore[arg-type]
+    except NotImplementedError:  # pragma: no cover - Windows
+        pass
+    try:
+        while True:
+            await asyncio.sleep(_SERVE_TICK_SECONDS)
+            if not state.host.host_active:
+                break
+            # The unconditional pipeline tick: promotion, tester rounds,
+            # retry backoffs, keep-awake — everything `_advance` owns.
+            state._advance()
+            state._poll_stall()
+    finally:
+        await runner.cleanup()
+        state.shutdown()
+
+
+def serve_from_cli(project_root: Path) -> int:
+    """The `drcode serve` entry point: block on the server until the
+    process is interrupted; returns the process exit code."""
+    try:
+        asyncio.run(run_serve(project_root))
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        # The graceful-stop path (SIGINT via asyncio.run, SIGTERM via the
+        # handler in run_serve): the runner and the workers are already
+        # torn down by run_serve's finally block — exit cleanly, no
+        # CancelledError traceback on stderr.
+        pass
+    return 0

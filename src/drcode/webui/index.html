@@ -48,6 +48,7 @@
         </select>
         <button id="task-retype" type="button">retype</button>
         <button id="task-done" type="button">mark done</button>
+        <button id="task-activity" type="button">activity</button>
       </div>
     </form>
     <div id="task-deps" aria-label="selected task dependencies">
@@ -57,6 +58,14 @@
         <select id="task-dep-add" aria-label="add dependency"></select>
         <button id="task-dep-add-btn" type="button">add</button>
       </div>
+    </div>
+    <div id="activity-panel" hidden aria-label="selected task activity">
+      <div id="activity-head">
+        <span id="activity-title">activity</span>
+        <button id="activity-refresh" type="button">refresh</button>
+        <button id="activity-close" type="button" aria-label="close activity panel">×</button>
+      </div>
+      <ul id="activity-list"></ul>
     </div>
   </aside>
   <main id="timeline" aria-live="polite"></main>

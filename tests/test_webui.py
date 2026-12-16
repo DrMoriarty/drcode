@@ -50,6 +50,19 @@ Four layers are verified:
   button close it without any request. The same node harness drives the
   real wiring — clicks and keys are dispatched against the listeners
   the exported ``wireForms`` attaches.
+
+- **Activity panel (the dev-transcript feed)** — the selected task's
+  recorded history over the EXISTING ``GET /tasks/{id}/messages``
+  endpoint (no new server surface): the ``#task-activity`` button opens
+  the panel and fetches the transcript ON DEMAND (never per tick), the
+  feed renders user prompts / thinking / assistant text / tool calls
+  (``extractActivity``, the client-side mirror of
+  ``transcript.extract_display``), a task with no history shows the
+  empty state, a failed fetch degrades into an error toast, an explicit
+  toggle collapses without a refetch, a selection change while open
+  re-targets the panel, and a ``block_finish`` / ``task_status`` WS
+  frame of the open task triggers ONE deduped refetch — no timer
+  polling.
 """
 
 from __future__ import annotations
@@ -185,7 +198,35 @@ async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None
         assert marker in body, marker
 
 
-# -- frame rendering (node + minimal DOM shim) --------------------------------------
+async def test_app_js_carries_the_activity_surface(client: TestClient) -> None:
+    resp = await client.get("/app.js", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        "toggleActivity",
+        "closeActivity",
+        "loadActivity",
+        "extractActivity",
+        "/messages",
+        "maybeRefreshActivity",
+    ):
+        assert marker in body, marker
+
+
+async def test_index_carries_the_activity_panel(client: TestClient) -> None:
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        'id="task-activity"',
+        'id="activity-panel"',
+        'id="activity-title"',
+        'id="activity-list"',
+        'id="activity-refresh"',
+        'id="activity-close"',
+    ):
+        assert marker in body, marker
+
 
 NODE_HARNESS = """\
 "use strict";
@@ -270,6 +311,14 @@ const els = {
   "confirm-text": new El("p"),
   "confirm-ok": Object.assign(new El("button"), { textContent: "confirm" }),
   "confirm-cancel": Object.assign(new El("button"), { textContent: "cancel" }),
+  // the activity panel (the selected task's dev-transcript feed): the
+  // toggle button in the selected-task ops + the collapsible section
+  "task-activity": new El("button"),
+  "activity-panel": Object.assign(new El("div"), { hidden: true }),
+  "activity-title": new El("span"),
+  "activity-list": new El("ul"),
+  "activity-refresh": new El("button"),
+  "activity-close": new El("button"),
 };
 
 const docListeners = {};
@@ -414,6 +463,11 @@ process.stdout.write(JSON.stringify({
   depsVisible: els["task-deps"].className,
   deps: dump(els["task-deps-list"]),
   depAddOptions: dump(els["task-dep-add"]).children,
+  activity: {
+    visible: !els["activity-panel"].hidden,
+    title: els["activity-title"].textContent,
+    list: dump(els["activity-list"]),
+  },
   confirm: {
     visible: !els["confirm-layer"].hidden,
     text: els["confirm-text"].textContent,
@@ -440,6 +494,9 @@ process.stdout.write(JSON.stringify({
       begun: b.begun, finished: b.finished, thinking: b.thinking,
     })),
     tasks: st.tasks,
+    activityOpen: st.activityOpen || false,
+    activityTask: st.activityTask || null,
+    activityEntries: st.activityEntries || [],
   },
   calls: calls,
 }));
@@ -1910,3 +1967,326 @@ async def test_superseded_load_tasks_response_is_discarded(tmp_path: Path) -> No
     assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2"]
     assert [c["method"] for c in dom["calls"]] == ["GET", "GET"]
     assert dom["toasts"] == []
+
+
+# -- activity panel (the selected task's dev-transcript feed) ------------------------
+
+
+def transcript_payload(task_id: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
+    """A §5 `GET /tasks/{id}/messages` payload: the serialized
+    ModelMessages exactly as the transcript sidecar stores them."""
+    return {"task": task_id, "messages": messages}
+
+
+def serialized_transcript() -> list[dict[str, Any]]:
+    """A small serialized ModelMessages transcript (pydantic-ai 2.x
+    shapes): a user request, then a response with thinking + text + a
+    tool call — the four part kinds the feed renders."""
+    return [
+        {
+            "kind": "request",
+            "role": "user",
+            "timestamp": "2026-12-16T10:00:00+00:00",
+            "parts": [
+                {
+                    "part_kind": "user-prompt",
+                    "content": "fix the bug",
+                    "timestamp": "2026-12-16T10:00:00+00:00",
+                }
+            ],
+        },
+        {
+            "kind": "response",
+            "role": "model",
+            "timestamp": "2026-12-16T10:01:00+00:00",
+            "parts": [
+                {"part_kind": "thinking", "content": "let me look"},
+                {"part_kind": "text", "content": "Looking into it"},
+                {
+                    "part_kind": "tool-call",
+                    "tool_name": "read_file",
+                    "args": {"path": "src/x.py"},
+                },
+            ],
+        },
+    ]
+
+
+def activity_entries(dom: dict[str, Any]) -> list[dict[str, Any]]:
+    return dom["activity"]["list"]["children"]
+
+
+@requires_node
+async def test_activity_open_fetches_messages_of_selected_task(
+    tmp_path: Path,
+) -> None:
+    # The #task-activity button opens the panel for the SELECTED task and
+    # fetches its history once, over the existing messages endpoint; the
+    # serialized transcript renders as a flat feed of labeled entries.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload("t1", serialized_transcript()),
+            )
+        ],
+        sequence=[
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t1", "Alpha")]}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"op": {"op": "wireForms"}},
+            {"click": "task-activity"},
+        ],
+    )
+    assert dom["calls"] == [
+        {"method": "GET", "path": "/tasks/t1/messages", "body": None}
+    ]
+    assert dom["activity"]["visible"] is True
+    assert dom["activity"]["title"] == "activity #t1"
+    assert dom["state"]["activityOpen"] is True
+    assert dom["state"]["activityTask"] == "t1"
+    entries = activity_entries(dom)
+    assert [(e["class"], e["children"][1]["text"]) for e in entries] == [
+        ("act act-user", "fix the bug"),
+        ("act act-reasoning", "let me look"),
+        ("act act-assistant", "Looking into it"),
+        ("act act-tool-call", 'read_file({"path":"src/x.py"})'),
+    ]
+    # the clock times ride along on the row headers
+    assert entries[0]["children"][0]["text"] == "user · 10:00"
+    assert entries[2]["children"][0]["text"] == "assistant · 10:01"
+    assert dom["toasts"] == []
+
+
+@requires_node
+async def test_activity_toggle_collapses_without_refetch(tmp_path: Path) -> None:
+    # Clicking the button again collapses the panel; collapsing sends
+    # NOTHING (no second GET — the feed is fetched only when opening).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload("t1", serialized_transcript()),
+            )
+        ],
+        sequence=[
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t1")]}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"op": {"op": "wireForms"}},
+            {"click": "task-activity"},
+            {"click": "task-activity"},
+        ],
+    )
+    assert [c["path"] for c in dom["calls"]] == ["/tasks/t1/messages"]
+    assert dom["activity"]["visible"] is False
+    assert dom["activity"]["list"]["children"] == []
+    assert dom["state"]["activityOpen"] is False
+
+
+@requires_node
+async def test_activity_empty_state_for_task_without_history(
+    tmp_path: Path,
+) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1/messages$", json_={"task": "t1", "messages": []})
+        ],
+        sequence=[
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t1")]}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"op": {"op": "wireForms"}},
+            {"click": "task-activity"},
+        ],
+    )
+    assert dom["activity"]["visible"] is True
+    entries = activity_entries(dom)
+    assert len(entries) == 1
+    assert entries[0]["class"] == "act act-empty"
+    assert entries[0]["text"] == "(no activity)"
+    assert dom["toasts"] == []
+
+
+@requires_node
+async def test_activity_fetch_error_degrades_into_error_toast(
+    tmp_path: Path,
+) -> None:
+    # A failed GET never kills the panel: the error lands in the toast
+    # channel, the panel stays open (showing the empty feed).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1/messages$", status=500, json_={"error": "boom"})
+        ],
+        sequence=[
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t1")]}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"op": {"op": "wireForms"}},
+            {"click": "task-activity"},
+        ],
+    )
+    assert dom["activity"]["visible"] is True
+    assert len(dom["toasts"]) == 1
+    assert dom["toasts"][0]["class"] == "toast error"
+    assert dom["toasts"][0]["children"][0]["text"] == "activity failed"
+
+
+@requires_node
+async def test_activity_refresh_button_refetches(tmp_path: Path) -> None:
+    # The explicit refresh button issues a fresh GET; the panel shows the
+    # new feed (the wireForms close button works too).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                nth=1,
+                json_=transcript_payload("t1", serialized_transcript()),
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                nth=2,
+                json_=transcript_payload(
+                    "t1",
+                    serialized_transcript()
+                    + [
+                        {
+                            "kind": "response",
+                            "role": "model",
+                            "parts": [{"part_kind": "text", "content": "final answer"}],
+                        }
+                    ],
+                ),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t1")]}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"op": {"op": "wireForms"}},
+            {"click": "task-activity"},
+            {"click": "activity-refresh"},
+        ],
+    )
+    assert [c["path"] for c in dom["calls"] if c["method"] == "GET"] == [
+        "/tasks/t1/messages",
+        "/tasks/t1/messages",
+    ]
+    # the panel shows the SECOND (refreshed) feed
+    assert dom["activity"]["visible"] is True
+    texts = [e["children"][1]["text"] for e in activity_entries(dom)]
+    assert "final answer" in texts
+    assert dom["state"]["activityOpen"] is True
+
+
+@requires_node
+async def test_activity_block_finish_frame_refreshes_open_panel_deduped(
+    tmp_path: Path,
+) -> None:
+    # The cheap live update WITHOUT polling: while the panel is open, a
+    # block_finish WS frame of the selected task refetches its feed — and
+    # a BURST of such frames collapses into ONE in-flight request
+    # (opClaim), the second fetch shows the grown transcript.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                nth=1,
+                json_=transcript_payload("t1", serialized_transcript()),
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                nth=2,
+                json_=transcript_payload(
+                    "t1",
+                    serialized_transcript()
+                    + [
+                        {
+                            "kind": "response",
+                            "role": "model",
+                            "parts": [{"part_kind": "text", "content": "final answer"}],
+                        }
+                    ],
+                ),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t1")]}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"op": {"op": "wireForms"}},
+            {"click": "task-activity"},
+            {"frame": frame("block_finish", task="t1", epoch=1, block="b1")},
+            {"frame": frame("block_finish", task="t1", epoch=1, block="b2")},
+            {"wait": 1},
+        ],
+    )
+    gets = [c for c in dom["calls"] if c["method"] == "GET"]
+    assert [c["path"] for c in gets] == ["/tasks/t1/messages", "/tasks/t1/messages"]
+    assert dom["activity"]["visible"] is True
+    texts = [e["children"][1]["text"] for e in activity_entries(dom)]
+    assert "final answer" in texts
+    assert dom["toasts"] == []
+
+
+@requires_node
+async def test_activity_panel_follows_selection_and_task_removal(
+    tmp_path: Path,
+) -> None:
+    # A selection change while the panel is open re-targets it: the feed
+    # clears immediately and the new task's history is fetched. Removing
+    # the open task closes the panel (nothing left to show).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1/messages$", json_={"task": "t1", "messages": []}),
+            route(
+                "GET",
+                r"^/tasks/t2/messages$",
+                json_={"task": "t2", "messages": serialized_transcript()},
+            ),
+        ],
+        sequence=[
+            # t2 merged first so the clickRow walk hits ITS row (the
+            # harness's clickRow finds the FIRST matching op row)
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t2", "Beta")]}},
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t1", "Alpha")]}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"op": {"op": "wireForms"}},
+            {"click": "task-activity"},
+            {"clickRow": "select"},
+        ],
+    )
+    paths = [c["path"] for c in dom["calls"] if c["method"] == "GET"]
+    assert paths == ["/tasks/t1/messages", "/tasks/t2/messages"]
+    assert dom["state"]["selected"] == "t2"
+    assert dom["state"]["activityTask"] == "t2"
+    assert dom["activity"]["title"] == "activity #t2"
+    assert dom["activity"]["visible"] is True
+    entries = activity_entries(dom)
+    assert entries[0]["children"][1]["text"] == "fix the bug"
+
+    # task_removed for the open task closes the panel and clears it
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1/messages$", json_={"task": "t1", "messages": []}),
+        ],
+        sequence=[
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t1")]}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"op": {"op": "wireForms"}},
+            {"click": "task-activity"},
+            {"frame": frame("task_removed", task="t1")},
+        ],
+    )
+    assert dom["activity"]["visible"] is False
+    assert dom["state"]["activityOpen"] is False
+    assert dom["state"]["activityTask"] is None
+    assert dom["state"]["selected"] is None

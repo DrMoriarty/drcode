@@ -48,6 +48,14 @@
  *     an explicit confirm issues the deferred POST; Escape/cancel just
  *     closes it (wired in wireForms); hold/resume and input are
  *     reversible and skip the dialog;
+ *   toggleActivity / closeActivity / loadActivity / extractActivity —
+ *     the activity panel over the EXISTING GET /tasks/{id}/messages
+ *     endpoint (no new server surface): the selected task's persistent
+ *     dev transcript as a simple feed. Loaded ON DEMAND (panel open,
+ *     explicit refresh, selection change while open) — never per tick;
+ *     the open panel follows the live WS cheaply: a block_finish /
+ *     task_status frame of the selected task triggers one deduped
+ *     refetch (opClaim), NO timer polling;
  *
  * Hardening (the interaction-defect pass):
  *
@@ -104,6 +112,11 @@
       // -- hardening: in-flight op claims + task-list revision --
       inflight: {},
       taskRev: 0,
+      // -- activity panel (the selected task's dev-transcript feed) --
+      activityOpen: false,
+      activityTask: null,
+      activityEntries: [],
+      activityReq: 0,
     };
     dom.setConn("connecting");
     return state;
@@ -180,7 +193,9 @@
       case "block_thinking":
         return mutate(state, frame.block, function (b) { b.thinking = !!frame.on; });
       case "block_finish":
-        return mutate(state, frame.block, function (b) { b.finished = true; });
+        var finished = mutate(state, frame.block, function (b) { b.finished = true; });
+        maybeRefreshActivity(state, frame);
+        return finished;
       default:
         return state; // unknown event — ignored, forward-compatible
     }
@@ -303,16 +318,185 @@
         state.tasks.splice(state.tasks.indexOf(gone), 1);
         delete state.tasksById[frame.task];
         if (state.selected === frame.task) { state.selected = null; }
+        if (state.activityTask === frame.task) { closeActivity(state); }
       }
     }
     state.dom.ticker(frame);
     state.dom.renderTasks(state);
+    maybeRefreshActivity(state, frame);
+    return state;
+  }
+
+  // -- activity panel (wave W3): the dev-transcript feed ---------------------------
+
+  /* The persistent history of the selected task, over the EXISTING
+   * GET /tasks/{id}/messages endpoint (the WS stream covers only the
+   * current run; this is the recorded transcript of past runs). No new
+   * server surface, no polling: the feed is fetched
+   *
+   *   - when the panel OPENS for a task (toggleActivity),
+   *   - on the explicit refresh button,
+   *   - on a selection change while the panel is open (the wiring
+   *     fires loadActivity for the newly selected task),
+   *   - and — while the panel is open — on a block_finish / task_status
+   *     WS frame of the selected task (maybeRefreshActivity): the run
+   *     has settled a block / moved state, so the transcript may have
+   *     grown. The opClaim dedupes overlapping fetches into one, so a
+   *     burst of frames costs at most one in-flight request; there is
+   *     NO timer polling.
+   *
+   * A failed fetch degrades into an error toast (the same discipline as
+   * every other control op) — the panel stays open and usable. */
+
+  var ACT_TEXT_CAP = 4000;
+
+  function hhmm(iso) {
+    /* The clock time of an ISO stamp, or null for anything that is not
+     * one (legacy transcripts without timestamps). */
+    return typeof iso === "string" && iso.length >= 16 && iso[10] === "T"
+      ? iso.slice(11, 16)
+      : null;
+  }
+
+  function actEntry(entries, iso, role, text) {
+    var body = String(text == null ? "" : text);
+    if (body.length > ACT_TEXT_CAP) {
+      body = body.slice(0, ACT_TEXT_CAP) + " …[truncated]";
+    }
+    entries.push({ at: hhmm(iso), role: role, text: body });
+  }
+
+  function promptText(content) {
+    /* Multimodal user prompts serialize to a list of content items:
+     * their text elements joined, images become a one-line placeholder
+     * (the base64 never reaches the feed). */
+    if (typeof content === "string") { return content; }
+    if (!Array.isArray(content)) { return ""; }
+    var lines = [];
+    content.forEach(function (item) {
+      if (typeof item === "string") {
+        lines.push(item);
+      } else if (item && typeof item === "object") {
+        if (typeof item.text === "string") { lines.push(item.text); }
+        else if (item.kind === "binary" || item.media_type) {
+          lines.push("[image " + (item.media_type || "?") + "]");
+        }
+      }
+    });
+    return lines.join("\n");
+  }
+
+  function extractActivity(messages) {
+    /* Serialized ModelMessages → flat feed entries (at/role/text), the
+     * client-side mirror of transcript.extract_display, kept to the
+     * parts a history feed needs: user prompts, thinking, assistant
+     * text and tool calls. Tool RESULTS are deliberately skipped (the
+     * megabyte payloads); unknown part kinds are ignored — forward
+     * compatible with server-side transcript-format changes. */
+    var out = [];
+    (messages || []).forEach(function (msg) {
+      if (!msg || typeof msg !== "object") { return; }
+      var isRequest = msg.kind === "request" || msg.role === "request" || msg.role === "user";
+      var at = typeof msg.timestamp === "string" ? msg.timestamp : null;
+      var parts = Array.isArray(msg.parts) ? msg.parts : [];
+      parts.forEach(function (part) {
+        if (!part || typeof part !== "object") { return; }
+        var kind = part.part_kind;
+        var atP = typeof part.timestamp === "string" ? part.timestamp : at;
+        if (isRequest) {
+          if (kind === "user-prompt") {
+            actEntry(out, atP, "user", promptText(part.content));
+          }
+          return;
+        }
+        if (kind === "thinking" && part.content) {
+          actEntry(out, atP, "reasoning", part.content);
+        } else if (kind === "text" && part.content) {
+          actEntry(out, atP, "assistant", part.content);
+        } else if (kind === "tool-call") {
+          var args = typeof part.args === "string"
+            ? part.args
+            : JSON.stringify(part.args || {});
+          actEntry(out, atP, "tool-call", (part.tool_name || "?") + "(" + args + ")");
+        }
+      });
+    });
+    return out;
+  }
+
+  async function loadActivity(state, rest, taskId) {
+    /* GET /tasks/{id}/messages → the feed entries. The request ordinal
+     * (activityReq) discards a superseded response; opClaim collapses
+     * overlapping refreshes (a WS burst, a double click) into ONE
+     * in-flight request — the next settled frame refetches if needed. */
+    if (!taskId || !rest) { return null; }
+    if (!opClaim(state, "activity:" + taskId)) { return null; }
+    var req = state.activityReq = (state.activityReq || 0) + 1;
+    try {
+      var payload = await rest("GET", "/tasks/" + taskId + "/messages", null);
+      if (state.activityReq !== req) { return null; } // superseded by a newer fetch
+      if (state.activityOpen && state.activityTask === taskId) {
+        state.activityEntries = extractActivity(payload && payload.messages);
+        state.dom.renderActivity(state);
+      }
+      return state.activityEntries;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "activity failed",
+        message: e.message || String(e),
+      });
+      return null;
+    } finally {
+      opRelease(state, "activity:" + taskId);
+    }
+  }
+
+  function toggleActivity(state, rest, taskId) {
+    /* The panel button: open for the task (and fetch its history) or —
+     * when it is already open for THIS task — collapse. A task switch
+     * with the panel open is NOT a toggle: it re-targets (selectTask). */
+    if (state.activityOpen && state.activityTask === taskId) {
+      closeActivity(state);
+      return Promise.resolve(null);
+    }
+    if (!taskId) { return Promise.resolve(null); }
+    state.activityOpen = true;
+    state.activityTask = taskId;
+    state.activityEntries = [];
+    state.dom.renderActivity(state);
+    return loadActivity(state, rest, taskId);
+  }
+
+  function closeActivity(state) {
+    state.activityOpen = false;
+    state.activityTask = null;
+    state.activityEntries = [];
+    state.dom.renderActivity(state);
+    return state;
+  }
+
+  function maybeRefreshActivity(state, frame) {
+    /* The cheap live update: while the panel is open, a settled block
+     * or a status transition of the selected task refetches its feed
+     * (deduped by opClaim; a no-op without the wiring's rest seam). */
+    if (!state.activityOpen || !state.rest) { return state; }
+    if (frame.task !== state.selected) { return state; }
+    loadActivity(state, state.rest, state.selected);
     return state;
   }
 
   function selectTask(state, taskId) {
     state.selected = taskId;
     state.dom.renderTasks(state);
+    if (state.activityOpen) {
+      // The open panel follows the selection: clear + render the empty
+      // state NOW (the new task's history may take a moment), the wiring
+      // that called selectTask fires the fetch for the new selection.
+      state.activityTask = taskId;
+      state.activityEntries = [];
+      state.dom.renderActivity(state);
+    }
     return state;
   }
 
@@ -630,6 +814,9 @@
     var confirmTextEl = document.getElementById("confirm-text");
     var confirmOkEl = document.getElementById("confirm-ok");
     var confirmCancelEl = document.getElementById("confirm-cancel");
+    var activityPanelEl = document.getElementById("activity-panel");
+    var activityTitleEl = document.getElementById("activity-title");
+    var activityListEl = document.getElementById("activity-list");
     var confirmReturnFocus = null;
     var handles = {};
 
@@ -742,6 +929,45 @@
       renderDeps(state);
     }
 
+    var ACT_ROLE_LABEL = {
+      user: "user",
+      assistant: "assistant",
+      reasoning: "thinking",
+      "tool-call": "tool call",
+    };
+
+    function renderActivity(state) {
+      /* The activity panel: visibility, the task-titled header and one
+       * row per feed entry (role label + clock time + text), or the
+       * empty state for a task with no recorded history. Same minimal
+       * element surface as every other renderer here. */
+      if (!activityPanelEl) { return; }
+      activityPanelEl.hidden = !state.activityOpen;
+      if (activityTitleEl) {
+        activityTitleEl.textContent = state.activityOpen && state.activityTask
+          ? "activity #" + state.activityTask
+          : "activity";
+      }
+      if (!activityListEl) { return; }
+      while (activityListEl.children.length) {
+        activityListEl.removeChild(activityListEl.children[activityListEl.children.length - 1]);
+      }
+      if (!state.activityOpen) { return; }
+      var entries = state.activityEntries || [];
+      if (!entries.length) {
+        activityListEl.appendChild(el("li", "act act-empty", "(no activity)"));
+        return;
+      }
+      entries.forEach(function (entry) {
+        var row = el("li", "act act-" + entry.role);
+        var head = ACT_ROLE_LABEL[entry.role] || entry.role;
+        if (entry.at) { head += " · " + entry.at; }
+        row.appendChild(el("div", "act-head", head));
+        row.appendChild(el("div", "act-text", entry.text));
+        activityListEl.appendChild(row);
+      });
+    }
+
     return {
       clear: function () {
         handles = {};
@@ -812,6 +1038,7 @@
         if (back && back.focus) { back.focus(); }
       },
       renderTasks: renderTasks,
+      renderActivity: renderActivity,
     };
   }
 
@@ -884,6 +1111,9 @@
   }
 
   function wireForms(state, rest) {
+    // The rest seam for the frame-driven paths (applyFrame's cheap
+    // activity refresh has no rest argument of its own).
+    state.rest = rest;
     var createForm = document.getElementById("task-form");
     if (createForm) {
       createForm.addEventListener("submit", function (e) {
@@ -910,6 +1140,9 @@
         var a = node.action;
         if (a.op === "select") {
           selectTask(state, a.task);
+          if (state.activityOpen) {
+            loadActivity(state, rest, a.task);
+          }
         } else if (a.op === "hold") {
           var task = state.tasksById[a.task];
           setHold(state, rest, a.task, !(task && task.hold));
@@ -981,6 +1214,33 @@
           addDep(state, rest, state.selected, depAddSel.value);
           depAddSel.value = "";
         }
+      });
+    }
+    // The activity panel: toggle for the selected task (opens → fetches
+    // the dev transcript once), the explicit refresh button (a fresh
+    // GET) and the × close. Errors degrade into error toasts like every
+    // other REST op.
+    var activityBtn = document.getElementById("task-activity");
+    if (activityBtn) {
+      activityBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (state.selected) { toggleActivity(state, rest, state.selected); }
+      });
+    }
+    var activityRefreshBtn = document.getElementById("activity-refresh");
+    if (activityRefreshBtn) {
+      activityRefreshBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (state.activityOpen && state.activityTask) {
+          loadActivity(state, rest, state.activityTask);
+        }
+      });
+    }
+    var activityCloseBtn = document.getElementById("activity-close");
+    if (activityCloseBtn) {
+      activityCloseBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        closeActivity(state);
       });
     }
     // The confirm dialog itself: confirm issues the deferred destructive
@@ -1060,6 +1320,11 @@
     // confirm dialog over the destructive lifecycle ops
     askConfirm: askConfirm,
     confirmResolve: confirmResolve,
+    // activity panel (the selected task's dev-transcript feed)
+    toggleActivity: toggleActivity,
+    closeActivity: closeActivity,
+    loadActivity: loadActivity,
+    extractActivity: extractActivity,
     selectTask: selectTask,
     mergeTask: mergeTask,
     wireForms: wireForms,

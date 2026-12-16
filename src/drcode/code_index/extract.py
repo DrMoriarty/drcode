@@ -24,6 +24,7 @@ import os
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from tree_sitter import Language, Node, Parser, Query, QueryCursor
 from tree_sitter_language_pack import (
@@ -315,13 +316,89 @@ _UNAVAILABLE: set[str] = set()
 _CACHE_CONFIGURED = False
 
 
+def _dot_encode(name: str) -> str:
+    """Escape '.' in ONE path component exactly like PyInstaller's macOS
+    bundle step (`PyInstaller/building/osx.py`: DOT_REPLACEMENT)."""
+    return name.replace(".", "__dot__")
+
+
+_DOT_MIRROR_ROOT: Path | None = None
+
+
+def _dot_mirror_root() -> Path:
+    """Writable per-process base for the `__dot__`-repair symlink tree
+    (a fresh tmp dir — the bundle tree itself is read-only)."""
+    global _DOT_MIRROR_ROOT
+    if _DOT_MIRROR_ROOT is None:
+        import tempfile
+
+        _DOT_MIRROR_ROOT = Path(tempfile.mkdtemp(prefix="drcode-ts-pack-cache-"))
+    return _DOT_MIRROR_ROOT
+
+
+def _repair_dot_encoded_cache(pack: Any, base: Path) -> None:
+    """Bridge the pack's dotted versioned cache path to the bundle's
+    `__dot__`-encoded one (§2.4.1).
+
+    PyInstaller's macOS BUNDLE step escapes '.' in directory names, so a
+    prefetched cache dir `tree-sitter-language-pack/v1.29.0` lands in the
+    .app as `tree-sitter-language-pack/v1__dot__29__dot__0`, while the
+    pack at runtime still appends the dotted `v1.29.0/libs` under
+    `DRCODE_TS_PACK_CACHE` — the grammar is on disk but invisible, and
+    `get_parser` dies with DynamicLoadError. When the expected dotted dir
+    is absent but its per-component `__dot__`-encoded variant exists, a
+    symlink tree mirroring the dotted names onto the encoded dirs is
+    built under a writable tmp base and the pack is re-pointed there
+    (sibling version dirs are mapped the same way, per component).
+    Best effort: any mismatch keeps the override as configured."""
+    effective = Path(pack.cache_dir())
+    rel: Path | None = None
+    for candidate in (base, Path(os.path.realpath(base))):
+        rel = Path(os.path.relpath(effective, candidate))
+        if not rel.is_absolute() and rel.parts[0] != "..":
+            break
+        rel = None
+    if rel is None or (base / rel).is_dir():
+        return  # dotted cache present (Linux/dev/unrenamed) — nothing to do
+    parts = rel.parts
+    src = base
+    diverge: int | None = None
+    for i, part in enumerate(parts):
+        dotted = src / part
+        encoded = src / _dot_encode(part)
+        if dotted.is_dir():
+            src = dotted
+            continue
+        if not encoded.is_dir():
+            return  # neither variant — keep the current behavior
+        diverge = i
+        break
+    if diverge is None:  # pragma: no cover - first loop found a divergence
+        return
+    root = _dot_mirror_root()
+    dst = root
+    src = base
+    for part in parts[: diverge + 1]:
+        dotted = src / part
+        encoded = src / _dot_encode(part)
+        target = dotted if dotted.is_dir() else encoded
+        dst = dst / part
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.symlink_to(target, target_is_directory=True)
+        src = target
+    pack.configure(pack.PackConfig(cache_dir=str(root)))
+
+
 def _ensure_cache_configured() -> None:
     """Point the language pack at the FROZEN bundle's prefetched grammar
     cache when the entry stub exported one (§2.4.1/§2.4.2):
     `DRCODE_TS_PACK_CACHE` names the base directory the pack appends its
     versioned `libs` tree to. Dev runs never set it — the pack uses its
-    own user cache and may download on demand. Once per process, under
-    the compile lock."""
+    own user cache and may download on demand. When the bundle shipped
+    that cache with PyInstaller's `__dot__`-escaped directory names (see
+    `_repair_dot_encoded_cache`), a symlink tree bridges the naming.
+    Once per process, under the compile lock; any failure degrades to
+    the pack's default cache, never fatal."""
     global _CACHE_CONFIGURED
     if _CACHE_CONFIGURED:
         return
@@ -333,6 +410,7 @@ def _ensure_cache_configured() -> None:
         import tree_sitter_language_pack as pack
 
         pack.configure(pack.PackConfig(cache_dir=override))
+        _repair_dot_encoded_cache(pack, Path(override))
     except Exception:  # noqa: BLE001, S110 - a broken override degrades to the default cache
         pass
 

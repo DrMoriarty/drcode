@@ -85,17 +85,29 @@ class ModelSetupDialog(ChangedHighlightMixin, ModalScreen[ModelSetup | None]):
         margin-top: 1;
         color: $error;
     }
+    /* The footer, mirroring #mc-btn-col in ModelCatalogScreen: docked to
+       the dialog's bottom edge — the esc-hint row on top, the action
+       column under it, Save the bottom-most widget pressed against the
+       bottom of the window. Alignment caveat: a container's `align`
+       positions its children as a GROUP (by the widest one), so the
+       button needs its own single-child row to be individually
+       right-aligned. */
     #sd-buttons {
+        dock: bottom;
         height: auto;
-        margin-top: 1;
     }
-    #sd-save { width: auto; }
     #sd-hint {
         width: 1fr;
-        padding: 1 0 0 1;
+        height: auto;
         color: $text-disabled;
         text-align: right;
     }
+    #sd-btn-col {
+        height: auto;
+        align-horizontal: right;
+    }
+    /* One blank line between the hint and Save (same as #mc-save). */
+    #sd-save { width: auto; margin-top: 1; }
     """
     )
 
@@ -160,9 +172,10 @@ class ModelSetupDialog(ChangedHighlightMixin, ModalScreen[ModelSetup | None]):
                 id="sd-tokens",
             )
             yield Static("", id="sd-error")
-            with Horizontal(id="sd-buttons"):
-                yield Button("Save", variant="primary", id="sd-save")
+            with Vertical(id="sd-buttons"):
                 yield Static("esc — skip and work without a model", id="sd-hint")
+                with Horizontal(id="sd-btn-col"):
+                    yield Button("Save", variant="primary", id="sd-save")
 
     def on_mount(self) -> None:
         self.query_one("#sd-model", Input).focus()

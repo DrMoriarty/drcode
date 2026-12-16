@@ -2246,6 +2246,40 @@ async def test_notifications_dialog_changed_markers(
         assert not row.label.has_class("changed")
 
 
+async def test_notifications_dialog_footer_save_right_aligned(
+    app: DrCodeApp,
+) -> None:
+    """The footer is docked to the dialog's bottom edge and the single
+    action button (Save) sits at the RIGHT edge, with the esc-hint to its
+    left (the shared footer standard, cf. #mc-btn-col)."""
+    from textual.containers import Horizontal
+
+    from drcode.tui.notifications_dialog import NotificationsDialog
+
+    async with app.run_test() as pilot:
+        await pilot.press("escape")  # skip the setup dialog
+        await pilot.pause()
+        app.action_change_notifications()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, NotificationsDialog)
+
+        footer = dialog.query_one("#ntf-buttons", Horizontal)
+        # Docked bottom: the footer is the last child of the dialog's
+        # vertical layout, hugging its bottom edge.
+        assert dialog.query_one("#ntf-dialog").children[-1] is footer
+
+        save = dialog.query_one("#ntf-save")
+        hint = dialog.query_one("#ntf-hint")
+        await pilot.pause()
+        # Save pressed against the footer's right edge; the hint fills
+        # the remaining space on the left.
+        assert save.region.right == footer.content_region.right
+        assert hint.region.right <= save.region.x
+        # The button stays vertically at the footer's bottom edge.
+        assert save.region.bottom == footer.content_region.bottom
+
+
 # -- task search dialog (Ctrl+F) ---------------------------------------------------
 
 

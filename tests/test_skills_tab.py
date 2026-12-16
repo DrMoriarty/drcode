@@ -25,6 +25,7 @@ from textual.widgets import Button, Label, RadioButton, Static, TabbedContent
 from drcode.settings import ProjectSettingsStore
 from drcode.skills import SKILL_FILENAME
 from drcode.tui.app import DrCodeApp
+from drcode.tui.skill_install_dialog import SkillInstallDialog
 from drcode.tui.task_settings_dialog import AgentRuntimeDialog, DialogScroll
 
 # The General-tab widget ids that MUST survive the tab refactor untouched.
@@ -459,3 +460,36 @@ async def test_corrupted_settings_json_does_not_break_the_dialog(
         # neither the dialog nor the run crashed.
         loaded = ProjectSettingsStore(project_root).load()
         assert loaded.skills_enabled == {"research": ["deploy"]}
+
+
+# -- install dialog footer structure -----------------------------------------------
+
+
+async def test_skill_install_dialog_buttons_are_one_right_column(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """The "Install skill" dialog gathers ALL of its buttons into a single
+    vertical action column in the footer (the #mc-btn-col reference):
+    right-aligned, one blank line apart, ordered Fetch plan → Close →
+    Install with the primary Install as the bottom-most button."""
+    async with app.run_test() as pilot:
+        await pilot.press("escape")  # skip the first-start setup dialog
+        await pilot.pause()
+        await app.push_screen(SkillInstallDialog(project_root))
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, SkillInstallDialog)
+        # One column, not the old scattered rows: no other button lives
+        # outside #si-buttons.
+        assert isinstance(dialog.query_one("#si-buttons"), Vertical)
+        buttons = list(dialog.query("#si-buttons Button").results(Button))
+        assert [b.id for b in buttons] == ["si-plan", "si-close", "si-install"]
+        # The column is the dialog's last content block, so the primary
+        # Install sits at the very bottom edge.
+        assert buttons[-1].id == "si-install"
+        assert buttons[-1].variant == "primary"
+        # The install/plan logic is untouched: Install starts disabled
+        # until a plan is fetched, the other two are clickable.
+        assert buttons[-1].disabled
+        assert not buttons[0].disabled
+        assert not buttons[1].disabled

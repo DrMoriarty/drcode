@@ -1,0 +1,549 @@
+"""REST transport of the `drcode serve` headless server (epic E2).
+
+aiohttp routes over :class:`drcode.task_manager.TaskManager` — a thin
+wrapper, exactly like the §5 table of ``docs/serve-design.md``: every
+operation already exists and is called by the TUI; the server only opens
+it over HTTP. The live pipeline (runs, tester, promotion) stays in the
+assembled :class:`~drcode.server.app_state.ServerAppState`; REST
+mutations never start or stop runs DIRECTLY — after each successful
+mutation they schedule the pipeline's single ``_advance()`` gate through
+the same ``schedule_advance`` pattern the MCP mutation layer uses
+(:mod:`drcode.mcp.mutations`): a never-raising post-step, deferred onto
+the application event loop, because a mutation that already applied must
+not be failed by its post-step.
+
+Endpoint map (§5):
+
+==========================  ============================================
+`GET /tasks`                list (compact summaries), `?status= ?kind=`
+`GET /tasks/{id}`           one task, full metadata (the MCP `get_task`
+                            payload — reused, not reimplemented)
+`POST /tasks`               create (`{"text", "title?", "kind?",
+                            "hold?", "depends_on?", "goal_id?"}`)
+`PATCH /tasks/{id}`         edit condition (`text`), re-type (`kind`),
+                            replace dependencies (`depends_on`)
+`POST /tasks/{id}/input`    queue user input (the TUI's Enter semantics)
+`POST /tasks/{id}/hold`     park / resume (`{"on": true|false}`)
+`POST /tasks/{id}/done`     finish by hand (the Ctrl+D semantics)
+`POST /tasks/{id}/cancel`   cancel (the Ctrl+X power-action semantics)
+==========================  ============================================
+
+All responses are JSON. Errors are JSON too and coarse: 401 (no/bad
+token), 403 (non-loopback peer or a non-loopback `Host` — see
+:mod:`drcode.server.auth`), 404 (unknown task), 400 (malformed body /
+unknown kind or status / dependency validation), 409 (the mutation does
+not apply to the task's current status — the body names the way out,
+like the MCP gating matrix does).
+
+Out of scope here (epic E3): the WS stream channel, live blocks, the
+event replay.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from aiohttp import web
+
+from ..mcp.reads import ProjectView
+from ..mcp.reads import get_task as _get_task_json
+from ..models import Task, TaskEvent, TaskKind, TaskStatus
+from ..task_manager import TaskManager
+from ..task_overlap import (
+    build_overlap_event_text,
+    build_overlap_warning,
+    find_file_overlaps,
+)
+from . import auth
+
+
+@dataclass
+class WebHooks:
+    """The post-mutation callbacks, in the `schedule_advance` shape of
+    :class:`drcode.mcp.mutations.MutationHooks` / :class:`drcode.agent_tools.
+    InputDeliveryHooks`: the mutation applies through the manager, THEN the
+    pipeline is nudged from the outside — deferred onto the app's event
+    loop by the caller (see ``run_serve``), never inline in the sync
+    mutation body. All three are optional; `None` degrades to a no-op
+    (tests inject only what they assert on). A failing hook is logged,
+    never raised: the mutation has already been applied when it runs."""
+
+    advance: Callable[[], None] | None = None
+    restart_run: Callable[[str], None] | None = None
+    abort_runs: Callable[[str], None] | None = None
+
+    def schedule_advance(self) -> None:
+        """Plan the pipeline re-advance after a successful mutation.
+        Never raises."""
+        if self.advance is not None:
+            try:
+                self.advance()
+            except Exception as e:  # noqa: BLE001 - post-step, never fatal
+                _hook_failed("advance", e)
+
+    def restart_task_run(self, task_id: str) -> None:
+        """Supersede an ACTIVE task's in-flight run (a mid-flight comment).
+        Never raises."""
+        if self.restart_run is not None:
+            try:
+                self.restart_run(task_id)
+            except Exception as e:  # noqa: BLE001 - post-step, never fatal
+                _hook_failed("restart_run", e)
+
+    def abort_task_runs(self, task_id: str) -> None:
+        """Stop the task's in-flight workers (done/cancel's worker half —
+        the same worker-group cancellation the TUI performs). Never
+        raises."""
+        if self.abort_runs is not None:
+            try:
+                self.abort_runs(task_id)
+            except Exception as e:  # noqa: BLE001 - post-step, never fatal
+                _hook_failed("abort_runs", e)
+
+
+def _hook_failed(name: str, e: Exception) -> None:
+    print(
+        f"drcode: server mutation hook {name} failed: {type(e).__name__}: {e}",
+        file=sys.stderr,
+    )
+
+
+@dataclass
+class WebContext:
+    """Everything the routes need: the per-run token, the live manager
+    and the post-mutation hooks. Deliberately a tiny holder, not a
+    service — the tests build one over a plain ``TaskManager``."""
+
+    token: str
+    manager: TaskManager
+    hooks: WebHooks = field(default_factory=WebHooks)
+    #: The origin stamp of tasks created through the REST surface.
+    origin: str = "rest"
+
+
+#: The application key under which the :class:`WebContext` is stored.
+CTX_KEY: web.AppKey[WebContext] = web.AppKey("ctx", WebContext)
+
+
+class _Denied(Exception):
+    """The mutation does not apply to the task's current status — the
+    MCP gating-matrix discipline: the message names the way out, never a
+    bare no. Transport-mapped to 409."""
+
+    def __init__(self, task: Task, advice: str) -> None:
+        super().__init__(f"task #{task.id} is {task.status.value} — {advice}")
+        self.task = task
+        self.advice = advice
+
+
+# -- guards --------------------------------------------------------------------
+
+
+@web.middleware
+async def guard_middleware(
+    request: web.Request,
+    handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+) -> web.StreamResponse:
+    """Bearer token + loopback peer + loopback Host, all requests, no
+    exceptions (there is no unauthenticated endpoint on this server)."""
+    reason = auth.check_request(
+        expected_token=request.app[CTX_KEY].token,
+        presented_token=auth.token_from_headers(
+            headers=dict(request.headers),
+            query_token=request.query.get(auth.TOKEN_QUERY_PARAM),
+        ),
+        remote=request.remote,
+        host_header=request.host,
+    )
+    if reason in ("loopback", "host"):
+        # Same coarse refusal discipline as the MCP guard: the body must
+        # not help a guesser.
+        return web.json_response({"error": "forbidden"}, status=403)
+    if reason == "token":
+        return web.json_response(
+            {"error": "unauthorized"},
+            status=401,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return await handler(request)
+
+
+def _json_errors(
+    fn: Callable[[web.Request], Awaitable[web.Response]],
+) -> Callable[[web.Request], Awaitable[web.Response]]:
+    """Map the manager-level failures onto the coarse REST statuses:
+    KeyError → 404 (unknown task), ValueError → 400 (validation),
+    _Denied → 409 (status gate). Everything else stays a 500."""
+
+    async def handler(request: web.Request) -> web.Response:
+        try:
+            return await fn(request)
+        except KeyError as e:
+            return web.json_response({"error": _unknown_task_message(e)}, status=404)
+        except _Denied as e:
+            return web.json_response({"error": str(e)}, status=409)
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+
+    return handler
+
+
+def _unknown_task_message(e: KeyError) -> str:
+    # `manager.get` raises bare KeyError(id); reads.get_task's message is
+    # already phrased — use whatever is the more helpful of the two.
+    text = str(e.args[0]) if e.args else ""
+    if "unknown task id" in text:
+        return text
+    return f"unknown task id {text!r}" if text else "unknown task id"
+
+
+async def _json_body(request: web.Request) -> dict[str, Any]:
+    """The request body as a JSON object. An empty body is `{}` (several
+    endpoints take no payload); anything else malformed is a 400."""
+    raw = await request.text()
+    if not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"invalid JSON body: {e}") from None
+    if not isinstance(parsed, dict):
+        # ValueError on purpose: _json_errors maps it onto the 400 response
+        # (a TypeError would fall through to a bare 500).
+        raise ValueError("the request body must be a JSON object")  # noqa: TRY004
+    return parsed
+
+
+# -- serialization ---------------------------------------------------------------
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def task_summary(task: Task, manager: TaskManager) -> dict[str, Any]:
+    """The compact JSON projection of one task (the list surface). The
+    detail surface reuses the MCP `get_task` payload wholesale."""
+    return {
+        "id": task.id,
+        "title": task.title,
+        "kind": task.kind.value,
+        "status": task.status.value,
+        "hold": task.status is TaskStatus.HOLD,
+        "verification": task.verification.value if task.verification else None,
+        "unfinished": task.unfinished,
+        "needs_human": task.needs_human,
+        "cancelled": task.cancelled,
+        "review_pending": task.review_pending,
+        "github_issue": task.github_issue,
+        "goal_id": task.goal_id,
+        "depends_on": list(task.depends_on),
+        "blocking_dependencies": manager.blocking_dependencies(task.id),
+        "queue_seq": task.queue_seq,
+        "queue_head": task.queue_head,
+        "created_at": _iso(task.created_at),
+        "updated_at": _iso(task.updated_at),
+        "pending_input_count": len(task.pending_input),
+        "has_clarification": task.clarification is not None,
+    }
+
+
+def _parse_kind(value: Any) -> TaskKind:
+    try:
+        return TaskKind(str(value))
+    except ValueError:
+        allowed = ", ".join(member.value for member in TaskKind)
+        raise ValueError(
+            f"unknown kind {value!r}; expected one of: {allowed}"
+        ) from None
+
+
+def _parse_status(value: Any) -> TaskStatus:
+    try:
+        return TaskStatus(str(value))
+    except ValueError:
+        allowed = ", ".join(member.value for member in TaskStatus)
+        raise ValueError(
+            f"unknown status {value!r}; expected one of: {allowed}"
+        ) from None
+
+
+def _require_known(ctx: WebContext, task_id: str) -> Task:
+    try:
+        return ctx.manager.get(task_id)
+    except KeyError:
+        known = ", ".join(f"#{t.id}" for t in ctx.manager.all_tasks()[-5:])
+        hint = f" Known task ids include: {known}." if known else ""
+        raise KeyError(f"unknown task id {task_id!r}.{hint}") from None
+
+
+def _require_not_started(task: Task) -> None:
+    """The shared not-started gate of the edit/kind/deps/hold(on) surface
+    (the MCP matrix's `queued/draft/hold` row)."""
+    if task.status in (TaskStatus.QUEUED, TaskStatus.DRAFT, TaskStatus.HOLD):
+        return
+    if task.status in (TaskStatus.ACTIVE, TaskStatus.TESTING):
+        raise _Denied(task, "cancel it first (cancel) or wait for it to finish")
+    if task.status is TaskStatus.AWAITING_CLARIFICATION:
+        raise _Denied(
+            task,
+            "answer the pending clarification first (POST /tasks/{id}/input)",
+        )
+    raise _Denied(
+        task,
+        "a completed task cannot be changed — "
+        "POST /tasks/{id}/input takes it back into development",
+    )
+
+
+# -- handlers --------------------------------------------------------------------
+
+
+@_json_errors
+async def list_tasks(request: web.Request) -> web.Response:
+    """GET /tasks — every task as a compact summary, `?status=`/`?kind=`
+    filtered (creation order, the manager's own stable order)."""
+    ctx: WebContext = request.app[CTX_KEY]
+    status_filter = (
+        _parse_status(request.query["status"]) if "status" in request.query else None
+    )
+    kind_filter = (
+        _parse_kind(request.query["kind"]) if "kind" in request.query else None
+    )
+    tasks = [
+        task_summary(t, ctx.manager)
+        for t in ctx.manager.all_tasks()
+        if (status_filter is None or t.status is status_filter)
+        and (kind_filter is None or t.kind is kind_filter)
+    ]
+    return web.json_response({"tasks": tasks, "total": len(tasks)})
+
+
+@_json_errors
+async def get_task(request: web.Request) -> web.Response:
+    """GET /tasks/{id} — the full MCP `get_task` payload (metadata +
+    skeleton + the service-event tail; never the megabyte transcripts).
+    `?events=N` caps the event tail."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    _require_known(ctx, task_id)
+    try:
+        events = int(request.query.get("events", "10"))
+    except ValueError:
+        raise ValueError("the `events` query parameter must be an integer") from None
+    payload = json.loads(_get_task_json(ProjectView(ctx.manager), task_id, events))
+    return web.json_response(payload)
+
+
+@_json_errors
+async def create_task(request: web.Request) -> web.Response:
+    """POST /tasks — file a new task (the MCP `create_task` semantics:
+    overlap pre-flight lands as a service event + a warning, never a
+    block; `depends_on` at creation is the real prevention)."""
+    ctx: WebContext = request.app[CTX_KEY]
+    body = await _json_body(request)
+    text = str(body.get("text", "")).strip()
+    if not text:
+        raise ValueError("text must not be empty — it is the task's condition")
+    kind = _parse_kind(body["kind"]) if "kind" in body else TaskKind.FEATURE
+    depends_on = body.get("depends_on")
+    if depends_on is not None and not isinstance(depends_on, list):
+        raise ValueError("depends_on must be a list of task ids")
+    goal_id = body.get("goal_id")
+    if goal_id is not None and not isinstance(goal_id, str):
+        raise ValueError("goal_id must be a task-goal id string")
+    title = body.get("title")
+    if title is not None and not isinstance(title, str):
+        raise ValueError("title must be a string")
+    try:
+        task = ctx.manager.create(
+            title or "",
+            text,
+            kind=kind,
+            depends_on=[str(d) for d in depends_on or []],
+            goal_id=goal_id,
+            hold=bool(body.get("hold", False)),
+            origin=ctx.origin,
+        )
+    except ValueError as e:
+        # Dependency/goal validation happens BEFORE anything is stored —
+        # surface the message as a plain 400.
+        raise ValueError(str(e)) from None
+    ctx.hooks.schedule_advance()
+    warning: str | None = None
+    overlaps = find_file_overlaps(
+        ctx.manager.tasks, text, exclude_id=task.id, depends_on=task.depends_on
+    )
+    if overlaps:
+        task.events.append(
+            TaskEvent(kind="system", text=build_overlap_event_text(overlaps))
+        )
+        ctx.manager.storage.save(task)
+        warning = build_overlap_warning(overlaps)
+    payload: dict[str, Any] = {"task": task_summary(task, ctx.manager)}
+    if warning:
+        payload["warning"] = warning
+    return web.json_response(payload, status=201)
+
+
+@_json_errors
+async def patch_task(request: web.Request) -> web.Response:
+    """PATCH /tasks/{id} — the "правка" surface: rewrite the condition
+    (`text`), re-type (`kind`), replace dependencies (`depends_on`).
+    Fields compose; only not-yet-started tasks are editable (the MCP
+    gating matrix's rule, `editable_condition` decides the rest)."""
+    ctx: WebContext = request.app[CTX_KEY]
+    body = await _json_body(request)
+    task_id = request.match_info["task_id"]
+    if not body:
+        raise ValueError("nothing to change — pass text, kind and/or depends_on")
+    kind = _parse_kind(body["kind"]) if "kind" in body else None
+    depends_on = body.get("depends_on")
+    if depends_on is not None and not isinstance(depends_on, list):
+        raise ValueError("depends_on must be a list of task ids")
+    text = body.get("text")
+    if text is not None and not str(text).strip():
+        raise ValueError("text must not be empty — it replaces the whole condition")
+
+    if "text" in body:
+        task = _require_known(ctx, task_id)
+        _require_not_started(task)
+        if not ctx.manager.editable_condition(task_id):
+            raise _Denied(
+                task,
+                "it has nothing editable left — every queued text was already "
+                "consumed into the transcript; POST /tasks/{id}/input a comment "
+                "instead",
+            )
+        ctx.manager.edit_task(task_id, str(text).strip(), kind=kind)
+    elif kind is not None:
+        # Re-type only (the MCP set_kind rule: no re-advance — the task
+        # only changes its queue position).
+        task = _require_known(ctx, task_id)
+        _require_not_started(task)
+        ctx.manager.set_kind(task_id, kind)
+
+    if depends_on is not None:
+        task = _require_known(ctx, task_id)
+        _require_not_started(task)
+        try:
+            ctx.manager.set_dependencies(task_id, [str(d) for d in depends_on])
+        except ValueError as e:
+            raise ValueError(str(e)) from None
+        # Dropping a blocker is the TUI's force-start; adding one makes
+        # the advance a harmless no-op.
+        ctx.hooks.schedule_advance()
+
+    fresh = ctx.manager.get(task_id)
+    return web.json_response({"task": task_summary(fresh, ctx.manager)})
+
+
+@_json_errors
+async def send_input(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/input — queue user input in EVERY status (the
+    TUI's Enter semantics: a mid-flight comment supersedes the run, an
+    answer re-queues at the head, a completed task re-enters the queue)."""
+    ctx: WebContext = request.app[CTX_KEY]
+    body = await _json_body(request)
+    task_id = request.match_info["task_id"]
+    text = str(body.get("text", "")).strip()
+    if not text:
+        raise ValueError("text must not be empty")
+    task = _require_known(ctx, task_id)
+    was_active = task.status is TaskStatus.ACTIVE
+    ctx.manager.send(task_id, text)
+    if was_active:
+        # The comment interrupts the run: supersede it (the TUI's
+        # run_agent on the exclusive per-task group), then re-advance.
+        ctx.hooks.restart_task_run(task_id)
+    ctx.hooks.schedule_advance()
+    fresh = ctx.manager.get(task_id)
+    return web.json_response({"task": task_summary(fresh, ctx.manager)})
+
+
+@_json_errors
+async def set_hold(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/hold — park (`{"on": true}`) or resume
+    (`{"on": false}`). Resume is a re-advance trigger; parking is not."""
+    ctx: WebContext = request.app[CTX_KEY]
+    body = await _json_body(request)
+    task_id = request.match_info["task_id"]
+    on = bool(body.get("on", True))
+    task = _require_known(ctx, task_id)
+    if on:
+        if task.status in (TaskStatus.ACTIVE, TaskStatus.TESTING):
+            raise _Denied(
+                task, "a running task cannot be held — cancel it first or wait"
+            )
+        if task.status is TaskStatus.COMPLETED:
+            raise _Denied(task, "it is already completed")
+        task = ctx.manager.set_hold(task_id, on=True)
+        if task.status is not TaskStatus.HOLD:
+            raise _Denied(task, "it cannot be parked from its current status")
+    else:
+        if task.status is not TaskStatus.HOLD:
+            raise _Denied(task, "it is not on hold")
+        task = ctx.manager.set_hold(task_id, on=False)
+        ctx.hooks.schedule_advance()
+    return web.json_response({"task": task_summary(task, ctx.manager)})
+
+
+@_json_errors
+async def mark_done(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/done — finish by hand (the Ctrl+D semantics):
+    the in-flight run is stopped, the task goes to TESTING (research
+    tasks complete right away); only the tester promotes it further."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    if task.status in (TaskStatus.COMPLETED, TaskStatus.DRAFT):
+        raise _Denied(
+            task,
+            "a draft is finished in the editor, a completed task is already done",
+        )
+    # The worker half first (the in-flight run must not persist over the
+    # transition), like the TUI's action_done_task.
+    ctx.hooks.abort_task_runs(task_id)
+    task = ctx.manager.mark_done(task_id, origin="user")
+    ctx.hooks.schedule_advance()
+    return web.json_response({"task": task_summary(task, ctx.manager)})
+
+
+@_json_errors
+async def cancel_task(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/cancel — the Ctrl+X power-action: abort any
+    in-flight run, drop all queued input, complete WITHOUT testing. No
+    undo."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    if task.status is TaskStatus.COMPLETED:
+        raise _Denied(task, "it is already completed")
+    # The worker half first, then the transition, then the re-advance —
+    # the MCP cancel's exact order.
+    ctx.hooks.abort_task_runs(task_id)
+    task = ctx.manager.cancel(task_id)
+    ctx.hooks.schedule_advance()
+    return web.json_response({"task": task_summary(task, ctx.manager)})
+
+
+# -- assembly --------------------------------------------------------------------
+
+
+def make_app(ctx: WebContext) -> web.Application:
+    """The aiohttp application: the guard middleware + the §5 routes."""
+    app = web.Application(middlewares=[guard_middleware])
+    app[CTX_KEY] = ctx  # type: ignore[assignment]
+    app.router.add_get("/tasks", list_tasks)
+    app.router.add_post("/tasks", create_task)
+    app.router.add_get("/tasks/{task_id}", get_task)
+    app.router.add_patch("/tasks/{task_id}", patch_task)
+    app.router.add_post("/tasks/{task_id}/input", send_input)
+    app.router.add_post("/tasks/{task_id}/hold", set_hold)
+    app.router.add_post("/tasks/{task_id}/done", mark_done)
+    app.router.add_post("/tasks/{task_id}/cancel", cancel_task)
+    return app

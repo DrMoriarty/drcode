@@ -157,6 +157,8 @@ def _print_help() -> None:
     print("  -h, --help            Show this help message and exit.")
     print("  -V, --version         Show the application version and exit.")
     print("      --git-hub-sync    Run one GitHub Issues sync cycle and exit.")
+    print("      serve             Run the headless REST server over the")
+    print("                        task pipeline (port + token on stdout).")
     print("      --bug-report DESC Create a bug-report task with the given")
     print("                        description and exit (no TUI).")
     print("      --feature-request DESC")
@@ -236,6 +238,21 @@ def _main() -> None:
         from .cli import run_github_sync
 
         raise SystemExit(run_github_sync(Path.cwd()))
+
+    # Headless REST server: `serve` (epic E2). Binds 127.0.0.1 on an
+    # ephemeral port and prints the port + the per-run token to stdout;
+    # runs the assembled headless pipeline (E1) inside this process.
+    if args and args[0] == "serve":
+        extra = args[1:]
+        if extra:
+            print(
+                f"error: unrecognized arguments: {' '.join(extra)}",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+        from .server.app_state import serve_from_cli
+
+        raise SystemExit(serve_from_cli(Path.cwd()))
 
     # Headless task creation: `--bug-report DESC` / `--feature-request DESC`
     # (or `--bug-report=DESC`). The description may be arbitrarily long —

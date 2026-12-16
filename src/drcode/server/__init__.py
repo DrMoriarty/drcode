@@ -11,10 +11,16 @@ everything they need FROM the frontend flows through the
   plain accumulators that emit their lifecycle into the JSONL sink.
 - :class:`.app_state.ServerAppState` — the core layers
   (:class:`drcode.core.pipeline.PipelineLayer`) assembled over
-  ``CoreState`` without ``DrCodeApp``: the single-task headless runner.
+  ``CoreState`` without ``DrCodeApp``: the single-task headless runner,
+  plus :func:`.app_state.run_serve` — the assembled pipeline inside the
+  ``drcode serve`` server process.
+- :mod:`.web` / :mod:`.auth` — the aiohttp REST surface of ``drcode
+  serve`` (epic E2): task-lifecycle endpoints over the live manager,
+  bearer-token + loopback + Host-header authentication. Imported lazily
+  by ``run_serve`` only (aiohttp stays off every other startup path).
 
-HTTP transport (REST/WS), task-lifecycle management beyond one run and
-bundle packaging are deliberately out of scope here (epics E2/E4).
+The WS stream channel and live blocks are epic E3; bundle packaging is
+epic E4.
 """
 
 from __future__ import annotations

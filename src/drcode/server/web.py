@@ -34,6 +34,9 @@ Endpoint map (§5):
                             :mod:`drcode.server.stream_ws`): §3 block
                             frames + view_reset + task-status events,
                             replay of the current run on connect
+`/`, `/app.js`, `/style.css`  the bundled read-only web client
+                            (:mod:`drcode.webui` — the wave-W1 static
+                            assets, served verbatim, no toolchain)
 ==========================  ============================================
 
 All responses are JSON. Errors are JSON too and coarse: 401 (no/bad
@@ -54,6 +57,7 @@ import json
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
@@ -546,6 +550,51 @@ async def cancel_task(request: web.Request) -> web.Response:
     return web.json_response({"task": task_summary(task, ctx.manager)})
 
 
+# -- the bundled web client (static webui assets, wave W1) -----------------------
+
+
+#: The static assets of the read-only web client live NEXT to the server
+#: package (`src/drcode/webui/`), located the same way ``prompts.py``
+#: locates its templates — ``Path(__file__)`` survives the frozen bundle
+#: (the spec ships the directory as ``drcode/webui`` data).
+_WEBUI_DIR = Path(__file__).resolve().parent.parent / "webui"
+
+#: url path → (file name, content type). The guard middleware applies to
+#: them UNCHANGED — the token rides in the query string (`/?token=…`; the
+#: auth helper accepts a query token on every route), and the boot shim
+#: of index.html carries it over to the two referenced assets — so the
+#: module invariant "no unauthenticated endpoint" survives the client.
+_STATIC_ASSETS: dict[str, tuple[str, str]] = {
+    "/": ("index.html", "text/html"),
+    "/index.html": ("index.html", "text/html"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/style.css": ("style.css", "text/css"),
+}
+
+
+async def static_asset(request: web.Request) -> web.Response:
+    """Serve one file of the bundled webui (the wave-W1 read-only
+    client: connect to /ws, render the §3 block stream, nothing else).
+    Read from disk on every request — a few KB, a local single-user
+    server — and served with ``Cache-Control: no-store`` so an editing
+    session is visible on reload. A missing/broken asset degrades to a
+    plain 404, never an exception into the server (principle 717651f7)."""
+    entry = _STATIC_ASSETS.get(request.path)
+    if entry is None:  # pragma: no cover - the router only routes the map
+        return web.json_response({"error": "not found"}, status=404)
+    name, content_type = entry
+    try:
+        body = (_WEBUI_DIR / name).read_bytes()
+    except OSError:
+        return web.json_response({"error": "webui asset unavailable"}, status=404)
+    return web.Response(
+        body=body,
+        content_type=content_type,
+        charset="utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 # -- assembly --------------------------------------------------------------------
 
 
@@ -606,6 +655,10 @@ def make_app(ctx: WebContext) -> web.Application:
     app[CTX_KEY] = ctx  # type: ignore[assignment]
     app.router.add_get("/tasks", list_tasks)
     app.router.add_post("/tasks", create_task)
+    app.router.add_get("/", static_asset)
+    app.router.add_get("/index.html", static_asset)
+    app.router.add_get("/app.js", static_asset)
+    app.router.add_get("/style.css", static_asset)
     app.router.add_get("/tasks/{task_id}", get_task)
     app.router.add_get("/tasks/{task_id}/messages", get_task_messages)
     app.router.add_patch("/tasks/{task_id}", patch_task)

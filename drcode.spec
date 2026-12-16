@@ -104,6 +104,11 @@ a = Analysis(
             str(ROOT / "src" / "drcode" / "mcp" / "mcp-servers.json.example"),
             "drcode/mcp",
         ),
+        # The bundled read-only web client (`drcode serve`, wave W1):
+        # served from disk by drcode/server/web.py via
+        # `Path(__file__).parent.parent / "webui"` — in a frozen app that
+        # resolves to <_MEIPASS>/drcode/webui.
+        (str(ROOT / "src" / "drcode" / "webui"), "drcode/webui"),
         # Single source of the app version (see src/drcode/version.py).
         (str(ROOT / "version"), "."),
         # genai_prices (via pydantic-ai) and pydantic_ai look up their own

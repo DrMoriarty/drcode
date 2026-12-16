@@ -109,7 +109,11 @@ pattern = "^(?P<version>[^\\s]+)$"
 packages = ["src/drcode"]
 # Bundle the bundled template prompts (system prompts, compaction + init_repo
 # templates) and the MCP-servers example as package data inside the wheel.
-include = ["src/drcode/prompts/**", "src/drcode/mcp/mcp-servers.json.example"]
+include = [
+    "src/drcode/prompts/**",
+    "src/drcode/mcp/mcp-servers.json.example",
+    "src/drcode/webui/**",
+]
 
 [dependency-groups]
 dev = [

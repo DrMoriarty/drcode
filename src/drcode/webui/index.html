@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>drcode — run stream</title>
+<link id="dr-style" rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="hdr">
+    <span id="title">drcode</span>
+    <span id="taskline"></span>
+    <span id="model-status"></span>
+    <span id="conn" class="conn connecting">connecting…</span>
+  </header>
+  <main id="timeline" aria-live="polite"></main>
+  <div id="toasts"></div>
+</div>
+<script>
+/* Boot shim. The serve transport authenticates EVERY request (bearer
+ * token, loopback peer, loopback Host — see drcode/server/auth.py), so
+ * the two external assets must be requested with the per-run token
+ * carried over from the page URL: the inline script reads `?token=`,
+ * stashes it for app.js (window.__DR_TOKEN__) and re-requests the
+ * stylesheet and the script with the token appended. Without a token
+ * in the URL the page shell still renders and app.js reports the
+ * refused connection through the header indicator. */
+(function () {
+  var token = "";
+  try {
+    token = new URLSearchParams(window.location.search).get("token") || "";
+  } catch (e) { /* no location — non-browser loader */ }
+  window.__DR_TOKEN__ = token;
+  var suffix = token ? "?token=" + encodeURIComponent(token) : "";
+  var link = document.getElementById("dr-style");
+  if (link) { link.href = "style.css" + suffix; }
+  var script = document.createElement("script");
+  script.src = "app.js" + suffix;
+  document.head.appendChild(script);
+})();
+</script>
+</body>
+</html>

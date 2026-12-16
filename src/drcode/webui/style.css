@@ -1,0 +1,156 @@
+/* drcode web client (wave W1) — read-only run-stream viewer.
+   Plain CSS, no toolchain: served verbatim by drcode/server/web.py. */
+
+:root {
+  --bg: #12141a;
+  --panel: #1a1e28;
+  --border: #2a3040;
+  --text: #d8dce6;
+  --muted: #7b8294;
+  --reasoning: #8f7bd8;
+  --assistant: #4f9d69;
+  --tool: #c98a3d;
+  --accent: #5aa7e8;
+  --error: #d86a6a;
+  --warning: #c9a23d;
+  font-size: 15px;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  height: 100%;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+/* -- header ---------------------------------------------------------------- */
+
+#hdr {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.5rem 1rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
+#title {
+  font-weight: bold;
+  color: var(--accent);
+}
+
+#taskline, #model-status {
+  color: var(--muted);
+  font-size: 0.85rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#model-status.error { color: var(--error); }
+#model-status.probe { color: var(--warning); }
+
+.conn {
+  margin-left: auto;
+  font-size: 0.8rem;
+  padding: 0.1rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.conn.live { color: var(--assistant); border-color: var(--assistant); }
+.conn.connecting { color: var(--muted); }
+.conn.closed { color: var(--error); border-color: var(--error); }
+
+/* -- timeline ---------------------------------------------------------------- */
+
+#timeline {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.block {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.block-head {
+  padding: 0.25rem 0.75rem;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.block.reasoning > .block-head { color: var(--reasoning); }
+.block.assistant > .block-head { color: var(--assistant); }
+.block.tool_call > .block-head { color: var(--tool); }
+
+.block-text {
+  padding: 0.6rem 0.75rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.45;
+}
+
+.block.tool_call > .block-text {
+  color: var(--tool);
+  white-space: pre;
+}
+
+/* A streaming block that has not finished yet keeps a subtle left edge. */
+.block.begun:not(.finished) { border-left: 3px solid var(--accent); }
+.block.thinking > .block-head::after {
+  content: " …";
+  color: var(--accent);
+}
+
+/* -- toasts -------------------------------------------------------------------- */
+
+#toasts {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: 26rem;
+  z-index: 10;
+}
+
+.toast {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.85rem;
+}
+
+.toast.warning { border-left-color: var(--warning); }
+.toast.error { border-left-color: var(--error); }
+
+.toast-title {
+  display: block;
+  color: var(--muted);
+  font-size: 0.75rem;
+  margin-bottom: 0.15rem;
+}

@@ -510,6 +510,41 @@ async def test_opened_from_catalog_screen_shares_catalog(tmp_path: Path) -> None
         assert data["defaults"] == {"compaction": ["beta/m3"]}
 
 
+async def test_footer_button_column_layout(tmp_path: Path) -> None:
+    """The footer keeps the standard action-button layout (same as
+    #mc-btn-col in ModelCatalogScreen): a Horizontal footer with the grey
+    hint on the left and a vertical button column on the right — Cancel
+    above the primary Save, one blank row between them, Save the lowest
+    child of the column (flush with the dialog's bottom edge, since
+    #ac-main absorbs the spare height)."""
+    from textual.containers import Horizontal, Vertical
+
+    path = tmp_path / "models.json"
+    store = _seed_store(path)
+    async with _Host(store).run_test(size=(120, 56)) as pilot:
+        await pilot.pause()
+        screen = pilot.app.screen
+        assert isinstance(screen, AgentChainsScreen)
+        footer = screen.query_one("#ac-footer")
+        assert type(footer) is Horizontal
+        children = list(footer.children)
+        # Hint on the left, the button column last (rightmost).
+        assert isinstance(children[0], Static)
+        assert children[0].id == "ac-hint"
+        column = children[-1]
+        assert isinstance(column, Vertical)
+        assert [w.id for w in column.children] == ["ac-cancel", "ac-save"]
+        save = screen.query_one("#ac-save", Button)
+        # Save is the LAST child of the column → the lowest button.
+        assert column.children[-1] is save
+        assert save.variant == "primary"
+        # One-row gap between Cancel and Save.
+        assert save.styles.margin.top == 1
+        # The column is right-aligned: the lowest button's right edge is
+        # flush with the footer's content edge.
+        assert save.region.right == footer.content_region.right
+
+
 async def test_add_button_ids_cover_all_roles(tmp_path: Path) -> None:
     """Every chain role group carries its Add/Del buttons (the ids the
     handlers dispatch on). The SUBAGENT pseudo-role has no group: its

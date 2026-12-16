@@ -142,6 +142,7 @@ async def test_retry_survives_stale_needs_human(
         local_network_allow: Any = None,
         announce_wait: Any = None,
         mcp_toolsets: Any = None,
+        tool_batch_limit: Any = None,
     ) -> Agent[Any, str]:
         return Agent(state.model())
 

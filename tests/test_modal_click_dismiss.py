@@ -14,8 +14,10 @@ from typing import Any
 
 import pytest
 from textual.app import App
+from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widget import Widget
+from textual.widgets import Button
 
 from drcode.models import Goal, Task
 from drcode.tui.agents_dialog import AgentsMdDialog
@@ -156,6 +158,39 @@ async def test_confirm_footer_is_right_aligned_column_with_no_focused() -> None:
         assert col.region.bottom == root.region.bottom - 1 - 1
         # Focus semantics unchanged: No holds the default focus.
         assert screen.focused is no_btn
+async def test_agents_md_footer_vertical_right_aligned() -> None:
+    """The AGENTS.md dialog footer follows the #mc-btn-col standard:
+    a vertical button column hugging the right edge, "No, not now" on top,
+    the primary "Yes, create" at the bottom with one blank row between;
+    Enter on the focused button still yields its own result."""
+    host = _Host(lambda: AgentsMdDialog())
+    async with host.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        screen = host.screen_ref
+        assert isinstance(screen, AgentsMdDialog)
+        col = screen.query_one("#ag-buttons", Vertical)
+        no = screen.query_one("#ag-no", Button)
+        yes = screen.query_one("#ag-yes", Button)
+        # Vertical stack: "No, not now" above, "Yes, create" below.
+        assert list(col.children) == [no, yes]
+        assert no.region.y < yes.region.y
+        # Exactly one blank row between the two buttons.
+        assert yes.region.y - (no.region.y + no.region.height) == 1
+        # Both buttons hug the right edge of the dialog content area.
+        root = _root(host)
+        content_right = root.region.x + root.region.width - 3  # border + padding
+        assert no.region.x + no.region.width == content_right
+        assert yes.region.x + yes.region.width == content_right
+        # "Yes, create" is pressed against the dialog's bottom border.
+        assert (
+            yes.region.y + yes.region.height == root.region.y + root.region.height - 2
+        )
+        # Focus/Enter semantics unchanged: Enter on the primary dismisses True.
+        yes.focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await wait_until(lambda: bool(host.results), pilot, what="agents yes enter")
+        assert host.results == [True]
 
 
 async def test_unmerged_busy_gate_blocks_click_dismiss() -> None:

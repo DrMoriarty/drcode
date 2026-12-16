@@ -80,6 +80,9 @@ class NotificationsDialog(
     }
     #ntf-status.ok { color: $success; }
     #ntf-status.error { color: $error; }
+    /* Footer, docked to the dialog's bottom edge (like #mc-btn-col in
+       model_setup_app): the grey esc-hint absorbs the free width on the
+       left, pushing the single action button to the RIGHT edge. */
     #ntf-buttons {
         dock: bottom;
         height: auto;
@@ -89,9 +92,8 @@ class NotificationsDialog(
     #ntf-save { width: auto; }
     #ntf-hint {
         width: 1fr;
-        padding: 1 0 0 1;
+        padding: 0 0 0 1;
         color: $text-disabled;
-        text-align: right;
     }
     """
     )
@@ -126,8 +128,8 @@ class NotificationsDialog(
             )
             yield Static("", id="ntf-status")
             with Horizontal(id="ntf-buttons"):
-                yield Button("Save", variant="primary", id="ntf-save")
                 yield Static("esc — close without saving", id="ntf-hint")
+                yield Button("Save", variant="primary", id="ntf-save")
 
     def on_mount(self) -> None:
         (self.query_one("#ntf-topic", Input)).focus()

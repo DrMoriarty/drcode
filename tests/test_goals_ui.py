@@ -1201,6 +1201,72 @@ async def test_goal_create_dialog_buttons_visible_on_small_terminal(
         assert _find_goal(app, "Fits") is not None
 
 
+# -- footer button standard (#mc-btn-col: vertical, right-aligned) ------------------
+
+
+async def test_goal_edit_footer_buttons_vertical_right(app: DrCodeApp) -> None:
+    """The edit dialog's actions follow the #mc-btn-col standard
+    (model_setup_app): the buttons stack in a vertical column at the
+    footer's right edge — Cancel above the primary Save/Create goal,
+    one blank line between them, the primary button's bottom flush with
+    the dialog's bottom edge, the hint stretching on the left."""
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _started(app, pilot)
+        app.action_new_goal()
+        await wait_until(
+            lambda: _screen_ready(app, GoalEditScreen, "#goal-edit-dialog"),
+            pilot,
+            what="GoalEditScreen pushed",
+        )
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, GoalEditScreen)
+        # The column stacks Cancel UNDER nothing and the primary LAST.
+        col = screen.query_one("#goal-edit-btn-col")
+        buttons = list(col.query(Button))
+        assert [b.id for b in buttons] == ["goal-cancel", "goal-save"]
+        dialog = screen.query_one("#goal-edit-dialog").region
+        cancel, save = buttons[0].region, buttons[1].region
+        # Vertical column with exactly one blank line between the buttons.
+        assert cancel.y < save.y
+        assert save.y - (cancel.y + cancel.height) == 1
+        assert cancel.x == save.x
+        # The dialog's content box (thick border 1 + padding 1 2).
+        content_right = dialog.x + dialog.width - 3
+        content_bottom = dialog.y + dialog.height - 2
+        content_left = dialog.x + 3
+        # The column hugs the right edge; the primary button's bottom is
+        # flush with the dialog's bottom edge.
+        assert save.x + save.width == content_right
+        assert save.y + save.height == content_bottom
+        # The hint occupies the rest of the footer row, on the left.
+        hint = screen.query_one("#goal-edit-hint").region
+        assert hint.x == content_left
+        assert hint.x + hint.width == cancel.x
+
+
+async def test_goal_panel_save_docked_bottom_right(app: DrCodeApp) -> None:
+    """The GoalScreen's Save stays docked at the detail pane's bottom
+    edge and is additionally right-aligned within it (same footer
+    standard as the GoalEditScreen)."""
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _started(app, pilot)
+        app.manager.goals.create("Release 1.0")
+        screen = _open_screen(app)
+        await wait_until(lambda: _tree_cursor_landed(screen), pilot, what="tree rows")
+        await pilot.pause()
+        save = screen.query_one("#goal-detail-save", Button)
+        row = screen.query_one("#goal-detail-save-row")
+        pane = screen.query_one("#goal-detail-pane").region
+        s, r = save.region, row.region
+        # Docked flush with the pane's bottom edge (pane padding 0 1 0 1).
+        assert s.y + s.height == pane.y + pane.height
+        # Right-aligned: button and its row end at the pane's content edge.
+        assert r.x + r.width == pane.x + pane.width - 1
+        assert s.x + s.width == pane.x + pane.width - 1
+        assert s.x > pane.x
+
+
 # -- GoalStore ordering (the GoalScreen's Ctrl+Up/Down and M) ---------------------
 
 

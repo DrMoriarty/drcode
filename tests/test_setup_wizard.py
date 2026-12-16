@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from textual.widgets import Input, RadioButton, RadioSet, Select, Static
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Button, Input, RadioButton, RadioSet, Select, Static
 
 from drcode.agent import ModelFetchError
 from drcode.providers import (
@@ -334,6 +335,51 @@ async def test_wizard_escape_saves_nothing(project_root: Path) -> None:
     assert not (project_root / ".drcode" / "drcode.json").exists()
 
 
+# -- button layout standard ----------------------------------------------------
+#
+# Both action rows follow the #mc-btn-col standard from
+# model_setup_app.py: a vertical button column aligned to the right,
+# one blank row between the buttons, the primary button at the bottom.
+
+
+async def test_wizard_button_columns_layout(project_root: Path) -> None:
+    app = DrCodeApp(project_root)
+    async with app.run_test(size=(100, 46)) as pilot:
+        await pilot.pause()
+        wizard = app.screen
+        assert isinstance(wizard, FirstSetupWizard)
+        dialog = wizard.query_one("#wiz-dialog")
+
+        # The provider-step actions: a vertical column, "Continue
+        # without check" above the primary Check, one blank row between
+        # them, right-aligned inside the dialog.
+        assert isinstance(wizard.query_one("#wiz-actions"), Vertical)
+        skip = wizard.query_one("#ws-skip", Button)
+        check = wizard.query_one("#ws-check", Button)
+        assert check.variant == "primary"
+        assert skip.region.x == check.region.x
+        assert check.region.y == skip.region.y + skip.region.height + 1
+        assert check.region.right > dialog.region.right // 2
+
+        # The nav row: the hint on the left, the Back/Next column on the
+        # right; Next (primary) is the bottom button and sits at the
+        # dialog's bottom edge (within one row — border/padding
+        # accounting).
+        assert isinstance(wizard.query_one("#wiz-nav"), Horizontal)
+        assert isinstance(wizard.query_one("#wiz-btn-col"), Vertical)
+        back = wizard.query_one("#wiz-back", Button)
+        nxt = wizard.query_one("#wiz-next", Button)
+        wizard._show_step("provider", back_target="quick")
+        await pilot.pause()
+        assert back.visible
+        assert nxt.variant == "primary"
+        assert back.region.x == nxt.region.x
+        assert nxt.region.y == back.region.y + back.region.height + 1
+        assert abs(nxt.region.bottom - dialog.content_region.bottom) <= 1
+        # The hint stays on the left of the column.
+        assert wizard.query_one("#wiz-hint", Static).region.x < back.region.x
+
+
 # -- persistence contract ------------------------------------------------------
 
 
@@ -449,3 +495,78 @@ async def test_first_setup_done_summary_warns_about_stale_refs(
         customs = load_project_custom_models(project_root)
         assert customs[AgentRole.CODING].model == "old-m"
         assert load_project_model_refs(project_root) == {}
+
+
+# -- layout -------------------------------------------------------------------
+
+
+async def test_wizard_layout_provider_step_fits_nav_visible(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """The provider step is sized to its content (not stretched to the
+    dialog's max-height) and Next/Back stay visible even with the
+    advanced section open."""
+    from textual.containers import Vertical
+    from textual.widgets import Button
+
+    async with app.run_test(size=(100, 46)) as pilot:
+        wizard = app.screen
+        assert isinstance(wizard, FirstSetupWizard)
+        dialog = wizard.query_one("#wiz-dialog", Vertical)
+        body = wizard.query_one("#wiz-body", Vertical)
+        nxt = wizard.query_one("#wiz-next", Button)
+        wizard._toggle_advanced()
+        await pilot.pause()
+        # Content-sized: the dialog must not be pinned to its 92% cap.
+        assert dialog.region.height < 0.92 * 46
+        assert body.scroll_y == 0
+        assert nxt.region.bottom <= 46
+
+
+async def test_wizard_layout_short_terminal_body_scrolls_nav_pinned(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """On a short terminal #wiz-body scrolls instead of the dialog and
+    the nav row stays pinned in view."""
+    from textual.containers import Vertical
+    from textual.widgets import Button
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        wizard = app.screen
+        assert isinstance(wizard, FirstSetupWizard)
+        body = wizard.query_one("#wiz-body", Vertical)
+        nxt = wizard.query_one("#wiz-next", Button)
+        wizard._toggle_advanced()
+        await pilot.pause()
+        assert body.max_scroll_y > 0
+        assert nxt.region.bottom <= 24
+
+
+async def test_wizard_layout_caps_step_labels_and_compact_inputs(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """On the caps step the global-limit inputs are compact so the hint
+    labels next to them keep their full width."""
+    from textual.widgets import Button, Input
+
+    entries = [
+        ModelEntry(id="m-a", max_context_tokens=128000),
+        ModelEntry(id="m-b", max_context_tokens=200000),
+    ]
+    async with app.run_test(size=(100, 46)) as pilot:
+        wizard = app.screen
+        assert isinstance(wizard, FirstSetupWizard)
+        wizard._entries = entries
+        wizard._show_step("roles")
+        await pilot.pause()
+        wizard._next_clicked()
+        await pilot.pause()
+        for lim in ("#lim-request", "#lim-run-tokens", "#lim-compaction"):
+            assert wizard.query_one(lim, Input).region.width <= 12
+        for hint in wizard.query("Horizontal.wiz-cap-row Static"):
+            label = str(hint.render())
+            assert hint.region.width >= len(label), (
+                f"label too narrow ({hint.region.width} < {len(label)}): {label}"
+            )
+        nxt = wizard.query_one("#wiz-next", Button)
+        assert nxt.region.bottom <= 46

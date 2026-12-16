@@ -2246,6 +2246,40 @@ async def test_notifications_dialog_changed_markers(
         assert not row.label.has_class("changed")
 
 
+async def test_notifications_dialog_footer_save_right_aligned(
+    app: DrCodeApp,
+) -> None:
+    """The footer is docked to the dialog's bottom edge and the single
+    action button (Save) sits at the RIGHT edge, with the esc-hint to its
+    left (the shared footer standard, cf. #mc-btn-col)."""
+    from textual.containers import Horizontal
+
+    from drcode.tui.notifications_dialog import NotificationsDialog
+
+    async with app.run_test() as pilot:
+        await pilot.press("escape")  # skip the setup dialog
+        await pilot.pause()
+        app.action_change_notifications()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, NotificationsDialog)
+
+        footer = dialog.query_one("#ntf-buttons", Horizontal)
+        # Docked bottom: the footer is the last child of the dialog's
+        # vertical layout, hugging its bottom edge.
+        assert dialog.query_one("#ntf-dialog").children[-1] is footer
+
+        save = dialog.query_one("#ntf-save")
+        hint = dialog.query_one("#ntf-hint")
+        await pilot.pause()
+        # Save pressed against the footer's right edge; the hint fills
+        # the remaining space on the left.
+        assert save.region.right == footer.content_region.right
+        assert hint.region.right <= save.region.x
+        # The button stays vertically at the footer's bottom edge.
+        assert save.region.bottom == footer.content_region.bottom
+
+
 # -- task search dialog (Ctrl+F) ---------------------------------------------------
 
 
@@ -2883,6 +2917,50 @@ async def test_setup_dialog_condition_skips_dialog_with_env(
     async with app.run_test() as pilot:
         await pilot.pause()
         assert not isinstance(app.screen, ModelSetupDialog)
+
+
+async def test_setup_dialog_footer_button_column(app: DrCodeApp) -> None:
+    """The action footer follows the ModelCatalogScreen standard
+    (#mc-btn-col): a right-aligned vertical column docked to the dialog's
+    bottom — the esc-hint above Save, one blank row between them, Save
+    the bottom-most widget pressed against the bottom of the window.
+    Focus/Enter semantics are untouched (the first field keeps focus)."""
+    from textual.containers import Horizontal, Vertical
+    from textual.widgets import Button, Input, Static
+
+    dialog = ModelSetupDialog()
+    async with app.run_test(size=(100, 50)) as pilot:
+        await app.push_screen(dialog)
+        await pilot.pause()
+        assert app.screen is dialog
+
+        foot = dialog.query_one("#sd-buttons", Vertical)
+        assert foot.styles.dock == "bottom"
+        hint = dialog.query_one("#sd-hint", Static)
+        col = dialog.query_one("#sd-btn-col", Horizontal)
+        save = dialog.query_one("#sd-save", Button)
+        dlg = dialog.query_one("#setup-dialog")
+        assert list(foot.children) == [hint, col]
+        assert list(col.children) == [save]
+
+        # Vertical column: the hint sits above Save with exactly one
+        # blank row between them (region bottoms are exclusive).
+        assert hint.region.y < col.region.y
+        assert save.region.y - hint.region.bottom == 1
+
+        # The column is right-aligned: Save shares the dialog's innermost
+        # content column (border + right padding accounted).
+        inner_right = dlg.region.x + dlg.region.width - 1 - 2
+        assert save.region.right == inner_right
+
+        # Save is pressed against the bottom of the window: its last row
+        # is the dialog's innermost content row (border + bottom padding).
+        inner_bottom = dlg.region.y + dlg.region.height - 1 - 1
+        assert save.region.bottom == inner_bottom
+        assert save.region.bottom == foot.region.bottom
+
+        # Focus semantics untouched: the model field, not the button.
+        assert dialog.focused is dialog.query_one("#sd-model", Input)
 
 
 async def test_setup_dialog_saves_three_custom_models_research_inherits(
@@ -4168,6 +4246,61 @@ async def test_project_model_dialog_esc_discards_compaction_extras(
         settings = store.load()
         assert settings.role_request_timeout == {}
         assert settings.compaction_split_giant_prompt is False
+
+
+async def test_project_model_dialog_footer_button_column(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """The footer actions follow the standard shape (the catalog's
+    #mc-btn-col): a vertical column at the RIGHT edge of the bottom-docked
+    footer — Cancel above the primary Apply, Apply the bottom-most button
+    flush with the footer's bottom; the esc hint stays in the footer (to
+    the left of the column) and Cancel still discards without
+    persisting."""
+    from textual.containers import Horizontal, Vertical
+    from textual.widgets import Button, Static
+
+    from drcode.settings import ProjectSettingsStore
+    from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
+
+    _write_user_catalog()
+
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        app.action_open_project_model_settings()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, ProjectModelSettingsDialog)
+
+        footer = dialog.query_one("#pms-buttons", Horizontal)
+        assert footer.styles.dock == "bottom"
+        # The esc hint lives in the footer itself, NOT inside the column.
+        dialog.query_one("#pms-esc-note", Static)
+        column = dialog.query_one("#pms-btn-col", Vertical)
+        assert [button.id for button in column.query(Button)] == [
+            "pms-cancel",
+            "pms-apply",
+        ]
+        cancel_btn = dialog.query_one("#pms-cancel", Button)
+        apply_btn = dialog.query_one("#pms-apply", Button)
+        # Apply sits BELOW Cancel (Cancel on top of the column)...
+        assert apply_btn.region.y > cancel_btn.region.y
+        # ...both equal-sized (the fixed 16-cell width, as in the
+        # catalog's column) and the column's bottom edge is flush with
+        # the docked footer's bottom.
+        assert apply_btn.region.width == cancel_btn.region.width == 16
+        assert apply_btn.region.height == cancel_btn.region.height
+        assert (
+            footer.region.y + footer.region.height
+            == apply_btn.region.y + apply_btn.region.height
+        )
+
+        # Cancel discards: the dialog closes, nothing is persisted.
+        cancel_btn.press()
+        await pilot.pause()
+        assert not isinstance(app.screen, ProjectModelSettingsDialog)
+        assert ProjectSettingsStore(project_root).load().role_max_tokens == {}
 
 
 async def test_project_model_dialog_preview_follows_draft_model_effort(

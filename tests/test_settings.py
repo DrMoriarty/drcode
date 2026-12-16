@@ -803,6 +803,48 @@ async def test_hard_sandbox_toggle_in_project_environment_dialog(
         assert ProjectSettingsStore(project_root).load().hard_sandbox is True
 
 
+# -- footer button column ------------------------------------------------------
+
+
+async def test_project_environment_footer_button_column(
+    project_root: Path,
+) -> None:
+    """The footer of the Project-environment dialog is a vertical button
+    column hugging the right edge (the #mc-btn-col reference in
+    model_setup_app): Cancel above the primary Apply, Apply the lowest
+    row pinned to the dialog's bottom edge, and the esc-note stays in
+    the footer outside the column."""
+    from textual.containers import Horizontal, Vertical
+    from textual.widgets import Button
+
+    from drcode.tui.app import DrCodeApp
+    from drcode.tui.task_settings_dialog import ProjectEnvironmentDialog
+
+    app = DrCodeApp(project_root)
+    async with app.run_test() as pilot:
+        await pilot.press("escape")  # skip the first-start setup dialog
+        await pilot.pause()
+        app.action_open_project_environment()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, ProjectEnvironmentDialog)
+        col = dialog.query_one("#ts-buttons", Vertical)
+        assert [b.id for b in col.query(Button)] == ["ts-cancel", "ts-apply"]
+        footer = dialog.query_one("#ts-footer", Horizontal)
+        assert col.parent is footer
+        assert dialog.query_one("#ts-esc-note").parent is footer
+        # One blank row between Cancel and Apply; Apply is the column's
+        # last row and the docked footer pins it to the dialog's bottom
+        # edge (the content area inside the border/padding).
+        apply_btn = dialog.query_one("#ts-apply", Button)
+        cancel_btn = dialog.query_one("#ts-cancel", Button)
+        assert apply_btn.region.y == cancel_btn.region.y + 2
+        assert (
+            apply_btn.region.y + apply_btn.region.height
+            == dialog.query_one("#ts-dialog").content_region.bottom
+        )
+
+
 # -- local_network_allow ------------------------------------------------------
 
 

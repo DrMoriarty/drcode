@@ -449,3 +449,78 @@ async def test_first_setup_done_summary_warns_about_stale_refs(
         customs = load_project_custom_models(project_root)
         assert customs[AgentRole.CODING].model == "old-m"
         assert load_project_model_refs(project_root) == {}
+
+
+# -- layout -------------------------------------------------------------------
+
+
+async def test_wizard_layout_provider_step_fits_nav_visible(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """The provider step is sized to its content (not stretched to the
+    dialog's max-height) and Next/Back stay visible even with the
+    advanced section open."""
+    from textual.containers import Vertical
+    from textual.widgets import Button
+
+    async with app.run_test(size=(100, 46)) as pilot:
+        wizard = app.screen
+        assert isinstance(wizard, FirstSetupWizard)
+        dialog = wizard.query_one("#wiz-dialog", Vertical)
+        body = wizard.query_one("#wiz-body", Vertical)
+        nxt = wizard.query_one("#wiz-next", Button)
+        wizard._toggle_advanced()
+        await pilot.pause()
+        # Content-sized: the dialog must not be pinned to its 92% cap.
+        assert dialog.region.height < 0.92 * 46
+        assert body.scroll_y == 0
+        assert nxt.region.bottom <= 46
+
+
+async def test_wizard_layout_short_terminal_body_scrolls_nav_pinned(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """On a short terminal #wiz-body scrolls instead of the dialog and
+    the nav row stays pinned in view."""
+    from textual.containers import Vertical
+    from textual.widgets import Button
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        wizard = app.screen
+        assert isinstance(wizard, FirstSetupWizard)
+        body = wizard.query_one("#wiz-body", Vertical)
+        nxt = wizard.query_one("#wiz-next", Button)
+        wizard._toggle_advanced()
+        await pilot.pause()
+        assert body.max_scroll_y > 0
+        assert nxt.region.bottom <= 24
+
+
+async def test_wizard_layout_caps_step_labels_and_compact_inputs(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """On the caps step the global-limit inputs are compact so the hint
+    labels next to them keep their full width."""
+    from textual.widgets import Button, Input
+
+    entries = [
+        ModelEntry(id="m-a", max_context_tokens=128000),
+        ModelEntry(id="m-b", max_context_tokens=200000),
+    ]
+    async with app.run_test(size=(100, 46)) as pilot:
+        wizard = app.screen
+        assert isinstance(wizard, FirstSetupWizard)
+        wizard._entries = entries
+        wizard._show_step("roles")
+        await pilot.pause()
+        wizard._next_clicked()
+        await pilot.pause()
+        for lim in ("#lim-request", "#lim-run-tokens", "#lim-compaction"):
+            assert wizard.query_one(lim, Input).region.width <= 12
+        for hint in wizard.query("Horizontal.wiz-cap-row Static"):
+            label = str(hint.render())
+            assert hint.region.width >= len(label), (
+                f"label too narrow ({hint.region.width} < {len(label)}): {label}"
+            )
+        nxt = wizard.query_one("#wiz-next", Button)
+        assert nxt.region.bottom <= 46

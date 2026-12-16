@@ -1553,16 +1553,22 @@ def test_missing_configured_start_branch_falls_back_with_warning(
 def test_duplicate_commits_clean_for_normal_branch(env: TaskEnvironment) -> None:
     """The legitimate case must keep passing the accept-hook guard: a
     task branch one real commit ahead of the base has no duplicates."""
-    env.ensure_root("t1")
-    _commit_on_branch(env.project_root, "drcode/t1", "fix.txt")
+    wt, _ = env.ensure_root("t1")
+    # The branch drcode/t1 is checked out in the task's worktree — git
+    # refuses `checkout -B` on it in the main checkout, so commit there.
+    (wt / "fix.txt").write_text("fix.txt")
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-q", "-m", "fix.txt")
     assert env.duplicate_commits("t1") == (0, 1)
 
 
 def test_duplicate_commits_zero_after_real_merge(env: TaskEnvironment) -> None:
     """A branch merged the normal way is fully reachable from the base —
     `git cherry` prints nothing (no duplicates, nothing ahead)."""
-    env.ensure_root("t1")
-    _commit_on_branch(env.project_root, "drcode/t1", "fix.txt")
+    wt, _ = env.ensure_root("t1")
+    (wt / "fix.txt").write_text("fix.txt")
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-q", "-m", "fix.txt")
     _git(
         env.project_root,
         "merge",

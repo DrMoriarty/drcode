@@ -1293,6 +1293,48 @@ async def test_voice_dialog_changed_markers_track_edits(project_root: Any) -> No
         assert not row.label.has_class("changed")
 
 
+async def test_voice_dialog_footer_button_column(project_root: Any) -> None:
+    """The pinned footer is a right-aligned vertical column: the Check
+    status line and esc hint on top, Check above, and Save as the last
+    element pressed to the window's bottom edge (same shape as
+    #mc-btn-col in model_setup_app)."""
+    from textual.containers import Vertical
+    from textual.widgets import Button, Static
+
+    from drcode.tui.app import DrCodeApp
+    from drcode.tui.voice_dialog import VoiceSettingsDialog
+
+    app = DrCodeApp(project_root)
+    async with app.run_test() as pilot:
+        await pilot.press("escape")  # skip the first-start setup dialog
+        app.action_change_voice()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, VoiceSettingsDialog)
+
+        container = dialog.query_one("#voice-dialog")
+        footer = dialog.query_one("#voice-footer", Vertical)
+        # #voice-buttons is now a Vertical column, not a Horizontal row.
+        dialog.query_one("#voice-buttons", Vertical)
+        check = dialog.query_one("#voice-check", Button)
+        save = dialog.query_one("#voice-save", Button)
+        status = dialog.query_one("#voice-status", Static)
+        hint = dialog.query_one("#voice-hint", Static)
+
+        # The button container is a vertical column: Check above Save.
+        assert check.region.y < save.region.y
+        assert check.region.x == save.region.x
+
+        # Save is the lowest element, pressed to the dialog's bottom edge
+        # (dock: bottom leaves only the container's border + padding below).
+        assert save.region.bottom == footer.region.bottom
+        assert footer.region.bottom == container.region.bottom - 2
+
+        # The esc hint and the status line survive, above the buttons.
+        assert status.region.y < check.region.y
+        assert hint.region.y < check.region.y
+
+
 async def test_voice_dialog_language_select_defaults_to_terminal(
     project_root: Any, monkeypatch: Any
 ) -> None:

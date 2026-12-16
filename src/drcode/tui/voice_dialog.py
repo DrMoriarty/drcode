@@ -163,31 +163,33 @@ class VoiceSettingsDialog(ChangedHighlightMixin, ModalScreen[VoiceSetup | None])
     .voice-pair > Vertical { width: auto; height: auto; }
     .voice-pair .voice-label { margin-top: 0; }
     #voice-tts-voice { width: 30; }
-    /* Pinned footer (dock survives the dialog's scroll): Check + Save on
-       one line with the esc hint, the Check status line below it — both
-       always visible even when the form above is clipped/scrolling. */
+    /* Pinned footer (dock survives the dialog's scroll): a right-aligned
+       vertical column — status line, esc hint, then Check with Save at the
+       very bottom (pressed to the window's bottom edge) — all always
+       visible even when the form above is clipped/scrolling. Same shape
+       as #mc-btn-col in model_setup_app. */
     #voice-footer {
         dock: bottom;
         height: auto;
         margin-top: 1;
         background: $panel;
+        align-horizontal: right;
     }
-    #voice-buttons { height: auto; }
-    #voice-check { width: auto; margin-right: 1; }
-    #voice-save { width: auto; }
     #voice-status {
+        width: 1fr;
         height: auto;
         min-height: 1;
         color: $text-muted;
     }
     #voice-status.ok { color: $success; }
     #voice-status.error { color: $error; }
+    #voice-buttons { height: auto; align-horizontal: right; }
     #voice-hint {
-        width: 1fr;
-        padding: 1 0 0 1;
+        height: auto;
         color: $text-disabled;
-        text-align: right;
     }
+    #voice-check { width: auto; }
+    #voice-save { width: auto; min-width: 10; }
     """
     )
 
@@ -301,11 +303,11 @@ class VoiceSettingsDialog(ChangedHighlightMixin, ModalScreen[VoiceSetup | None])
                 toggle_id="voice-tts-clarification",
             )
             with Vertical(id="voice-footer"):
-                with Horizontal(id="voice-buttons"):
+                yield Static("", id="voice-status")
+                with Vertical(id="voice-buttons"):
+                    yield Static("esc — close without saving", id="voice-hint")
                     yield Button("Check", variant="default", id="voice-check")
                     yield Button("Save", variant="primary", id="voice-save")
-                    yield Static("esc — close without saving", id="voice-hint")
-                yield Static("", id="voice-status")
 
     def on_mount(self) -> None:
         self.query_one("#voice-url", Input).focus()

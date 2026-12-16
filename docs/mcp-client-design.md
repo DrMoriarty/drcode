@@ -353,3 +353,42 @@ description + `parameters_json_schema` из `ToolDefinition`, pydantic_ai/tools.
 Реализация; выбор конкретного SSH-сервера (отдельная задача); нативный SSH-бэкенд в
 tools.py; human-in-the-loop approval поверх MCP (`ApprovalRequiredToolset` есть в
 pydantic-ai 2.x — фаза 2 вместе с `DeferredLoadingToolset`).
+
+## 9. Дополнение: удалённые http-серверы с OAuth 2.0
+
+Реализовано (authorization code flow, статический клиент): запись `http` с блоком
+`oauth` подключается через fastmcp OAuth-провайдер (`fastmcp.client.auth.OAuth`) —
+
+```json
+{
+  "id": "idp-mcp",
+  "transport": "http",
+  "url": "https://idp.example.com/core/mcp",
+  "oauth": {
+    "client_id": "idp-mcp-agent-prod",
+    "scope": "openid profile mcp.invoke",
+    "callback_port": 19876,
+    "redirect_uri": "http://127.0.0.1:19876/mcp/oauth/callback"
+  }
+}
+```
+
+- `client_id` обязателен (динамическая регистрация не используется);
+  `client_secret`, `scope`, `callback_port`, `redirect_uri` — необязательны.
+- `redirect_uri` служит для валидации/явности: из него берётся порт, конфликт
+  с `callback_port` — джанк. Фактический redirect fastmcp —
+  `http://localhost:<callback_port>/callback`, именно его регистрируйте в IdP;
+  без `callback_port` берётся случайный свободный порт (заранее не
+  зарегистрировать — для реальных серверов фиксируйте порт).
+- Браузерный round-trip и локальный callback-сервер открываются при ПЕРВОМ
+  использовании ленивой сессии (list_tools/call_tool) — модель ленивости §2.2
+  сохраняется; провал/отказ авторизации деградирует через SafeToolset §5
+  (пустой тулсет + service event, ран продолжается).
+- Клиент с OAuth собирается pre-built (как stdio-ветка): таймауты несут на
+  себе, `init_timeout`/`read_timeout` у MCPToolset не передаются.
+- Мусорный блок `oauth` → запись целиком отбрасывается С предупреждением
+  (в отличие от молчаливого отброса обычного джанка — тихо пропавший
+  аутентифицированный сервер неотлаживаем; значений полей в тексте нет).
+- Вне скоупа остаётся: client-credentials flow, JWT/bearer-минтинг, TUI для
+  ввода OAuth-креденшелов, персистентность токенов между ранами.
+

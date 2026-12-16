@@ -24,7 +24,11 @@ stack): a corrupted/unreadable file is skipped WHOLE with a warning
 (never an exception, the file is left for the user to fix), while junk
 records inside a valid file are dropped individually — one bad server
 never invalidates the others (the `_normalized_hosts` pattern of
-`settings.py`).
+`settings.py`). A dropped record is silent by default (hand-written
+files often carry half-finished entries), EXCEPT records carrying an
+`oauth` block: an OAuth server that silently vanishes is baffling to
+debug, so such a drop produces a warning line (no field VALUES — error
+class and message only, per the "secrets never in warnings" rule).
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -70,6 +75,96 @@ DEFAULT_CALL_TIMEOUT = 300.0
 DEFAULT_TOOL_BUDGET_TOKENS = 10_000
 
 
+class McpOAuthConfig(BaseModel):
+    """The `oauth` block of an http server record (authorization-code flow).
+
+    `client_id` is required (static pre-registered client — dynamic client
+    registration is not used); `client_secret` is optional. `scope` is the
+    space-separated scope string. `callback_port` fixes the local callback
+    HTTP server's port (fastmcp picks a random free port when absent);
+    `redirect_uri` is accepted for explicitness and validated for
+    consistency: its port is used as `callback_port` when the latter is
+    absent, and a disagreement between the two is junk (the record is
+    dropped). The path of `redirect_uri` is not forwarded to fastmcp —
+    the provider always redirects to ``http://localhost:<port>/callback``;
+    the field documents/validates what the IdP must be configured for.
+
+    Validation is deliberately STRICT inside the block: a half-written
+    oauth config silently falling back to "no auth" (or a random port)
+    would be worse than the record being dropped with a warning — the
+    record-level tolerance (drop + warn, never fatal) is the safety net.
+    """
+
+    model_config = ConfigDict(extra="ignore")  # tolerant to unknown keys
+
+    client_id: str
+    client_secret: str | None = None
+    scope: str | None = None
+    callback_port: int | None = None
+    redirect_uri: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        for key in ("client_id", "client_secret", "scope", "redirect_uri"):
+            if isinstance(data.get(key), str):
+                data[key] = data[key].strip()
+        # A bool is not a port (pydantic lax mode would coerce True → 1);
+        # ValueError, not TypeError — pydantic converts it into a
+        # ValidationError (record dropped), a TypeError would escape.
+        if isinstance(data.get("callback_port"), bool):
+            raise ValueError(  # noqa: TRY004
+                "'callback_port' must be an integer"
+            )
+        return data
+
+    @model_validator(mode="after")
+    def _check(self) -> McpOAuthConfig:
+        if not self.client_id:
+            raise ValueError("oauth block requires a non-empty 'client_id'")
+        if self.callback_port is not None and not (1 <= self.callback_port <= 65535):
+            raise ValueError("'callback_port' must be in range 1..65535")
+        redirect_port: int | None = None
+        if self.redirect_uri:
+            parts = None
+            try:
+                parts = urlsplit(self.redirect_uri)
+                redirect_port = parts.port
+            except ValueError:
+                redirect_port = None
+            if (
+                parts is None
+                or parts.scheme not in ("http", "https")
+                or not redirect_port
+            ):
+                raise ValueError(
+                    "'redirect_uri' must be an http(s) URL with an explicit port"
+                )
+        if (
+            redirect_port is not None
+            and self.callback_port is not None
+            and redirect_port != self.callback_port
+        ):
+            raise ValueError("'redirect_uri' port disagrees with 'callback_port'")
+        if self.callback_port is None:
+            self.callback_port = redirect_port
+        return self
+
+    @property
+    def effective_redirect_uri(self) -> str | None:
+        """The redirect the flow will actually use (fastmcp's construction):
+        ``http://localhost:<callback_port>/callback`` — None when the port
+        is left to fastmcp's random pick (which cannot be pre-registered
+        on the IdP side, so fixed ports are recommended for real servers).
+        """
+        if self.callback_port is None:
+            return None
+        return f"http://localhost:{self.callback_port}/callback"
+
+
 class McpServerEntry(BaseModel):
     """One external MCP server record (§1.2 of the design doc).
 
@@ -92,6 +187,11 @@ class McpServerEntry(BaseModel):
     # http:
     url: str = ""
     headers: dict[str, str] = Field(default_factory=dict)
+    # http + OAuth 2.0 authorization-code flow (static client): when set,
+    # the client authenticates via fastmcp's OAuth provider instead of
+    # static `headers`. Only meaningful for transport="http" (ignored for
+    # stdio). Junk block → the record is dropped with a warning.
+    oauth: McpOAuthConfig | None = None
     # common (tools_allow/tools_deny budgets are stage 2, the fields are
     # part of the format already — tolerated and preserved, unused):
     tools_allow: list[str] = Field(default_factory=list)
@@ -145,6 +245,21 @@ class McpServerEntry(BaseModel):
         return self
 
 
+def _record_label(raw: dict[str, Any]) -> str:
+    """A log-safe label of a dropped record: the id when identifiable,
+    'without id' otherwise (never any field values)."""
+    rid = raw.get("id")
+    return f"'{rid}'" if isinstance(rid, str) and rid.strip() else "without id"
+
+
+def _brief(exc: ValidationError) -> str:
+    """One-line reason from a record ValidationError: error type + message
+    only — pydantic error dicts carry the offending input in 'input'/'ctx',
+    which must never reach the log (secrets rule)."""
+    err = exc.errors()[0]
+    return f"{err.get('type', 'error')}: {err.get('msg', 'invalid record')}"
+
+
 class McpServersFile(BaseModel):
     """The parsed content of one mcp-servers.json file (tolerant)."""
 
@@ -155,6 +270,9 @@ class McpServersFile(BaseModel):
     # Estimated-tokens ceiling for one server's tool list (§3.3); junk in
     # the file degrades to the default, never invalidates the layer.
     tool_budget_tokens: int = DEFAULT_TOOL_BUDGET_TOKENS
+    # Why records were dropped (oauth-block failures only — see the module
+    # docstring); `exclude=True` keeps it out of `save_project` output.
+    drop_notes: list[str] = Field(default_factory=list, exclude=True)
 
     @model_validator(mode="before")
     @classmethod
@@ -164,6 +282,7 @@ class McpServersFile(BaseModel):
         if not isinstance(data, dict):
             raise TypeError("mcp-servers.json must be a JSON object")
         data = dict(data)
+        drops: list[str] = []
         raw_servers = data.get("servers", [])
         servers: list[McpServerEntry] = []
         if isinstance(raw_servers, list):
@@ -172,9 +291,20 @@ class McpServersFile(BaseModel):
                     continue
                 try:
                     servers.append(McpServerEntry.model_validate(raw))
-                except ValidationError:
-                    continue  # junk record dropped, the rest survives
+                except ValidationError as exc:
+                    # A dropped record is silent — except one carrying an
+                    # `oauth` block: a silently missing authenticated
+                    # server is too baffling to debug. Only error class +
+                    # message go into the note, never field values
+                    # (client_secret must not reach the log).
+                    if "oauth" in raw:
+                        drops.append(
+                            f"server record {_record_label(raw)} dropped: "
+                            f"invalid 'oauth' block ({_brief(exc)})"
+                        )
+                    continue
         data["servers"] = servers
+        data["drop_notes"] = drops
         raw_roles = data.get("roles", {})
         roles: dict[str, list[str]] = {}
         if isinstance(raw_roles, dict):
@@ -317,6 +447,7 @@ class McpServersStore:
                 continue
             if parsed is None:
                 continue
+            warnings.extend(f"MCP config {path}: {note}" for note in parsed.drop_notes)
             for server in parsed.servers:
                 by_id[server.id] = server  # later (project) layer wins
             if layer == "project":

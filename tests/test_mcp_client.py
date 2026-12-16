@@ -27,8 +27,10 @@ from drcode.agent_build import (
     build_tester_agent,
 )
 from drcode.config import Config
+from drcode.mcp import client_toolsets
 from drcode.mcp.client_config import (
     MCP_SERVERS_FILENAME,
+    McpServerEntry,
     McpServersFile,
     McpServersStore,
     project_servers_file,
@@ -501,3 +503,298 @@ def test_all_builder_kinds_accept_the_seam(fake_config: Config) -> None:
     ):
         agent = builder(fake_config, mcp_toolsets=toolsets)
         assert len(agent._user_toolsets) == 1
+
+
+# -- OAuth http servers (design doc §9 addendum) -----------------------------
+
+
+OAUTH_RECORD = {
+    "id": "idp-mcp",
+    "transport": "http",
+    "url": "https://idp.example.com/core/mcp",
+    "oauth": {
+        "client_id": "idp-mcp-agent-prod",
+        "scope": "openid profile mcp.invoke",
+        "callback_port": 19876,
+        "redirect_uri": "http://127.0.0.1:19876/mcp/oauth/callback",
+    },
+}
+
+
+def test_oauth_block_accepted_and_parsed() -> None:
+    entry = McpServerEntry.model_validate(OAUTH_RECORD)
+    oauth = entry.oauth
+    assert oauth is not None
+    assert oauth.client_id == "idp-mcp-agent-prod"
+    assert oauth.scope == "openid profile mcp.invoke"
+    assert oauth.callback_port == 19876
+    assert oauth.client_secret is None
+    # The explicit redirect_uri is consistent with callback_port.
+    assert oauth.effective_redirect_uri == "http://localhost:19876/callback"
+
+
+def test_oauth_redirect_uri_derives_callback_port() -> None:
+    entry = McpServerEntry.model_validate(
+        {
+            "id": "x",
+            "transport": "http",
+            "url": "https://x/mcp",
+            "oauth": {
+                "client_id": "c",
+                "redirect_uri": "http://127.0.0.1:20123/callback",
+            },
+        }
+    )
+    assert entry.oauth is not None and entry.oauth.callback_port == 20123
+
+
+def test_oauth_minimal_block_only_client_id() -> None:
+    # No port/redirect: fastmcp picks a random free callback port.
+    entry = McpServerEntry.model_validate(
+        {
+            "id": "x",
+            "transport": "http",
+            "url": "https://x/mcp",
+            "oauth": {"client_id": "c"},
+        }
+    )
+    assert entry.oauth is not None
+    assert entry.oauth.callback_port is None
+    assert entry.oauth.effective_redirect_uri is None
+
+
+@pytest.mark.parametrize(
+    "oauth",
+    [
+        {},  # no client_id
+        {"client_id": ""},  # empty client_id
+        "yes",  # not even a dict
+        {"client_id": "c", "callback_port": 0},  # out of range
+        {"client_id": "c", "callback_port": 70000},
+        {"client_id": "c", "callback_port": True},  # bool is not a port
+        {  # redirect port disagrees with callback_port
+            "client_id": "c",
+            "callback_port": 19876,
+            "redirect_uri": "http://127.0.0.1:19999/cb",
+        },
+        {"client_id": "c", "redirect_uri": "ftp://x/cb"},  # not http(s)
+        {"client_id": "c", "redirect_uri": "https://x/no-port"},  # no port
+    ],
+)
+def test_junk_oauth_block_drops_record_with_warning(
+    oauth: object, project_root: Path
+) -> None:
+    user_config(
+        {
+            "servers": [
+                {"id": "good", "transport": "stdio", "command": "x"},
+                {
+                    "id": "broken",
+                    "transport": "http",
+                    "url": "https://x/mcp",
+                    "oauth": oauth,
+                    # a secret nearby must never reach the warning text:
+                    "headers": {"Authorization": "Bearer super-secret"},
+                },
+            ],
+            "roles": {"coding": ["good", "broken"]},
+        }
+    )
+    config, warnings = McpServersStore(
+        project_path=project_servers_file(project_root)
+    ).load()
+    assert [s.id for s in config.servers] == ["good"]
+    assert len(warnings) == 1
+    assert "broken" in warnings[0] and "oauth" in warnings[0]
+    assert "super-secret" not in warnings[0]
+
+
+def test_non_oauth_junk_record_still_dropped_silently(
+    project_root: Path,
+) -> None:
+    # Regression: the oauth-drop warning does not spill over to the
+    # pre-existing silent drop of ordinary junk records.
+    user_config(
+        {
+            "servers": [
+                {"id": "good", "transport": "stdio", "command": "x"},
+                {"id": "no-transport"},
+            ],
+            "roles": {"coding": ["good"]},
+        }
+    )
+    config, warnings = McpServersStore(
+        project_path=project_servers_file(project_root)
+    ).load()
+    assert [s.id for s in config.servers] == ["good"]
+    assert warnings == []
+
+
+def test_oauth_block_survives_save_roundtrip(project_root: Path) -> None:
+    path = project_servers_file(project_root)
+    store = McpServersStore(project_path=path)
+    data = McpServersFile.model_validate(
+        {"servers": [OAUTH_RECORD], "roles": {"research": ["idp-mcp"]}}
+    )
+    store.save_project(data)
+    roundtripped, _ = McpServersStore(project_path=path).load()
+    oauth = roundtripped.servers[0].oauth
+    assert oauth is not None and oauth.client_id == "idp-mcp-agent-prod"
+    # The bookkeeping field never lands in the file.
+    assert '"drop_notes"' not in path.read_text(encoding="utf-8")
+
+
+def test_stdio_record_tolerates_oauth_block() -> None:
+    # oauth is only meaningful for http; on stdio it is validated but
+    # ignored (no crash, no special-casing).
+    entry = McpServerEntry.model_validate(
+        {"id": "s", "transport": "stdio", "command": "x", "oauth": {"client_id": "c"}}
+    )
+    assert entry.oauth is not None and entry.oauth.client_id == "c"
+
+
+# -- toolset assembly: oauth http records ------------------------------------
+
+
+class _FakeOAuth:
+    """Records the constructor kwargs — no network, no browser."""
+
+    last: _FakeOAuth | None = None
+
+    def __init__(
+        self,
+        mcp_url=None,
+        scopes=None,
+        client_id=None,
+        client_secret=None,
+        callback_port=None,
+    ):
+        self.mcp_url = mcp_url
+        self.scopes = scopes
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.callback_port = callback_port
+        _FakeOAuth.last = self
+
+
+class _FakeClient:
+    """Mimics fastmcp.Client: a pre-built client carrying auth + timeouts."""
+
+    def __init__(self, transport, auth=None, init_timeout=None, timeout=None):
+        self.transport = transport
+        self.auth = auth
+        self.init_timeout = init_timeout
+        self.timeout = timeout
+
+
+class _FakeMCPToolset:
+    """Captures what the builder passed instead of connecting."""
+
+    def __init__(self, client=None, **kwargs):
+        self.client = client
+        self.kwargs = kwargs
+
+
+def _patch_stack(monkeypatch) -> None:
+    monkeypatch.setattr(
+        client_toolsets,
+        "_import_client_stack",
+        lambda warn: (_FakeMCPToolset, _FakeClient, None, {}, _FakeOAuth),
+    )
+
+
+def test_oauth_http_record_builds_prebuilt_client_with_auth(
+    monkeypatch, project_root: Path
+) -> None:
+    _patch_stack(monkeypatch)
+    user_config({"servers": [OAUTH_RECORD], "roles": {"coding": ["idp-mcp"]}})
+    toolsets = mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    assert len(toolsets) == 1
+    provider = _FakeOAuth.last
+    assert provider is not None
+    assert provider.mcp_url == "https://idp.example.com/core/mcp"
+    assert provider.client_id == "idp-mcp-agent-prod"
+    assert provider.scopes == "openid profile mcp.invoke"
+    assert provider.callback_port == 19876
+    assert provider.client_secret is None
+    # The pre-built Client carries the auth provider and the timeouts
+    # itself (MCPToolset must NOT get init_timeout/read_timeout).
+    inner = toolsets[0].wrapped.wrapped.wrapped.wrapped
+    assert isinstance(inner, _FakeMCPToolset)
+    assert isinstance(inner.client, _FakeClient)
+    assert inner.client.auth is provider
+    assert inner.client.init_timeout == 5.0
+    assert inner.client.timeout == 300.0
+    assert "init_timeout" not in inner.kwargs
+    assert "read_timeout" not in inner.kwargs
+    # The full §2.2 wrapper chain is intact for oauth records too.
+    assert isinstance(toolsets[0], SafeToolset)
+
+
+def test_oauth_client_secret_reaches_the_provider(
+    monkeypatch, project_root: Path
+) -> None:
+    _patch_stack(monkeypatch)
+    record = {
+        **OAUTH_RECORD,
+        "oauth": {**OAUTH_RECORD["oauth"], "client_secret": "s3cret"},
+    }
+    user_config({"servers": [record], "roles": {"coding": ["idp-mcp"]}})
+    mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    assert _FakeOAuth.last is not None
+    assert _FakeOAuth.last.client_secret == "s3cret"
+
+
+def test_non_oauth_http_record_unchanged_static_headers_path(
+    project_root: Path,
+) -> None:
+    pytest.importorskip("fastmcp")
+    from pydantic_ai.mcp import MCPToolset
+
+    record = {
+        "id": "gateway",
+        "transport": "http",
+        "url": "http://127.0.0.1:9000/mcp",
+        "headers": {"Authorization": "Bearer x"},
+    }
+    user_config({"servers": [record], "roles": {"coding": ["gateway"]}})
+    toolsets = mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    assert len(toolsets) == 1
+    # The plain http record still goes through the URL-string MCPToolset
+    # path (no pre-built Client, no auth provider).
+    inner = toolsets[0].wrapped.wrapped.wrapped.wrapped
+    assert isinstance(inner, MCPToolset)
+
+
+def test_oauth_build_with_real_fastmcp_constructs_without_network(
+    project_root: Path,
+) -> None:
+    # Construction-only integration: the real fastmcp OAuth provider and
+    # Client accept the record's shape (the browser round-trip itself is
+    # a real-network flow and is never exercised in tests).
+    pytest.importorskip("fastmcp")
+    from fastmcp.client.auth import OAuth
+
+    user_config({"servers": [OAUTH_RECORD], "roles": {"coding": ["idp-mcp"]}})
+    toolsets = mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    assert len(toolsets) == 1
+    inner = toolsets[0].wrapped.wrapped.wrapped.wrapped
+    # fastmcp.Client parks the auth provider on its transport.
+    auth = inner.client.transport.auth
+    assert isinstance(auth, OAuth)
+    assert auth._client_id == "idp-mcp-agent-prod"
+    # The provider bound to the record's URL and fixed callback port.
+    assert auth._bound is True
+    assert auth.redirect_port == 19876
+
+
+def test_build_oauth_provider_lazy_import_fallback() -> None:
+    # Without an injected class the provider factory imports fastmcp
+    # itself (the lazy-seam pattern).
+    pytest.importorskip("fastmcp")
+    from fastmcp.client.auth import OAuth
+
+    server = McpServerEntry.model_validate(OAUTH_RECORD)
+    provider = client_toolsets._build_oauth_provider(server)
+    assert isinstance(provider, OAuth)
+    assert provider._client_id == "idp-mcp-agent-prod"

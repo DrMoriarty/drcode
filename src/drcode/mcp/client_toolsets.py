@@ -311,7 +311,7 @@ def mcp_toolsets_for(
         return []
 
     try:
-        toolset_cls, client_cls, stdio_transport_cls, default_env = (
+        toolset_cls, client_cls, stdio_transport_cls, default_env, oauth_cls = (
             _import_client_stack(warn)
         )
     except ImportError:
@@ -339,6 +339,7 @@ def mcp_toolsets_for(
             used_prefixes,
             warn,
             budget_tokens=config.tool_budget_tokens,
+            oauth_cls=oauth_cls,
         )
         if toolset is not None:
             toolsets.append(toolset)
@@ -354,6 +355,7 @@ def _import_client_stack(warn: Notify) -> tuple:
     """
     try:
         from fastmcp import Client
+        from fastmcp.client.auth import OAuth
         from fastmcp.client.transports import StdioTransport
         from mcp.client.stdio import get_default_environment
         from pydantic_ai.mcp import MCPToolset
@@ -363,7 +365,26 @@ def _import_client_stack(warn: Notify) -> tuple:
             f"({type(exc).__name__}: {exc}); no MCP tools for this run"
         )
         raise
-    return MCPToolset, Client, StdioTransport, get_default_environment()
+    return MCPToolset, Client, StdioTransport, get_default_environment(), OAuth
+
+
+def _build_oauth_provider(server: McpServerEntry, oauth_cls=None):
+    """The fastmcp OAuth client provider for one record (lazy import when
+    the caller did not supply the class — the `_import_client_stack`
+    pattern; tests inject fakes here or via the stack)."""
+    if oauth_cls is None:
+        from fastmcp.client.auth import OAuth
+
+        oauth_cls = OAuth
+    oauth = server.oauth
+    assert oauth is not None  # callers check before building the provider
+    return oauth_cls(
+        server.url,
+        scopes=oauth.scope,
+        client_id=oauth.client_id,
+        client_secret=oauth.client_secret,
+        callback_port=oauth.callback_port,
+    )
 
 
 def _build_toolset(
@@ -375,6 +396,7 @@ def _build_toolset(
     used_prefixes: set[str],
     warn: Notify,
     budget_tokens: int = DEFAULT_TOOL_BUDGET_TOKENS,
+    oauth_cls=None,
 ):
     """Build one server's toolset (§2.2 composition, outer → inner):
 
@@ -391,6 +413,17 @@ def _build_toolset(
     The MCPToolset is constructed but NOT connected — the session opens
     lazily on first `list_tools`/`call_tool` and terminates on exit; a
     server that is down surfaces at use time, not here.
+
+    OAuth http records (§2.3 addendum): a record with an `oauth` block
+    gets a pre-built Client carrying fastmcp's OAuth provider
+    (authorization-code flow with a local callback HTTP server on
+    `callback_port`) instead of static headers. The provider binds to the
+    server URL at construction and performs the browser round-trip when
+    the lazy session first opens — a declined/failed authorization
+    surfaces at `get_tools` time and degrades through SafeToolset like
+    any other server failure (empty toolset + one event, never fatal).
+    Like the stdio branch, the pre-built Client carries the timeouts
+    itself (MCPToolset refuses init_timeout/read_timeout alongside one).
     """
     prefix = resolve_prefix(server)
     if prefix in used_prefixes:
@@ -421,6 +454,15 @@ def _build_toolset(
         # refuses init_timeout/read_timeout alongside one.
         client = client_cls(
             transport,
+            init_timeout=server.init_timeout,
+            timeout=server.call_timeout,
+        )
+        inner = toolset_cls(client, **common)
+    elif server.oauth is not None:
+        auth = _build_oauth_provider(server, oauth_cls)
+        client = client_cls(
+            server.url,
+            auth=auth,
             init_timeout=server.init_timeout,
             timeout=server.call_timeout,
         )

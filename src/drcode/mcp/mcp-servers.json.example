@@ -16,6 +16,7 @@
     "Битый/нечитаемый файл целиком пропускается с предупреждением (service event в чате), никогог не роняет ран;",
     "мусорная запись внутри 'servers' отбрасывается поодиночке — остальные серверы продолжают работать;",
     "проектный файл добавлен в .gitignore (секреты в env/headers), пишется с правами 0600.",
+    "Мусорный блок 'oauth' в записи http-сервера — запись целиком отбрасывается с предупреждением (в чате), остальные серверы продолжают работать.",
     "ВНИМАНИЕ: MCP-инструменты — это произвольный код внешнего сервера; они НЕ подчиняются встроенным политикам drcode (песочнице записи и сетевым ограничениям run_bash). Подключайте только доверенные серверы."
   ],
   "servers": [
@@ -67,6 +68,28 @@
       "enabled": false
     },
     {
+      "_пример": "http-сервер с OAuth 2.0 (authorization code flow): вместо статических headers клиент проходит браузерную авторизацию через fastmcp OAuth — при первом обращении открывается браузер, локальный callback-сервер ждёт редирект на callback_port",
+      "id": "idp-mcp",
+      "transport": "http",
+      "url": "https://idp.example.com/core/mcp",
+      "oauth": {
+        "client_id": "idp-mcp-agent-prod",
+        "_client_id_примечание": "обязателен: статически зарегистрированный клиент (динамическая регистрация не используется)",
+        "client_secret": null,
+        "_client_secret_примечание": "необязателен; файл секретный (0600, в .gitignore)",
+        "scope": "openid profile mcp.invoke",
+        "_scope_примечание": "необязателен; строка пробел-разделённых scope",
+        "callback_port": 19876,
+        "_callback_port_примечание": "необязателен; без него fastmcp берёт случайный свободный порт — но случайный порт нельзя заранее зарегистрировать в IdP, для реального сервера фиксируйте",
+        "redirect_uri": "http://127.0.0.1:19876/mcp/oauth/callback",
+        "_redirect_uri_примечание": "необязателен; из него берётся порт (должен совпадать с callback_port). Фактический redirect fastmcp — http://localhost:<callback_port>/callback — именно его регистрируйте в IdP как разрешённый redirect URI"
+      },
+      "tools_allow": [],
+      "tools_deny": [],
+      "prefix": "idp",
+      "enabled": false
+    },
+    {
       "_пример": "другой проект drcode: stdio-мост drcode-mcp сам находит порт и токен в .drcode/mcp.json проекта по cwd; сервер другого проекта должен быть включён (mcp_enabled) и его TUI запущен; работает только в пределах одной машины",
       "id": "drcode-project-b",
       "transport": "stdio",
@@ -84,7 +107,7 @@
   "roles": {
     "coding": ["ssh-remote", "filesystem"],
     "tester": [],
-    "research": ["project-gateway", "drcode-project-b"],
+    "research": ["project-gateway", "idp-mcp", "drcode-project-b"],
     "resolver": [],
     "compaction": []
   },

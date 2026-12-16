@@ -178,6 +178,27 @@ a = Analysis(
         "anyio._backends._asyncio",
         "sounddevice",
         *collect_submodules("textual.widgets"),
+        # Headless REST/WS server (`drcode serve`, epics E1–E3): entered
+        # through a LAZY import inside main() (`from .server.app_state
+        # import serve_from_cli`), so keep an explicit collection (same
+        # pattern as textual.widgets/fastmcp) — a future lazy-seam change
+        # must not silently drop the server from the bundle. aiohttp is
+        # its transport (a core dependency, present in the build venv);
+        # collect it together with its companion packages so the frozen
+        # app fails at import time, not at the first request.
+        "drcode.server",
+        *collect_submodules("drcode.server"),
+        "aiohttp",
+        *collect_submodules("aiohttp"),
+        "aiohappyeyeballs",
+        "aiosignal",
+        "frozenlist",
+        "multidict",
+        "propcache",
+        "yarl",
+        "attr",
+        "attrs",
+        "typing_extensions",
         # Embedded MCP server (drcode.mcp, docs/mcp-server-design.md §0):
         # the SDK imports its transports, the streamable-HTTP session
         # manager and the uvicorn protocol classes lazily/behind string

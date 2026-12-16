@@ -18,7 +18,7 @@ from typing import ClassVar
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
@@ -52,11 +52,15 @@ class ConfirmDialog(DismissOnClickMixin, ModalScreen[bool]):
     }
     #cf-title { text-style: bold; margin-bottom: 1; }
     #cf-body { color: $text; margin-bottom: 1; }
+    /* The action column hugs the right edge (the #mc-btn-col standard):
+       No on top, Yes at the bottom with one blank line between them. */
     #cf-buttons {
         height: auto;
         margin-top: 1;
+        align-horizontal: right;
     }
-    #cf-buttons Button { width: auto; margin-right: 1; }
+    #cf-buttons Button { width: auto; }
+    #cf-buttons #cf-yes { margin-top: 1; }
     """
 
     def __init__(
@@ -77,9 +81,9 @@ class ConfirmDialog(DismissOnClickMixin, ModalScreen[bool]):
         with Vertical(id="confirm-dialog"):
             yield Static(self._title, id="cf-title")
             yield Static(literal(self._body), id="cf-body")
-            with Horizontal(id="cf-buttons"):
-                yield Button(self._confirm_label, variant="primary", id="cf-yes")
+            with Vertical(id="cf-buttons"):
                 yield Button(self._cancel_label, id="cf-no")
+                yield Button(self._confirm_label, variant="primary", id="cf-yes")
 
     def action_cancel(self) -> None:
         self.dismiss(False)

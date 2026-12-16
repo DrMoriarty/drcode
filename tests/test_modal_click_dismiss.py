@@ -126,6 +126,38 @@ async def test_click_inside_does_not_dismiss(name: str, tmp_path: Path) -> None:
         assert host.screen is host.screen_ref
 
 
+async def test_confirm_footer_is_right_aligned_column_with_no_focused() -> None:
+    """The confirm footer follows the #mc-btn-col standard: a vertical
+    right-aligned column, Yes lowest — but the DEFAULT focus stays on the
+    safe "No" button, so a stray Enter cannot confirm."""
+    from textual.containers import Vertical
+    from textual.widgets import Button
+
+    host = _Host(lambda: ConfirmDialog("Title", "Body"))
+    async with host.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        screen = host.screen_ref
+        assert isinstance(screen, ConfirmDialog)
+        col = screen.query_one("#cf-buttons", Vertical)
+        assert isinstance(col, Vertical)
+        # Vertical stacking: No above, Yes below, one blank line apart.
+        no_btn = screen.query_one("#cf-no", Button)
+        yes_btn = screen.query_one("#cf-yes", Button)
+        assert no_btn.region.y < yes_btn.region.y
+        assert yes_btn.region.y - no_btn.region.y - no_btn.region.height == 1
+        # The column hugs the dialog's right edge: same content right edge
+        # as the body text above (same content area of the dialog).
+        body = screen.query_one("#cf-body", Widget)
+        assert col.region.right == body.region.right
+        # Yes pressed to the bottom: only the dialog's 1-row bottom padding
+        # plus the border sit below the column (dialog height is auto, so
+        # the column defines the bottom edge).
+        root = _root(host)
+        assert col.region.bottom == root.region.bottom - 1 - 1
+        # Focus semantics unchanged: No holds the default focus.
+        assert screen.focused is no_btn
+
+
 async def test_unmerged_busy_gate_blocks_click_dismiss() -> None:
     host = _Host(lambda: _StubUnmerged(["t1"]))
     async with host.run_test(size=(120, 40)) as pilot:

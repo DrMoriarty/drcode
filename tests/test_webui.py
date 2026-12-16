@@ -200,6 +200,9 @@ global.window = global;
 // op stamps) — enough to assert on the rendered tree. Event listeners
 // (addEventListener + a manual dispatch) exist ONLY for the confirm
 // dialog wiring the harness attaches through the exported wireForms.
+// `focus()`/`document.activeElement` back the confirm-dialog focus
+// discipline (a click focuses the target, like a real browser).
+let activeEl = null;
 class El {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
@@ -213,6 +216,7 @@ class El {
   set className(v) { this._cls = String(v); }
   get textContent() { return this._text; }
   set textContent(v) { this._text = String(v); }
+  focus() { activeEl = this; }
   appendChild(c) {
     if (c.parentNode) { c.parentNode.removeChild(c); }
     c.parentNode = this;
@@ -232,6 +236,10 @@ class El {
     ev = ev || {};
     ev.target = ev.target || this;
     ev.preventDefault = ev.preventDefault || (() => {});
+    if (type === "click") {
+      // a browser click focuses the actual target (the walk passes it)
+      (ev.target && ev.target.focus ? ev.target : this).focus();
+    }
     (this._listeners[type] || []).forEach((fn) => fn(ev));
   }
 }
@@ -249,16 +257,24 @@ const els = {
   "task-deps-list": new El("ul"),
   "task-dep-add": new El("select"),
   "task-done": new El("button"),
+  // the create + input forms and their fields (wireForms submit handlers)
+  "task-form": new El("form"),
+  "task-text": new El("textarea"),
+  "task-title": Object.assign(new El("input"), { value: "" }),
+  "task-kind": Object.assign(new El("select"), { value: "feature" }),
+  "task-input-form": new El("div"),
+  "task-input-text": Object.assign(new El("input"), { value: "" }),
   // the confirm-dialog layer (index.html skeleton; the static `hidden`
   // attribute starts it closed, exactly like the served page)
   "confirm-layer": Object.assign(new El("div"), { hidden: true }),
   "confirm-text": new El("p"),
-  "confirm-ok": new El("button"),
-  "confirm-cancel": new El("button"),
+  "confirm-ok": Object.assign(new El("button"), { textContent: "confirm" }),
+  "confirm-cancel": Object.assign(new El("button"), { textContent: "cancel" }),
 };
 
 const docListeners = {};
 global.document = {
+  get activeElement() { return activeEl; },
   getElementById: (id) => els[id] || null,
   createElement: (tag) => new El(tag),
   addEventListener: (type, fn) => {
@@ -278,16 +294,25 @@ const st = app.createState(app.browserDom());
 // The scenario (frames, or the interleaved sequence) runs below.
 
 // The REST-mock transport: canned §5 responses per method + path regex,
-// every request recorded for the assertions.
+// every request recorded for the assertions. Route extras: `delayMs` —
+// the response lands after a real timer (slow-server scenarios), `nth` —
+// the route applies only to the nth request matching its method+path
+// family (distinct responses for consecutive requests to one endpoint).
+let pathMatchCount = 0;
 async function transport(method, path, body) {
   calls.push({ method, path, body });
-  for (const r of (spec.routes || [])) {
-    if (r.method === method && new RegExp(r.pathRe).test(path)) {
-      return {
-        status: r.status === undefined ? 200 : r.status,
-        json: r.json === undefined ? null : r.json,
-      };
-    }
+  const routes = spec.routes || [];
+  const matching = routes.filter(
+    (r) => r.method === method && new RegExp(r.pathRe).test(path)
+  );
+  if (matching.length) { pathMatchCount += 1; }
+  for (const r of matching) {
+    if (r.nth && pathMatchCount !== r.nth) { continue; }
+    if (r.delayMs) { await new Promise((res) => setTimeout(res, r.delayMs)); }
+    return {
+      status: r.status === undefined ? 200 : r.status,
+      json: r.json === undefined ? null : r.json,
+    };
   }
   return { status: 404, json: { error: "no route" } };
 }
@@ -295,6 +320,9 @@ const rest = app.restClient(transport);
 // Every wired handler may kick off async REST work — one macrotask
 // flushes the whole microtask chain before the next step observes it.
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+// A not-yet-settled control op, for the interleaved scenarios: `start`
+// launches an op WITHOUT awaiting it, `settle` waits for it to finish.
+let pending = null;
 // REST control ops take (state, rest, …); the pure state ops of the
 // panel (selection, summary merge) take (state, …).
 const STATE_OPS = { selectTask: true, mergeTask: true };
@@ -320,6 +348,29 @@ for (const step of seq) {
     // op — flush the microtask chain before the next step.
     els[step.click].fire("click");
     await tick();
+  } else if (step.set !== undefined) {
+    els[step.set.id].value = step.set.value;
+  } else if (step.submit !== undefined) {
+    // A form submit against one of the wired forms (create / input).
+    els[step.submit].fire("submit");
+    await tick();
+  } else if (step.start !== undefined) {
+    // Launch a control op WITHOUT awaiting it (the in-flight window).
+    const o = step.start;
+    if (STATE_OPS[o.op]) {
+      pending = Promise.resolve(app[o.op](st, ...(o.args || [])));
+    } else {
+      pending = Promise.resolve(app[o.op](st, rest, ...(o.args || [])));
+    }
+  } else if (step.settle) {
+    // Wait for the `start`-ed op to fully settle.
+    try { if (pending) { await pending; } } catch (e) { /* op already toasted */ }
+    await tick();
+  } else if (step.wait !== undefined) {
+    // Real-time pause: lets a delayed route's timer fire while the
+    // handlers' un-awaited promise chains run to completion.
+    await new Promise((resolve) => setTimeout(resolve, step.wait));
+    await tick();
   } else if (step.clickRow !== undefined) {
     // A click on a per-row op button of the task list: the handler sits
     // on #tasks and walks `.action` up from e.target (the same walk the
@@ -334,7 +385,7 @@ for (const step of seq) {
     await tick();
   } else if (step.key !== undefined) {
     (docListeners.keydown || []).forEach((fn) =>
-      fn({ key: step.key, preventDefault() {} })
+      fn({ key: step.key, shiftKey: !!step.shift, preventDefault() {} })
     );
     await tick();
   }
@@ -367,12 +418,23 @@ process.stdout.write(JSON.stringify({
     visible: !els["confirm-layer"].hidden,
     text: els["confirm-text"].textContent,
   },
+  // where the focus sits (the confirm-dialog focus discipline)
+  active: activeEl
+    ? {
+        tag: activeEl.tagName,
+        class: activeEl.className,
+        text: activeEl.textContent,
+        action: activeEl.action || null,
+      }
+    : null,
   toasts: dump(els.toasts).children,
   state: {
     task: st.task,
     epoch: st.epoch,
     selected: st.selected,
     confirm: st.confirm,
+    inflight: st.inflight || {},
+    taskRev: st.taskRev || 0,
     blocks: st.blocks.map((b) => ({
       id: b.id, kind: b.kind, text: b.text,
       begun: b.begun, finished: b.finished, thinking: b.thinking,
@@ -468,10 +530,25 @@ def task_summary_payload(
 
 
 def route(
-    method: str, path_re: str, status: int = 200, json_: Any = None
+    method: str,
+    path_re: str,
+    status: int = 200,
+    json_: Any = None,
+    delay_ms: int = 0,
+    nth: int | None = None,
 ) -> dict[str, Any]:
-    """One canned §5 response of the REST-mock transport."""
-    return {"method": method, "pathRe": path_re, "status": status, "json": json_}
+    """One canned §5 response of the REST-mock transport. `delay_ms`
+    holds the response back (slow-server scenarios), `nth` makes the
+    route apply only to the nth request matching its method+path family
+    (distinct responses for consecutive requests to one endpoint)."""
+    return {
+        "method": method,
+        "pathRe": path_re,
+        "status": status,
+        "json": json_,
+        "delayMs": delay_ms,
+        "nth": nth,
+    }
 
 
 requires_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -1620,3 +1697,216 @@ async def test_hold_stays_instant_and_ignores_confirm(tmp_path: Path) -> None:
         {"method": "POST", "path": "/tasks/t1/hold", "body": {"on": True}}
     ]
     assert dom["confirm"]["visible"] is True  # untouched pending dialog
+
+
+# -- hardening: double clicks, focus trap, stale loadTasks ---------------------------
+
+
+@requires_node
+async def test_double_click_hold_sends_one_request(tmp_path: Path) -> None:
+    # A second click on the same action button while the first POST is
+    # still in flight is swallowed by the op's in-flight claim — one
+    # click, one request, no duplicate.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/hold$",
+                delay_ms=40,
+                json_={"task": task_summary_payload("t1", status="hold", hold=True)},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"clickRow": "hold"},  # request #1 goes out, 40 ms in flight
+            {"wait": 5},
+            {"clickRow": "hold"},  # in flight -> claimed, nothing sent
+            {"wait": 80},
+        ],
+    )
+    hold_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert hold_calls == [
+        {"method": "POST", "path": "/tasks/t1/hold", "body": {"on": True}}
+    ]
+    assert dom["state"]["tasks"][0]["hold"] is True
+    assert dom["state"]["inflight"] == {}
+
+
+@requires_node
+async def test_double_submit_create_form_sends_one_post(tmp_path: Path) -> None:
+    # Same guard for the create form: a double submit (Enter twice)
+    # produces a single POST /tasks.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks$",
+                delay_ms=40,
+                json_={"task": task_summary_payload("t9", title="New")},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"set": {"id": "task-text", "value": "do a thing"}},
+            {"submit": "task-form"},
+            {"wait": 5},
+            {"submit": "task-form"},  # in flight -> swallowed
+            {"wait": 80},
+        ],
+    )
+    create_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert create_calls == [
+        {
+            "method": "POST",
+            "path": "/tasks",
+            "body": {"text": "do a thing", "kind": "feature"},
+        }
+    ]
+    assert dom["state"]["inflight"] == {}
+
+
+@requires_node
+async def test_confirm_dialog_focus_trap_and_return(tmp_path: Path) -> None:
+    # Opening the dialog moves focus to its first button (cancel, the
+    # safe action); Tab cycles within the dialog instead of leaking to
+    # the page; closing (Escape) returns the focus to the initiating
+    # element.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"clickRow": "cancel"},  # opener click focuses the row button…
+            # …then confirmShow moves focus to the dialog's first button
+            {"key": "Tab"},  # cancel -> confirm (still inside the dialog)
+            {"key": "Tab"},  # confirm -> cancel (wrapped)
+            {"key": "Tab", "shift": True},  # shift wraps backwards
+            {"key": "Escape"},
+        ],
+    )
+    # on open: focus sits on the first dialog button (no .action stamp —
+    # the static #confirm-cancel, unlike the dynamically stamped rows)
+    assert dom["confirm"]["visible"] is False  # closed by Escape at the end
+    assert dom["state"]["confirm"] is None
+    # the focus returned to the initiating row button (op-cancel, t1)
+    assert dom["active"] is not None
+    assert dom["active"]["action"] == {"op": "cancel", "task": "t1"}
+
+
+@requires_node
+async def test_confirm_dialog_tab_stays_inside_while_open(tmp_path: Path) -> None:
+    # While the dialog is open, Tab never leaves its two buttons: from
+    # confirm-cancel it moves to confirm-ok and wraps back.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"clickRow": "cancel"},
+            {"key": "Tab"},  # cancel -> confirm-ok
+        ],
+    )
+    assert dom["confirm"]["visible"] is True
+    assert dom["active"] is not None
+    assert dom["active"]["action"] is None  # the static confirm button
+    assert dom["active"]["text"] == "confirm"
+
+
+@requires_node
+async def test_stale_load_tasks_response_is_discarded(tmp_path: Path) -> None:
+    # A slow GET /tasks whose snapshot left BEFORE a WS task_status
+    # frame must not clobber the fresher WS state when it lands.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                nth=1,
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "GET",
+                r"^/tasks$",
+                nth=2,
+                delay_ms=40,
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", status="completed"),
+                        task_summary_payload("t2", title="Beta"),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},  # fast, populates the list
+            {"start": {"op": "loadTasks"}},  # slow snapshot in flight
+            {"frame": frame("task_status", task="t1", old="queued", status="active")},
+            {"settle": True},
+        ],
+    )
+    # the WS status survived; the stale snapshot (completed + t2) was
+    # discarded silently — no toast, no second row
+    assert [t["id"] for t in dom["state"]["tasks"]] == ["t1"]
+    assert dom["state"]["tasks"][0]["status"] == "active"
+    assert [c["method"] for c in dom["calls"]] == ["GET", "GET"]
+    assert dom["toasts"] == []
+
+
+@requires_node
+async def test_superseded_load_tasks_response_is_discarded(tmp_path: Path) -> None:
+    # When two loadTasks overlap, only the NEWER response may apply: the
+    # late arrival of the first (slower) request is ignored.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                nth=1,
+                delay_ms=40,
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "GET",
+                r"^/tasks$",
+                nth=2,
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha"),
+                        task_summary_payload("t2", title="Beta"),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"start": {"op": "loadTasks"}},  # slow request #1
+            {"op": {"op": "loadTasks"}},  # request #2 lands first, applies
+            {"settle": True},  # request #1 lands late -> discarded
+        ],
+    )
+    assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2"]
+    assert [c["method"] for c in dom["calls"]] == ["GET", "GET"]
+    assert dom["toasts"] == []

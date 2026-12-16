@@ -41,13 +41,27 @@
  *     layer, transport-injected (browser wiring passes fetchTransport,
  *     the tests a canned mock);
  *   browserDom() — the real-DOM adapter (including the confirm-dialog
- *     layer of index.html);
+ *     layer of index.html, with the modal's focus discipline);
  *   askConfirm / confirmResolve — the client-side confirm gate over the
  *     DESTRUCTIVE lifecycle ops (cancel, mark done — both abort the
  *     active run): the button opens the dialog and sends nothing, only
  *     an explicit confirm issues the deferred POST; Escape/cancel just
  *     closes it (wired in wireForms); hold/resume and input are
  *     reversible and skip the dialog;
+ *
+ * Hardening (the interaction-defect pass):
+ *
+ *   - in-flight guard — every control op claims a per-op+task key for
+ *     the duration of its request (opClaim/opRelease); a second click
+ *     or submit arriving while the request is in flight is swallowed,
+ *     so a double click never sends a duplicate POST/PATCH;
+ *   - confirm focus trap — opening the dialog focuses its first button
+ *     and remembers the initiating element, Tab/Shift+Tab cycle within
+ *     the dialog (trapConfirmFocus), closing restores the focus;
+ *   - loadTasks sequence guard — a slow GET /tasks response whose list
+ *     was mutated mid-flight by a WS event or a REST summary, or that
+ *     was superseded by a newer loadTasks, is discarded instead of
+ *     clobbering the fresher state (taskRev / loadReq).
  *   boot() / connect() — browser-only wiring (WebSocket + reconnect +
  *     form handlers), gated on `window.__DR_NO_AUTOBOOT__` so a JS
  *     engine that merely require()s the file gets no side effects;
@@ -87,6 +101,9 @@
       selected: null,
       // -- confirm dialog (destructive lifecycle ops) --
       confirm: null,
+      // -- hardening: in-flight op claims + task-list revision --
+      inflight: {},
+      taskRev: 0,
     };
     dom.setConn("connecting");
     return state;
@@ -248,6 +265,7 @@
     /* Insert-or-replace by id, keeping the list order (server creation
      * order; new tasks append). */
     if (!summary || !summary.id) { return state; }
+    bumpTaskRev(state);
     var existing = state.tasksById[summary.id];
     if (existing) {
       state.tasks[state.tasks.indexOf(existing)] = summary;
@@ -262,7 +280,10 @@
   function taskEvent(state, frame) {
     /* The WS task-lifecycle events: the panel advances without any
      * refetch (the server broadcasts the transitions its
-     * schedule_advance produced). Still feeds the header ticker. */
+     * schedule_advance produced). Still feeds the header ticker.
+     * Every frame bumps the list revision — the server state has moved,
+     * any loadTasks snapshot that left before this frame is stale. */
+    bumpTaskRev(state);
     if (frame.event === "task_created") {
       if (!state.tasksById[frame.task]) {
         var summary = emptyTaskSummary(frame.task);
@@ -321,17 +342,64 @@
     };
   }
 
+  // -- in-flight guard (double-click hardening) ------------------------------------
+
+  /* Every control op CLAIMS a key for the duration of its request and
+   * releases it when the request settles (success OR failure). A second
+   * click/submit arriving while the first request is still in flight is
+   * swallowed — one click, one request, no duplicate POST/PATCH. The
+   * key is per op+task ("hold:t1"), so independent tasks never block
+   * each other; the debounce lives in the ops themselves, so EVERY
+   * entry point (row buttons, form submits, the confirm gate) inherits
+   * it without extra wiring. */
+
+  function opClaim(state, key) {
+    if (!state.inflight) { state.inflight = {}; }
+    if (state.inflight[key]) { return false; }
+    state.inflight[key] = true;
+    return true;
+  }
+
+  function opRelease(state, key) {
+    if (state.inflight) { delete state.inflight[key]; }
+  }
+
+  // -- task-list revision (stale-response hardening) --------------------------------
+
+  /* A monotonic revision of the task-list state: bumped by EVERYTHING
+   * that mutates the list outside loadTasks — the WS task events and
+   * the REST mutation summaries (mergeTask) alike. A slow GET /tasks
+   * response may land AFTER such a mutation; the revision captured at
+   * request time tells loadTasks the snapshot is stale and must not
+   * clobber the fresher state (see loadTasks). */
+
+  function bumpTaskRev(state) {
+    state.taskRev = (state.taskRev || 0) + 1;
+  }
+
   function applyTaskList(state, tasks) {
     state.tasks = tasks || [];
     state.tasksById = {};
     state.tasks.forEach(function (t) { state.tasksById[t.id] = t; });
+    bumpTaskRev(state);
     state.dom.renderTasks(state);
     return state.tasks;
   }
 
   async function loadTasks(state, rest) {
+    /* Sequence guard: the revision at request time + the request
+     * ordinal decide whether the response may still be applied. A
+     * response is DISCARDED (silently — no toast, the situation is not
+     * an error) when a newer loadTasks is in flight (its response is
+     * the authoritative one) or when the list was mutated mid-flight by
+     * a WS event / REST summary — the live state is fresher than the
+     * snapshot. */
+    var req = state.loadReq = (state.loadReq || 0) + 1;
+    var rev = state.taskRev || 0;
     try {
       var payload = await rest("GET", "/tasks", null);
+      if (state.loadReq !== req) { return null; } // superseded by a newer request
+      if ((state.taskRev || 0) !== rev) { return null; } // the list moved on mid-flight
       return applyTaskList(state, payload && payload.tasks);
     } catch (e) {
       state.dom.toast({
@@ -344,6 +412,7 @@
   }
 
   async function createTask(state, rest, fields) {
+    if (!opClaim(state, "create")) { return null; }
     try {
       var payload = await rest("POST", "/tasks", fields || {});
       mergeTask(state, payload.task);
@@ -360,10 +429,13 @@
         message: e.message || String(e),
       });
       return null;
+    } finally {
+      opRelease(state, "create");
     }
   }
 
   async function sendInput(state, rest, taskId, text) {
+    if (!opClaim(state, "input:" + taskId)) { return null; }
     try {
       var payload = await rest("POST", "/tasks/" + taskId + "/input", { text: text });
       mergeTask(state, payload.task);
@@ -380,10 +452,13 @@
         message: e.message || String(e),
       });
       return null;
+    } finally {
+      opRelease(state, "input:" + taskId);
     }
   }
 
   async function setHold(state, rest, taskId, on) {
+    if (!opClaim(state, "hold:" + taskId)) { return null; }
     try {
       var payload = await rest("POST", "/tasks/" + taskId + "/hold", { on: !!on });
       mergeTask(state, payload.task);
@@ -400,10 +475,13 @@
         message: e.message || String(e),
       });
       return null;
+    } finally {
+      opRelease(state, "hold:" + taskId);
     }
   }
 
   async function cancelTask(state, rest, taskId) {
+    if (!opClaim(state, "cancel:" + taskId)) { return null; }
     try {
       var payload = await rest("POST", "/tasks/" + taskId + "/cancel", null);
       mergeTask(state, payload.task);
@@ -420,6 +498,8 @@
         message: e.message || String(e),
       });
       return null;
+    } finally {
+      opRelease(state, "cancel:" + taskId);
     }
   }
 
@@ -427,6 +507,7 @@
     /* POST /tasks/{id}/done — the Ctrl+D semantics: the run is aborted,
      * the task goes to testing (research completes right away); the WS
      * task_status frames carry the rest of the progression. */
+    if (!opClaim(state, "done:" + taskId)) { return null; }
     try {
       var payload = await rest("POST", "/tasks/" + taskId + "/done", null);
       mergeTask(state, payload.task);
@@ -443,6 +524,8 @@
         message: e.message || String(e),
       });
       return null;
+    } finally {
+      opRelease(state, "done:" + taskId);
     }
   }
 
@@ -450,6 +533,7 @@
     /* PATCH /tasks/{id} {"kind": …} — re-type a not-yet-started task
      * (the MCP set_kind rule: no re-advance, only the queue position
      * may change). */
+    if (!opClaim(state, "kind:" + taskId)) { return null; }
     try {
       var payload = await rest("PATCH", "/tasks/" + taskId, { kind: kind });
       mergeTask(state, payload.task);
@@ -466,6 +550,8 @@
         message: e.message || String(e),
       });
       return null;
+    } finally {
+      opRelease(state, "kind:" + taskId);
     }
   }
 
@@ -474,6 +560,7 @@
      * array (the endpoint's contract, shared with the MCP edit_task):
      * the manager validates existence and cycle-freedom, a 400/409
      * degrades into an error toast like every other control op. */
+    if (!opClaim(state, "deps:" + taskId)) { return null; }
     try {
       var payload = await rest("PATCH", "/tasks/" + taskId, {
         depends_on: deps || [],
@@ -495,6 +582,8 @@
         message: e.message || String(e),
       });
       return null;
+    } finally {
+      opRelease(state, "deps:" + taskId);
     }
   }
 
@@ -539,6 +628,9 @@
     var depAddEl = document.getElementById("task-dep-add");
     var confirmLayerEl = document.getElementById("confirm-layer");
     var confirmTextEl = document.getElementById("confirm-text");
+    var confirmOkEl = document.getElementById("confirm-ok");
+    var confirmCancelEl = document.getElementById("confirm-cancel");
+    var confirmReturnFocus = null;
     var handles = {};
 
     function el(tag, cls, text) {
@@ -694,14 +786,30 @@
         }
       },
       // -- confirm dialog (the modal layer of index.html) --
+      // Focus discipline: opening the dialog remembers the initiating
+      // element and moves focus to the dialog's FIRST button (cancel —
+      // the safe action); closing it restores focus to the initiator.
+      // While open, wireForms traps Tab inside these two buttons.
+      confirmFocusables: function () {
+        var list = [];
+        if (confirmCancelEl) { list.push(confirmCancelEl); }
+        if (confirmOkEl) { list.push(confirmOkEl); }
+        return list;
+      },
       confirmShow: function (spec) {
         if (!confirmLayerEl) { return; }
         if (confirmTextEl) { confirmTextEl.textContent = spec.text || ""; }
+        confirmReturnFocus = document.activeElement || null;
         confirmLayerEl.hidden = false;
+        var first = confirmCancelEl || confirmOkEl;
+        if (first && first.focus) { first.focus(); }
       },
       confirmHide: function () {
         if (!confirmLayerEl) { return; }
         confirmLayerEl.hidden = true;
+        var back = confirmReturnFocus;
+        confirmReturnFocus = null;
+        if (back && back.focus) { back.focus(); }
       },
       renderTasks: renderTasks,
     };
@@ -892,10 +1000,32 @@
       });
     }
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && state.confirm) {
+      if (!state.confirm) { return; }
+      if (e.key === "Escape") {
         confirmResolve(state, rest, false);
+      } else if (e.key === "Tab") {
+        // Focus trap: while the modal is open, Tab/Shift+Tab cycle
+        // within the dialog's buttons instead of leaking into the page
+        // behind the backdrop.
+        trapConfirmFocus(state, e);
       }
     });
+  }
+
+  function trapConfirmFocus(state, e) {
+    var list = state.dom.confirmFocusables ? state.dom.confirmFocusables() : [];
+    if (!list.length) { return; }
+    var cur = typeof document !== "undefined" ? document.activeElement : null;
+    var idx = list.indexOf(cur);
+    var next;
+    if (idx < 0) {
+      next = list[0]; // focus wandered out (or never entered) — pull it back
+    } else {
+      var dir = e.shiftKey ? -1 : 1;
+      next = list[(idx + dir + list.length) % list.length];
+    }
+    if (next && next.focus) { next.focus(); }
+    if (e.preventDefault) { e.preventDefault(); }
   }
 
   function boot() {

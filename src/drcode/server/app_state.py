@@ -687,11 +687,24 @@ async def run_serve(project_root: Path) -> None:
     def on_loop_task(fn: Callable[[str], None], task_id: str) -> None:
         loop.call_soon(fn, task_id)
 
+    def on_resolver(task_id: str) -> str | None:
+        """The guard-wrapped resolver trigger for the merge surface's
+        POST /tasks/{id}/merge/resolver: the same refusal guard as the
+        automatic marker, the reason returned to the HTTP caller (the
+        TUI's `launch_resolver` announces it as a toast instead). Runs
+        on the loop — `run_resolver` is a worker spawn, not a blocking
+        call."""
+        reason = state._resolver_start_refusal(task_id)
+        if reason is None:
+            state.run_resolver(task_id)
+        return reason
+
     ctx = WebContext(
         token=generate_token(),
         manager=state.manager,
         stream_hub=state.server_host.stream_hub,
         task_env=state.task_env,
+        resolver=on_resolver,
         hooks=WebHooks(
             advance=lambda: on_loop(state._advance),
             restart_run=lambda task_id: on_loop_task(state.run_agent, task_id),

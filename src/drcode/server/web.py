@@ -26,6 +26,11 @@ Endpoint map (§5):
 `POST /tasks/{id}/hold`     park / resume (`{"on": true|false}`)
 `POST /tasks/{id}/done`     finish by hand (the Ctrl+D semantics)
 `POST /tasks/{id}/cancel`   cancel (the Ctrl+X power-action semantics)
+`POST /tasks/{id}/merge/*`  the merge mutation surface (M2, wave W7's
+                            follow-up — prepare / resolve / checks + GET /
+                            commit / abort / ff / resolver; all explicit
+                            human actions, registered in
+                            :mod:`drcode.server.merge_api`)
 `GET /tasks/{id}/messages`  the persistent dev transcript
                             (`Task.messages` — serialized ModelMessage
                             dicts; the live-run counterpart is the /ws
@@ -53,6 +58,7 @@ and wires the TaskManager status listeners into the hub.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from collections.abc import Awaitable, Callable
@@ -148,6 +154,19 @@ class WebContext:
     #: manager) makes the merge read-only surface answer ``available:
     #: false`` instead of touching git.
     task_env: TaskEnvironment | None = None
+    #: Per-task single-flight locks of the merge mutation surface (M2):
+    #: parallel mutations of one task are refused with 409 (MergeBusy)
+    #: instead of racing git calls in the same worktree. Created lazily
+    #: per task id, one asyncio.Lock each — all handlers run on the
+    #: server's single event loop, so the registry needs no extra guard.
+    merge_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
+    #: The guard-wrapped automatic-resolver trigger (M2 — the screen's
+    #: ``A`` key): called with a task id, returns the refusal reason or
+    #: None when the round was started. Normally wired from the live
+    #: pipeline's ``launch_resolver`` guard (see ``run_serve``); `None`
+    #: (tests over a bare manager) makes the resolver endpoint refuse
+    #: with "not available in this shell".
+    resolver: Callable[[str], str | None] | None = None
 
 
 #: The application key under which the :class:`WebContext` is stored.
@@ -163,6 +182,13 @@ class _Denied(Exception):
         super().__init__(f"task #{task.id} is {task.status.value} — {advice}")
         self.task = task
         self.advice = advice
+
+
+class MergeBusy(Exception):
+    """Another merge mutation for the same task is already in flight —
+    the single-flight gate of the merge surface (the screen's ``_busy``
+    flag analog, ``tui/merge/screen.py``): a git mutation must not race
+    a second one in the same worktree. Transport-mapped to 409."""
 
 
 # -- guards --------------------------------------------------------------------
@@ -210,6 +236,8 @@ def _json_errors(
         except KeyError as e:
             return web.json_response({"error": _unknown_task_message(e)}, status=404)
         except _Denied as e:
+            return web.json_response({"error": str(e)}, status=409)
+        except MergeBusy as e:
             return web.json_response({"error": str(e)}, status=409)
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
@@ -672,9 +700,9 @@ def make_app(ctx: WebContext) -> web.Application:
     app.router.add_post("/tasks/{task_id}/hold", set_hold)
     app.router.add_post("/tasks/{task_id}/done", mark_done)
     app.router.add_post("/tasks/{task_id}/cancel", cancel_task)
-    # The read-only merge surface (wave W7) — handlers live in
-    # merge_api.py; the lazy import keeps the merge_api → web import of
-    # the guards/context away from the module-load cycle.
+    # The merge surface (wave W7 reads + M2 mutations) — handlers live
+    # in merge_api.py; the lazy import keeps the merge_api → web import
+    # of the guards/context away from the module-load cycle.
     from . import merge_api
 
     merge_api.register_merge_routes(app)

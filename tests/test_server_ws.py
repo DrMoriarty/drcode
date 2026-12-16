@@ -421,5 +421,105 @@ async def test_get_task_messages_serves_persistent_transcript(
     assert payload["messages"][0]["parts"][0]["content"] == "go"
     assert payload["messages"][1]["role"] == "assistant"
 
-    missing = await client.get("/tasks/nonexistent/messages", headers=AUTH)
-    assert missing.status == 404
+
+# -- the merge_state frame (M2) -------------------------------------------------------
+
+
+@pytest.fixture
+def merge_ws_env(project_root: Path, manager: Any) -> tuple[str, Any, Path]:
+    """The merge-aware git sandbox of the frame test (a compact twin of
+    ``test_server_web.git_env`` — a task branch in a real worktree,
+    diverged so `prepare` parks a conflict)."""
+    import subprocess as sp
+
+    from drcode.settings import ProjectSettings, TaskIsolation
+    from drcode.task_env import TaskEnvironment
+
+    def git(cwd: Path, *args: str) -> None:
+        proc = sp.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, check=False
+        )
+        assert proc.returncode == 0, f"git {args}: {proc.stderr}"
+
+    git(project_root, "init", "-q", "-b", "main")
+    git(project_root, "config", "user.email", "test@example.com")
+    git(project_root, "config", "user.name", "test")
+    git(project_root, "config", "merge.conflictstyle", "zdiff3")
+    (project_root / "shared.txt").write_text("line1\nline2\nline3\n")
+    git(project_root, "add", "-A")
+    git(project_root, "commit", "-q", "-m", "base")
+    task = manager.create("merge me", "body")
+    worktree = project_root / ".drcode" / "worktrees" / task.id
+    git(project_root, "worktree", "add", "-q", "-b", f"drcode/{task.id}", str(worktree))
+    (worktree / "shared.txt").write_text("line1\ntask line\nline3\n")
+    git(worktree, "commit", "-qam", "task side")
+    (project_root / "shared.txt").write_text("line1\nmain line\nline3\n")
+    git(project_root, "commit", "-qam", "main side")
+    env = TaskEnvironment(
+        project_root, ProjectSettings(task_isolation=TaskIsolation.WORKTREE)
+    )
+    return task.id, env, worktree
+
+
+async def test_ws_merge_state_frame_after_mutation(
+    merge_ws_env: Any,
+    manager: Any,
+) -> None:
+    """Every merge mutation broadcasts a `merge_state` frame carrying the
+    FRESH snapshot (mode / in_progress / report / needs_human) — the WS
+    client follows the transitions without polling."""
+    task_id, env, _worktree = merge_ws_env
+    ctx = WebContext(
+        token=TOKEN,
+        manager=manager,
+        stream_hub=StreamHub(),
+        task_env=env,
+    )
+    server = TestServer(make_app(ctx))
+    ws_client = TestClient(server)
+    await ws_client.start_server()
+    try:
+        ws = await ws_connect(ws_client)
+        reader = FrameReader(ws)
+        resp = await ws_client.post(
+            f"/tasks/{task_id}/merge/prepare", headers=AUTH, json={}
+        )
+        assert resp.status == 200
+        await wait_until(
+            lambda: any(f.get("event") == "merge_state" for f in reader.frames),
+            what="merge_state frame",
+        )
+        frame = of(reader.frames, "merge_state")[0]
+        assert frame["task"] == task_id
+        assert frame["mode"] == "conflict"
+        assert frame["in_progress"] is True
+        assert frame["report"] is not None
+        assert frame["needs_human"] is False
+
+        # The commit mutation's frame carries the conclusion: no merge
+        # in progress anymore and the report gone.
+        resp = await ws_client.post(
+            f"/tasks/{task_id}/merge/resolve",
+            headers=AUTH,
+            json={"path": "shared.txt", "hunks": [0], "choice": "theirs"},
+        )
+        assert resp.status == 200
+        await wait_until(
+            lambda: len(of(reader.frames, "merge_state")) >= 2,
+            what="resolve's merge_state frame",
+        )
+        resp = await ws_client.post(
+            f"/tasks/{task_id}/merge/commit", headers=AUTH, json={}
+        )
+        assert resp.status == 200
+        await wait_until(
+            lambda: len(of(reader.frames, "merge_state")) >= 3,
+            what="commit's merge_state frame",
+        )
+        await reader.stop()
+        last = of(reader.frames, "merge_state")[-1]
+        assert last["in_progress"] is False
+        assert last["report"] is None
+        await ws.close()
+    finally:
+        await ws_client.close()

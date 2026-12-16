@@ -32,6 +32,15 @@ The tool-call blocks additionally expose ``start_spinner`` /
 ``stop_spinner`` (called by the run loops directly, outside the
 protocol): on the server they carry no rendering, so they are silent
 no-ops.
+
+Besides the block frames the hub fans out the pre-built non-block
+frames the web layer broadcasts (:meth:`StreamHub.broadcast_frame`):
+the task-lifecycle events (``task_created`` / ``task_status`` /
+``task_removed``, wired from the TaskManager listeners in ``web.py``)
+and the merge-surface ``merge_state`` frame (M2) — one per merge
+mutation, built by :func:`merge_state_frame` from a fresh merge
+snapshot, so a WS client follows the report / ``needs_human`` /
+in-progress transitions without polling the REST read surface.
 """
 
 from __future__ import annotations
@@ -44,6 +53,17 @@ from typing import Any, ClassVar
 
 #: The JSONL sink a block mirrors its lifecycle into (a dict per event).
 EventSink = Callable[[dict[str, Any]], None]
+
+
+def merge_state_frame(task_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+    """The ``merge_state`` WS frame of the merge surface (M2): the
+    event name + task id stamped over a fresh merge snapshot payload
+    (the ``GET /tasks/{id}/merge`` projection — mode, in_progress,
+    is_fast_forward, report — plus ``needs_human``). Broadcast by every
+    merge mutation after it applied, so a WS client re-renders its merge
+    screen from the frame instead of polling; never raises (the hub's
+    own never-raise discipline covers the fan-out)."""
+    return {"event": "merge_state", "task": task_id, **snapshot}
 
 
 class ServerStreamBlock:

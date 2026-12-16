@@ -1,43 +1,91 @@
-"""Read-only REST surface of the task merge state (wave W7, §6 of
-``docs/serve-design.md``).
+"""REST surface of the task merge state (wave W7 reads + M2 mutations,
+§6 of ``docs/serve-design.md``).
 
-The web client's merge screen is a pure observer of what the TUI's
+The web client's merge screen is the HTTP counterpart of what the TUI's
 merge/unmerged screens already show (:mod:`drcode.tui.merge.screen`,
 :mod:`drcode.tui.unmerged_screen`): the branch snapshot
 (``TaskEnvironment.drcode_branch_state``), the triage report
 (``merge_engine.load_report``) and the live conflict state
-(``ConflictWorktree``). This module opens exactly those reads over
-HTTP — no mutation endpoint lives here (prepare/resolve/checks/commit/
-abort/ff/resolver are the follow-up task M2), so every handler is a
-thread-offloaded git read with the module's own 120 s timeouts.
+(``ConflictWorktree``). W7 opened the reads over HTTP; M2 adds the
+mutating half — every mutation endpoint is an EXPLICIT human action
+behind an HTTP POST (principle 04bee106 stands: no autonomous merge,
+drcode still never merges on its own).
 
-Endpoints:
+Read endpoints:
 
-=================================  ==========================================
-`GET /tasks/{id}/merge`            the branch snapshot: branch/base names,
-                                   the screen's mode (conflict / ff / staged
-                                   / unmerged / nothing), merge-in-progress,
-                                   is-fast-forward and the persisted triage
-                                   report — the same `_collect_entry`
-                                   decision tree as
-                                   ``tui/unmerged_screen.py:_collect_entry``
-`GET /tasks/{id}/merge/files`      the file list: `ConflictWorktree.
-                                   file_states()` in the worktree modes,
-                                   `git diff --numstat` rows in the
-                                   ff/staged modes (screen.py's
-                                   `_fetch_diff_stats`)
-`GET /tasks/{id}/merge/files/{path}`  one file: working-tree content +
-                                   parsed hunks (`conflict.parse_hunks`)
-                                   and/or the per-file unified diff
-                                   (screen.py's `_fetch_file_diff`)
-=================================  ==========================================
+===================================  ======================================
+`GET /tasks/{id}/merge`              the branch snapshot: branch/base names,
+                                     the screen's mode (conflict / ff /
+                                     staged / unmerged / nothing),
+                                     merge-in-progress, is-fast-forward and
+                                     the persisted triage report — the same
+                                     `_collect_entry` decision tree as
+                                     ``tui/unmerged_screen.py:_collect_entry``
+`GET /tasks/{id}/merge/files`        the file list: `ConflictWorktree.
+                                     file_states()` in the worktree modes,
+                                     `git diff --numstat` rows in the
+                                     ff/staged modes (screen.py's
+                                     `_fetch_diff_stats`)
+`GET /tasks/{id}/merge/files/{path}` one file: working-tree content +
+                                     parsed hunks (`conflict.parse_hunks`)
+                                     and/or the per-file unified diff
+                                     (screen.py's `_fetch_file_diff`)
+===================================  ======================================
+
+Mutation endpoints (all under the per-task single-flight lock —
+parallel mutations of one task are refused with 409 :class:`MergeBusy`,
+the screen's ``_busy``-flag analog):
+
+===================================  ======================================
+`POST /tasks/{id}/merge/prepare`     deploy the worktree + triage
+                                     (``merge_resolver.prepare`` →
+                                     ``merge_base_into_worktree``); an
+                                     already parked merge is re-triaged in
+                                     place (the engine's resuming), a
+                                     strictly ff-able branch with a removed
+                                     worktree skips the deploy entirely
+                                     (the screen's fast path, the 3f13160b
+                                     untracked-pollution guard)
+`POST /tasks/{id}/merge/resolve`     body ``{path, hunks|side, choice}``:
+                                     hunk decisions → ``apply_hunk``
+                                     (ours/theirs/both + stage when the
+                                     file turns marker-free) or a
+                                     whole-file side decision →
+                                     ``take_side``
+`POST /tasks/{id}/merge/checks`      the verification funnel
+                                     compile/ruff/pyright/pytest (the
+                                     screen's ``v``) + the persisted verify
+                                     report
+                                     ``.drcode/merge_reports/<id>-verify.txt``;
+                                     `GET` on the same path serves that
+                                     report
+`POST /tasks/{id}/merge/commit`      ``merge_engine.finish`` (via
+                                     ``ConflictWorktree.commit``) +
+                                     ``needs_human=False`` +
+                                     ``remove_report``
+`POST /tasks/{id}/merge/abort`       ``merge_engine.abort`` +
+                                     ``remove_report``
+`POST /tasks/{id}/merge/ff`          re-check ``is_fast_forward`` +
+                                     ``clear_identical_untracked_for_ff`` +
+                                     ``env.ff_merge_branch`` (the screen's
+                                     ``f``, the only main-checkout mutation)
+`POST /tasks/{id}/merge/resolver`    the guard-wrapped automatic resolver
+                                     trigger (the screen's ``A``): refusal
+                                     reason → 409, started → 200
+===================================  ======================================
+
+Every successful mutation broadcasts a ``merge_state`` WS frame
+(:func:`drcode.server.blocks.merge_state_frame`) with the FRESH
+snapshot — a WS client follows the report / ``needs_human`` /
+in-progress transitions without polling the read surface.
 
 Degradation, not failure: a task without isolation (no branch, already
 merged, isolation off, no task environment at all over a bare-manager
 ``WebContext``) is a 200 snapshot with ``mode: null`` and a machine-
 readable ``reason`` — the same "drop the row" semantics the unmerged
 screen applies — while the file-level endpoints 404 when there is no
-merge state to look into. All git calls are sync (120 s timeout inside
+merge state to look into. Mutations gate with 409 whose message names
+the way out. All git calls are sync (120 s timeout inside
 :mod:`drcode.conflict` / :mod:`drcode.merge_engine`) and wrapped in
 ``asyncio.to_thread`` exactly like the TUI workers do.
 """
@@ -45,14 +93,18 @@ merge state to look into. All git calls are sync (120 s timeout inside
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from aiohttp import web
 
-from .. import merge_engine
+from .. import merge_engine, merge_resolver
 from ..conflict import (
+    BOTH,
+    OURS,
+    THEIRS,
     ConflictWorktree,
     DiffStat,
     FileState,
@@ -61,13 +113,31 @@ from ..conflict import (
     numstat,
     parse_hunks,
 )
-from ..models import Task
-from .web import CTX_KEY, WebContext, _json_errors
+from ..models import Task, TaskEvent
+from ..task_env import TaskEnvironment, WorktreeUnavailable
+from .blocks import merge_state_frame
+from .web import (
+    CTX_KEY,
+    MergeBusy,
+    WebContext,
+    _Denied,
+    _json_body,
+    _json_errors,
+    _require_known,
+)
 
 __all__ = [
+    "get_merge_checks",
     "get_merge_file",
     "get_merge_files",
     "get_merge_state",
+    "post_merge_abort",
+    "post_merge_checks",
+    "post_merge_commit",
+    "post_merge_ff",
+    "post_merge_prepare",
+    "post_merge_resolve",
+    "post_merge_resolver",
     "register_merge_routes",
 ]
 
@@ -280,6 +350,112 @@ def _safe_rel_path(raw: str) -> str:
     return str(pure)
 
 
+# -- mutation infrastructure (M2) -------------------------------------------------
+#
+# Shape of every mutating handler: parse/validate the body on the loop,
+# take the task's single-flight lock (MergeBusy 409 on a second parallel
+# mutation — the screen's `_busy` flag analog), run the sync git op in a
+# thread (its exceptions propagate through asyncio.to_thread into the
+# coarse _json_errors mapping), then broadcast a fresh `merge_state` WS
+# frame so clients never poll. All ops are explicit human actions
+# (principle 04bee106): nothing here fires on its own.
+
+
+def _require_env(ctx: WebContext, task: Task) -> TaskEnvironment:
+    """The task environment a mutation needs; a bare-manager shell has
+    none (ValueError → 400, the honest "not available here")."""
+    if ctx.task_env is None:
+        raise ValueError(
+            f"task #{task.id} has no task environment in this server shell — "
+            "merge mutations are unavailable"
+        )
+    return ctx.task_env
+
+
+def _require_worktree(ctx: WebContext, task: Task) -> ConflictWorktree:
+    """The task's :class:`ConflictWorktree` (report auto-loaded from the
+    persisted triage), or a 404 naming the way out."""
+    wt = _worktree(ctx, task)
+    if wt is None:
+        raise KeyError(
+            f"task #{task.id} has no merge worktree — "
+            "POST /tasks/{id}/merge/prepare first"
+        )
+    return wt
+
+
+def _require_in_progress(wt: ConflictWorktree, task: Task) -> None:
+    """Gate the worktree mutations on a parked merge (409 otherwise)."""
+    if not wt.in_progress():
+        raise _Denied(
+            task,
+            "no merge is in progress in its worktree — "
+            "POST /tasks/{id}/merge/prepare first",
+        )
+
+
+async def _broadcast_merge_state(ctx: WebContext, task_id: str) -> None:
+    """One fresh ``merge_state`` frame after a mutation applied (the
+    report / needs_human / in-progress transitions in a single frame).
+    Never raises: a missing hub (bare-manager tests), a vanished task or
+    a git hiccup degrade to a dropped frame (principle 717651f7)."""
+    hub = ctx.stream_hub
+    if hub is None:
+        return
+    try:
+        task = ctx.manager.get(task_id)
+        if ctx.task_env is None:
+            snap = _snapshot(ctx, task)
+        else:
+            snap = await asyncio.to_thread(_snapshot, ctx, task)
+        payload = _snapshot_payload(task_id, snap)
+        payload["needs_human"] = task.needs_human
+        hub.broadcast_frame(merge_state_frame(task_id, payload))
+    except Exception:  # noqa: BLE001, S110 - the frame is best-effort
+        pass
+
+
+def _workflow_event(task: Task, text: str) -> None:
+    """Append + persist one workflow service event (the TUI's
+    ``_show_event(kind="workflow")`` counterpart — the mutation's story
+    must survive in the task's event tail)."""
+    task.events.append(TaskEvent(kind="workflow", text=text))
+    task.touch()
+
+
+_CHOICES = (OURS, THEIRS, BOTH)
+
+
+def _parse_resolve_body(body: dict[str, Any]) -> tuple[str, str, list[int] | None]:
+    """The resolve body → (path, choice, hunk-indices-or-None-for-side).
+    Either ``hunks`` (a list of 0-based hunk indices) or ``side: true``
+    — never both, never neither (ValueError → 400)."""
+    path = body.get("path")
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("path must be a non-empty worktree-relative string")
+    choice = str(body.get("choice", ""))
+    if choice not in _CHOICES:
+        allowed = "/".join(_CHOICES)
+        raise ValueError(f"unknown choice {choice!r}; expected one of: {allowed}")
+    side = body.get("side", False)
+    if "hunks" in body:
+        if side:
+            raise ValueError("pass either `hunks` or `side: true`, not both")
+        raw = body["hunks"]
+        if (
+            not isinstance(raw, list)
+            or not raw
+            or not all(
+                isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in raw
+            )
+        ):
+            raise ValueError("hunks must be a non-empty list of 0-based hunk indices")
+        return path, choice, list(dict.fromkeys(raw))
+    if not side:
+        raise ValueError("pass `hunks` (list of hunk indices) or `side: true`")
+    return path, choice, None
+
+
 # -- handlers ---------------------------------------------------------------------
 
 
@@ -389,10 +565,439 @@ async def get_merge_file(request: web.Request) -> web.Response:
     return web.json_response(payload)
 
 
+# -- mutation handlers (M2) --------------------------------------------------------
+
+
+@_json_errors
+async def post_merge_prepare(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/merge/prepare — deploy (or re-detect) the
+    conflicted merge in the task's worktree through the engine
+    (``merge_resolver.prepare``): an already parked merge is re-triaged
+    in place, a fresh one is attempted with the safe auto-resolvers on.
+    A strictly ff-able branch whose worktree is GONE skips the deploy
+    entirely (the screen's fast path — recreating a worktree there would
+    only pollute the branch with the main checkout's untracked files,
+    the 3f13160b incident). Isolation off (without the task's pin) →
+    409; a failed `worktree add` → 200 refusal payload naming the git
+    reason (never a silent fallback into the user's checkout)."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    env = _require_env(ctx, task)
+    await _json_body(request)  # empty or ignored — the op takes no options
+    lock = ctx.merge_locks.setdefault(task_id, asyncio.Lock())
+    if lock.locked():
+        raise MergeBusy(f"a merge mutation for task #{task_id} is already running")
+    async with lock:
+        result = await asyncio.to_thread(_prepare_op, env, task)
+    await _broadcast_merge_state(ctx, task_id)
+    return web.json_response({"task": task_id, **result})
+
+
+def _prepare_op(env: TaskEnvironment, task: Task) -> dict[str, Any]:
+    """The sync prepare body (blocking git — thread-offloaded)."""
+    project_root = env.project_root
+    if not env.active_for(task) and task.isolation_pinned is not True:
+        raise _Denied(
+            task,
+            "worktree isolation is off — enable `task_isolation` or pin "
+            "the task to its worktree first",
+        )
+    base = env.base_branch()
+    branch = env.branch(task.id)
+    worktree = env.worktree_path(task.id)
+    if not worktree.is_dir() and merge_engine.strict_fast_forward(
+        project_root, branch, base
+    ):
+        return {
+            "prepared": True,
+            "fast_path": True,
+            "message": f"{base} is behind {branch}: nothing to resolve — "
+            "the merge is a fast-forward",
+        }
+    try:
+        root, note = env.ensure_root(task.id, task)
+    except WorktreeUnavailable as e:
+        return {"prepared": False, "message": f"worktree unavailable: {e}"}
+    if note:
+        return {"prepared": False, "message": f"worktree unavailable: {note}"}
+    report = merge_resolver.prepare(project_root, task.id, root, base)
+    payload: dict[str, Any] = {
+        "prepared": report.ok,
+        "fast_path": False,
+        "message": report.message,
+        "report": report.to_dict(),
+    }
+    if not report.ok:
+        task.events.append(TaskEvent(kind="workflow", text=report.message))
+        task.touch()
+    return payload
+
+
+@_json_errors
+async def post_merge_resolve(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/merge/resolve — one conflict decision: body
+    ``{path, choice, hunks|side}``. ``hunks`` is a list of 0-based
+    indices into the file's CURRENT hunks (``GET
+    /tasks/{id}/merge/files/{path}`` serves them); they are applied in
+    DESCENDING order so the lower indices stay valid against the
+    shifting line numbers. ``side: true`` is the whole-file
+    ours/theirs decision for the markerless kinds. Each applied hunk
+    stages the file once it is marker-free (``apply_hunk``); a stale
+    hunk (the file changed on disk) fails THAT hunk with a refresh
+    hint, never the whole request."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    _require_env(ctx, task)
+    body = await _json_body(request)
+    path, choice, hunks = _parse_resolve_body(body)
+    rel = _safe_rel_path(path)
+    lock = ctx.merge_locks.setdefault(task_id, asyncio.Lock())
+    if lock.locked():
+        raise MergeBusy(f"a merge mutation for task #{task_id} is already running")
+    async with lock:
+        result = await asyncio.to_thread(_resolve_op, ctx, task, rel, choice, hunks)
+    await _broadcast_merge_state(ctx, task_id)
+    return web.json_response({"task": task_id, "path": rel, **result})
+
+
+def _resolve_op(
+    ctx: WebContext, task: Task, rel: str, choice: str, hunks: list[int] | None
+) -> dict[str, Any]:
+    """The sync resolve body (blocking git/file IO — thread-offloaded).
+    `hunks is None` means the whole-file side decision."""
+    wt = _require_worktree(ctx, task)
+    _require_in_progress(wt, task)
+    if hunks is None:
+        ok, message = wt.take_side(rel, choice)
+        return {
+            "resolved": ok,
+            "results": [{"hunk": None, "ok": ok, "message": message}],
+        }
+    content = wt.read_file(rel)
+    if content is None:
+        raise ValueError(f"file {rel!r} not found in the merge worktree")
+    parsed = parse_hunks(content)
+    if not parsed:
+        raise ValueError(
+            f"file {rel!r} has no conflict hunks left — "
+            "POST /tasks/{id}/merge/checks or commit instead"
+        )
+    results: list[dict[str, Any]] = []
+    # Descending order: an applied hunk only shifts the line numbers of
+    # the hunks AFTER it, so the lower indices stay marker-verified.
+    for index in sorted(hunks, reverse=True):
+        if index >= len(parsed):
+            results.append(
+                {
+                    "hunk": index,
+                    "ok": False,
+                    "message": f"hunk index {index} out of range — the file "
+                    f"currently has {len(parsed)} hunk(s); refresh via GET "
+                    "/tasks/{id}/merge/files/{path}",
+                }
+            )
+            continue
+        ok, message = wt.apply_hunk(rel, parsed[index], choice)
+        results.append({"hunk": index, "ok": ok, "message": message})
+    return {"resolved": all(r["ok"] for r in results), "results": results}
+
+
+@_json_errors
+async def post_merge_checks(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/merge/checks — run the verification funnel
+    (compile → ruff → pyright → test suite, in that order: tree
+    soundness before the expensive suite) over the merge worktree, the
+    screen's ``v``. The full report is persisted to
+    ``.drcode/merge_reports/<id>-verify.txt`` (served by the GET on
+    this path) and the measured durations merge into the persisted
+    rolling averages — both best-effort, exactly like the screen's."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    _require_env(ctx, task)
+    await _json_body(request)
+    lock = ctx.merge_locks.setdefault(task_id, asyncio.Lock())
+    if lock.locked():
+        raise MergeBusy(f"a merge mutation for task #{task_id} is already running")
+    async with lock:
+        result = await asyncio.to_thread(_checks_op, ctx, task)
+    await _broadcast_merge_state(ctx, task_id)
+    return web.json_response({"task": task_id, **result})
+
+
+#: The funnel's four serial stages — `fn` resolved on the module at call
+#: time (``getattr(merge_resolver, fn_name)``), so tests (and callers)
+#: can monkeypatch per-stage functions, exactly like the screen's
+#: `_CHECK_STAGES`.
+_CHECK_STAGES: tuple[tuple[str, str], ...] = (
+    ("compile", "compile_check"),
+    ("ruff", "ruff_check"),
+    ("pyright", "pyright_check"),
+    ("pytest", "run_test_suite"),
+)
+
+#: Per-check output cap in the REST payload — the full captured output
+#: lives in the persisted verify report, the response stays page-sized.
+_OUTPUT_TAIL = 4000
+
+
+def _checks_op(ctx: WebContext, task: Task) -> dict[str, Any]:
+    """The sync checks body (blocking subprocesses — thread-offloaded;
+    the test-suite stage may legitimately run for many minutes)."""
+    assert ctx.task_env is not None
+    wt = _require_worktree(ctx, task)
+    _require_in_progress(wt, task)
+    project_root = ctx.task_env.project_root
+    results: list[merge_resolver.CheckResult] = []
+    durations: dict[str, float] = {}
+    for key, fn_name in _CHECK_STAGES:
+        fn = getattr(merge_resolver, fn_name)
+        started = time.monotonic()
+        result = fn(wt.worktree)
+        durations[key] = time.monotonic() - started
+        results.append(result)
+    report_path = merge_resolver.save_verify_report(
+        project_root, task.id, results[:-1], results[-1]
+    )
+    measured = {
+        key: durations[key]
+        for (key, _), result in zip(_CHECK_STAGES, results, strict=True)
+        if durations[key] > 0 and not result.skipped
+    }
+    if measured:
+        merge_resolver.save_check_timings(project_root, task.id, measured)
+    return {
+        "ok": all(c.ok for c in results),
+        "failed": merge_resolver.failed_names(results),
+        "report_path": str(report_path) if report_path is not None else None,
+        "checks": [
+            {
+                "name": c.name,
+                "ok": c.ok,
+                "skipped": c.skipped,
+                "failed_tests": list(c.failed_tests),
+                "output": c.output[-_OUTPUT_TAIL:],
+            }
+            for c in results
+        ],
+    }
+
+
+@_json_errors
+async def get_merge_checks(request: web.Request) -> web.Response:
+    """GET /tasks/{id}/merge/checks — the persisted verify report of the
+    last funnel run (``.drcode/merge_reports/<id>-verify.txt``), served
+    verbatim; no report yet → 404."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    _require_known(ctx, task_id)
+    if ctx.task_env is None:
+        raise KeyError(f"task #{task_id} has no verify report")
+    path = merge_resolver.verify_report_path(ctx.task_env.project_root, task_id)
+
+    def read() -> str:
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError as e:
+            raise KeyError(
+                f"task #{task_id} has no verify report yet — "
+                "POST /tasks/{id}/merge/checks first"
+            ) from e
+
+    report = await asyncio.to_thread(read)
+    return web.json_response({"task": task_id, "path": str(path), "report": report})
+
+
+@_json_errors
+async def post_merge_commit(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/merge/commit — commit the fully resolved merge
+    on the task's branch (``merge_engine.finish`` via
+    ``ConflictWorktree.commit`` — the engine refuses while unmerged
+    paths remain, the last line of defense behind this endpoint's own
+    gate). On success: ``needs_human=False``, the triage report is
+    removed (a leftover would keep the merge row alive) and a workflow
+    event lands in the task's tail. The merge into the base stays a
+    fast-forward the USER (or their workflow hook) performs."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    env = _require_env(ctx, task)
+    await _json_body(request)
+    lock = ctx.merge_locks.setdefault(task_id, asyncio.Lock())
+    if lock.locked():
+        raise MergeBusy(f"a merge mutation for task #{task_id} is already running")
+    async with lock:
+        result = await asyncio.to_thread(_commit_op, ctx, env, task)
+    await _broadcast_merge_state(ctx, task_id)
+    return web.json_response({"task": task_id, **result})
+
+
+def _commit_op(ctx: WebContext, env: TaskEnvironment, task: Task) -> dict[str, Any]:
+    """The sync commit body (blocking git — thread-offloaded)."""
+    wt = _require_worktree(ctx, task)
+    _require_in_progress(wt, task)
+    branch = (wt.report.branch if wt.report else None) or env.branch(task.id)
+    base = (wt.report.base_branch if wt.report else None) or env.base_branch()
+    message = (
+        f"Merge {base} into {branch}: resolve conflicts "
+        f"(manual, via the drcode web client)"
+    )
+    ok, out = wt.commit(message)
+    if ok:
+        task.needs_human = False
+        _workflow_event(
+            task,
+            f"Conflict resolution committed on {branch} via the web client — "
+            f"the merge into {base} is now a fast-forward "
+            f"(`git merge --ff-only {branch}`).",
+        )
+        ctx.manager.storage.save(task)
+        # The conflict is concluded — its triage report is obsolete (a
+        # leftover would keep the merge row alive).
+        merge_engine.remove_report(env.project_root, task.id)
+    return {
+        "committed": ok,
+        "branch": branch,
+        "base_branch": base,
+        "output": out,
+    }
+
+
+@_json_errors
+async def post_merge_abort(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/merge/abort — roll the worktree back to the
+    pre-merge state (``merge_engine.abort``) and remove the triage
+    report (it no longer vouches for anything — the merge row dies)."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    env = _require_env(ctx, task)
+    await _json_body(request)
+    lock = ctx.merge_locks.setdefault(task_id, asyncio.Lock())
+    if lock.locked():
+        raise MergeBusy(f"a merge mutation for task #{task_id} is already running")
+    async with lock:
+        result = await asyncio.to_thread(_abort_op, ctx, env, task)
+    await _broadcast_merge_state(ctx, task_id)
+    return web.json_response({"task": task_id, **result})
+
+
+def _abort_op(ctx: WebContext, env: TaskEnvironment, task: Task) -> dict[str, Any]:
+    """The sync abort body (blocking git — thread-offloaded)."""
+    wt = _require_worktree(ctx, task)
+    _require_in_progress(wt, task)
+    ok, out = wt.abort()
+    if ok:
+        # The parked conflict is rolled back — the triage report no
+        # longer vouches for anything (merge-row hygiene).
+        merge_engine.remove_report(env.project_root, task.id)
+    return {"aborted": ok, "output": out}
+
+
+@_json_errors
+async def post_merge_ff(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/merge/ff — fast-forward the MAIN checkout's base
+    branch to the task's branch (the screen's ``f``, the only
+    main-checkout mutation). The ff-possibility is RE-CHECKED at press
+    time (the base may have moved since the prepare), the identical
+    untracked collisions are cleared and differing ones refuse with
+    their list; ``--ff-only`` makes refusal the only failure shape — a
+    refusal leaves the main checkout untouched (principle 04bee106:
+    explicit human action, refusal over auto-anything)."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    env = _require_env(ctx, task)
+    await _json_body(request)
+    lock = ctx.merge_locks.setdefault(task_id, asyncio.Lock())
+    if lock.locked():
+        raise MergeBusy(f"a merge mutation for task #{task_id} is already running")
+    async with lock:
+        result = await asyncio.to_thread(_ff_op, ctx, env, task)
+    await _broadcast_merge_state(ctx, task_id)
+    return web.json_response({"task": task_id, **result})
+
+
+def _ff_op(ctx: WebContext, env: TaskEnvironment, task: Task) -> dict[str, Any]:
+    """The sync ff body (blocking git — thread-offloaded)."""
+    project_root = env.project_root
+    report = merge_engine.load_report(project_root, task.id)
+    branch = (report.branch if report else None) or env.branch(task.id)
+    base = (report.base_branch if report else None) or env.base_branch()
+    if not merge_engine.is_fast_forward(project_root, branch, base):
+        raise _Denied(
+            task,
+            f"{base} is no longer an ancestor of {branch} (the base moved "
+            "ahead) — POST /tasks/{id}/merge/prepare to re-run the merge "
+            "there instead",
+        )
+    removed, differing = env.clear_identical_untracked_for_ff(task.id, task)
+    if differing:
+        return {
+            "merged": False,
+            "output": f"untracked file(s) differ from the branch version — "
+            f"move or remove them manually: {', '.join(differing)}",
+            "differing": differing,
+        }
+    ok, out = env.ff_merge_branch(task.id, task)
+    if not ok:
+        # --ff-only refuses instead of conflicting: the base moved ahead
+        # (or the tree is dirty) — the user re-runs the reversed merge.
+        return {"merged": False, "output": out, "differing": []}
+    if task.needs_human:
+        task.needs_human = False
+    _workflow_event(task, f"merged {branch} into {base} (ff-only) via the web client")
+    ctx.manager.storage.save(task)
+    merge_engine.remove_report(project_root, task.id)
+    return {
+        "merged": True,
+        "branch": branch,
+        "base_branch": base,
+        "removed_untracked": removed,
+        "output": out,
+    }
+
+
+@_json_errors
+async def post_merge_resolver(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/merge/resolver — start one automatic resolver
+    round for the task (the screen's ``A``): the same guard as the
+    automatic marker, but the refusal reason comes back as a 409 —
+    a human pressed the button and must learn why nothing started."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    await _json_body(request)
+    if ctx.resolver is None:
+        raise _Denied(
+            task, "the automatic resolver is not available in this server shell"
+        )
+    lock = ctx.merge_locks.setdefault(task_id, asyncio.Lock())
+    if lock.locked():
+        raise MergeBusy(f"a merge mutation for task #{task_id} is already running")
+    async with lock:
+        reason = ctx.resolver(task_id)
+    if reason is not None:
+        raise _Denied(task, f"cannot start the automatic resolver: {reason}")
+    await _broadcast_merge_state(ctx, task_id)
+    return web.json_response({"task": task_id, "started": True})
+
+
 def register_merge_routes(app: web.Application) -> None:
-    """The three read-only merge routes of the §6 surface. Called from
-    ``web.make_app`` (lazy import there keeps the module cycle away:
-    this module imports the guards/context from web.py at load time)."""
+    """The merge routes of the §6 surface: the three W7 reads plus the
+    M2 mutations. Called from ``web.make_app`` (lazy import there keeps
+    the module cycle away: this module imports the guards/context from
+    web.py at load time)."""
     app.router.add_get("/tasks/{task_id}/merge", get_merge_state)
     app.router.add_get("/tasks/{task_id}/merge/files", get_merge_files)
     app.router.add_get("/tasks/{task_id}/merge/files/{path:.+}", get_merge_file)
+    app.router.add_get("/tasks/{task_id}/merge/checks", get_merge_checks)
+    app.router.add_post("/tasks/{task_id}/merge/prepare", post_merge_prepare)
+    app.router.add_post("/tasks/{task_id}/merge/resolve", post_merge_resolve)
+    app.router.add_post("/tasks/{task_id}/merge/checks", post_merge_checks)
+    app.router.add_post("/tasks/{task_id}/merge/commit", post_merge_commit)
+    app.router.add_post("/tasks/{task_id}/merge/abort", post_merge_abort)
+    app.router.add_post("/tasks/{task_id}/merge/ff", post_merge_ff)
+    app.router.add_post("/tasks/{task_id}/merge/resolver", post_merge_resolver)

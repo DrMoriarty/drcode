@@ -13,6 +13,7 @@ what).
 from __future__ import annotations
 
 import subprocess
+import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -21,6 +22,7 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+from drcode import merge_engine
 from drcode.models import TaskKind, TaskStatus
 from drcode.server.web import WebContext, WebHooks, make_app
 from drcode.settings import ProjectSettings, TaskIsolation
@@ -593,3 +595,403 @@ async def test_merge_file_path_escape_is_refused(
         body: dict[str, Any] = await resp.json()
     assert body["path"] == "sub/deep.txt"
     assert body["content"] == "deep\n"
+
+
+# -- the merge mutation surface (M2) -------------------------------------------------
+
+
+async def _post_merge(
+    client: TestClient, task_id: str, action: str, body: dict[str, Any] | None = None
+) -> tuple[int, dict[str, Any]]:
+    resp = await client.post(
+        f"/tasks/{task_id}/merge/{action}",
+        headers=auth_headers(),
+        json=body or {},
+    )
+    return resp.status, await resp.json()
+
+
+async def test_merge_prepare_parks_conflict_and_retriages(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    """prepare deploys the conflicted merge into the worktree (the
+    engine's reversed merge) and a second call re-triages in place."""
+    task_id, env, worktree = git_env
+    # Diverge WITHOUT parking a merge yet.
+    (worktree / "shared.txt").write_text("line1\ntask line\nline3\n")
+    _git(worktree, "commit", "-qam", "task side")
+    (env.project_root / "shared.txt").write_text("line1\nmain line\nline3\n")
+    _git(env.project_root, "commit", "-qam", "main side")
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, body = await _post_merge(client, task_id, "prepare")
+        assert status == 200
+        assert body["prepared"] is True
+        assert body["fast_path"] is False
+        assert body["report"] is not None
+        assert body["report"]["conflicted"] is True
+        state = await client.get(f"/tasks/{task_id}/merge", headers=auth_headers())
+        state_body: dict[str, Any] = await state.json()
+        # Second call: re-triage in place, still fine.
+        status2, body2 = await _post_merge(client, task_id, "prepare")
+    assert state_body["mode"] == "conflict"
+    assert state_body["in_progress"] is True
+    assert status2 == 200
+    assert body2["prepared"] is True
+
+
+async def test_merge_prepare_resolve_commit_roundtrip(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The full human path: prepare → hunk resolve (theirs) → commit —
+    the merge lands on the branch, needs_human clears, the triage report
+    is removed, a workflow event stays in the tail."""
+    task_id, env, worktree = git_env
+    _diverge(task_id, env.project_root, worktree)
+    task = manager.get(task_id)
+    task.needs_human = True
+    manager.storage.save(task)
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, body = await _post_merge(client, task_id, "prepare")
+        assert status == 200 and body["prepared"] is True
+        status, body = await _post_merge(
+            client,
+            task_id,
+            "resolve",
+            {"path": "shared.txt", "hunks": [0], "choice": "theirs"},
+        )
+        assert status == 200
+        assert body["resolved"] is True
+        status, body = await _post_merge(client, task_id, "commit")
+        assert status == 200
+    assert body["committed"] is True
+    assert body["branch"] == f"drcode/{task_id}"
+    assert body["base_branch"] == "main"
+    # The merge commit is on the branch, the branch is now ahead of main.
+    log = _git(worktree, "log", "--oneline", "-1").stdout
+    assert "resolve conflicts" in log
+    assert merge_engine.is_fast_forward(env.project_root, f"drcode/{task_id}", "main")
+    fresh = manager.get(task_id)
+    assert fresh.needs_human is False
+    assert any("committed on" in e.text for e in fresh.events)
+    assert merge_engine.load_report(env.project_root, task_id) is None
+
+
+async def test_merge_resolve_whole_file_side(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    """side: true takes the whole-file decision from the triage report's
+    recorded blobs and stages it. ``theirs`` is the base's version — it
+    differs from the branch HEAD, so the staged diff is real."""
+    task_id, env, worktree = git_env
+    _diverge(task_id, env.project_root, worktree)
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, _body = await _post_merge(client, task_id, "prepare")
+        assert status == 200
+        status, body = await _post_merge(
+            client,
+            task_id,
+            "resolve",
+            {"path": "shared.txt", "side": True, "choice": "theirs"},
+        )
+        assert status == 200
+        files = await client.get(
+            f"/tasks/{task_id}/merge/files", headers=auth_headers()
+        )
+        files_body: dict[str, Any] = await files.json()
+    assert body["resolved"] is True
+    assert files_body["files"][0]["resolved"] is True
+    staged = _git(worktree, "diff", "--cached", "--name-only").stdout.strip()
+    assert staged == "shared.txt"
+
+
+async def test_merge_resolve_validation_errors(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    task_id, env, worktree = git_env
+    _diverge(task_id, env.project_root, worktree)
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, _body = await _post_merge(
+            client, task_id, "resolve", {"path": "shared.txt", "choice": "nope"}
+        )
+        assert status == 400
+        status, _body = await _post_merge(
+            client,
+            task_id,
+            "resolve",
+            {"path": "shared.txt", "hunks": [0], "side": True, "choice": "ours"},
+        )
+        assert status == 400
+        status, _body = await _post_merge(
+            client, task_id, "resolve", {"path": "shared.txt", "choice": "ours"}
+        )
+        assert status == 400
+        status, _body = await _post_merge(client, task_id, "resolve")
+        assert status == 400
+
+
+async def test_merge_abort_rolls_worktree_back(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    task_id, env, worktree = git_env
+    _diverge(task_id, env.project_root, worktree)
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, _body = await _post_merge(client, task_id, "prepare")
+        assert status == 200
+        status, body = await _post_merge(client, task_id, "abort")
+        assert status == 200
+        state = await client.get(f"/tasks/{task_id}/merge", headers=auth_headers())
+        state_body: dict[str, Any] = await state.json()
+    assert body["aborted"] is True
+    assert state_body["in_progress"] is False
+    assert merge_engine.load_report(env.project_root, task_id) is None
+
+
+async def test_merge_ff_lands_branch_in_base(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The ff endpoint re-checks is_fast_forward, lands the branch in the
+    main checkout's base and clears needs_human + the report."""
+    task_id, env, worktree = git_env
+    (worktree / "shared.txt").write_text("line1\nline2 changed\nline3\n")
+    _git(worktree, "commit", "-qam", "task side")
+    task = manager.get(task_id)
+    task.needs_human = True
+    manager.storage.save(task)
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, body = await _post_merge(client, task_id, "ff")
+        assert status == 200
+    assert body["merged"] is True
+    base_tip = _git(env.project_root, "rev-parse", "main").stdout.strip()
+    branch_tip = _git(env.project_root, "rev-parse", f"drcode/{task_id}").stdout.strip()
+    assert base_tip == branch_tip
+    fresh = manager.get(task_id)
+    assert fresh.needs_human is False
+    assert any("ff-only" in e.text for e in fresh.events)
+
+
+async def test_merge_ff_refused_when_base_moved(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    task_id, env, worktree = git_env
+    (worktree / "shared.txt").write_text("line1\nline2 changed\nline3\n")
+    _git(worktree, "commit", "-qam", "task side")
+    # The base moves AHEAD of the branch: no longer a fast-forward.
+    (env.project_root / "shared.txt").write_text("line1\nline2\nline3\nmain note\n")
+    _git(env.project_root, "commit", "-qam", "main moves on")
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, body = await _post_merge(client, task_id, "ff")
+    assert status == 409
+    assert "no longer an ancestor" in body["error"]
+
+
+async def test_merge_commit_without_merge_in_progress_is_409(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    task_id, env, _wt = git_env
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, body = await _post_merge(client, task_id, "commit")
+    assert status == 409
+    assert "no merge is in progress" in body["error"]
+
+
+async def test_merge_prepare_isolation_off_is_409(
+    project_root: Path, manager: TaskManager, hooks: WebHooks
+) -> None:
+    _git(project_root, "init", "-q", "-b", "main")
+    _git(project_root, "config", "user.email", "test@example.com")
+    _git(project_root, "config", "user.name", "test")
+    (project_root / "f.txt").write_text("x\n")
+    _git(project_root, "add", "-A")
+    _git(project_root, "commit", "-qm", "base")
+    task = manager.create("plain", "body")
+    env = TaskEnvironment(
+        project_root, ProjectSettings(task_isolation=TaskIsolation.OFF)
+    )
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, body = await _post_merge(client, task.id, "prepare")
+    assert status == 409
+    assert "isolation is off" in body["error"]
+
+
+async def test_merge_mutations_unknown_task_are_404(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    _task_id, env, _wt = git_env
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        for action in (
+            "prepare",
+            "resolve",
+            "checks",
+            "commit",
+            "abort",
+            "ff",
+            "resolver",
+        ):
+            resp = await client.post(
+                f"/tasks/nonexistent/merge/{action}",
+                headers=auth_headers(),
+                json={},
+            )
+            assert resp.status == 404, action
+
+
+async def test_merge_checks_funnel_and_report(
+    git_env: tuple[str, TaskEnvironment, Path],
+    manager: TaskManager,
+    hooks: WebHooks,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The funnel runs the four stages over the worktree (stubbed here —
+    no real toolchain), persists the verify report and the GET serves it
+    verbatim."""
+    from drcode import merge_resolver
+
+    task_id, env, worktree = git_env
+    _diverge(task_id, env.project_root, worktree)
+    calls: list[str] = []
+
+    def fake_check(name: str, ok: bool) -> Any:
+        def run(worktree: Path) -> merge_resolver.CheckResult:
+            calls.append(name)
+            return merge_resolver.CheckResult(name=name, ok=ok, output=f"{name} out")
+
+        return run
+
+    monkeypatch.setattr(merge_resolver, "compile_check", fake_check("compile", True))
+    monkeypatch.setattr(merge_resolver, "ruff_check", fake_check("ruff", True))
+    monkeypatch.setattr(merge_resolver, "pyright_check", fake_check("pyright", True))
+    monkeypatch.setattr(
+        merge_resolver,
+        "run_test_suite",
+        fake_check("test suite", False),
+    )
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, body = await _post_merge(client, task_id, "checks")
+        assert status == 200
+        got = await client.get(f"/tasks/{task_id}/merge/checks", headers=auth_headers())
+        assert got.status == 200
+        got_body: dict[str, Any] = await got.json()
+    assert body["ok"] is False
+    assert body["failed"] == ["test suite"]
+    assert calls == ["compile", "ruff", "pyright", "test suite"]
+    assert [c["name"] for c in body["checks"]] == [
+        "compile",
+        "ruff",
+        "pyright",
+        "test suite",
+    ]
+    assert body["checks"][0]["output"] == "compile out"
+    assert body["report_path"] is not None and "verify.txt" in body["report_path"]
+    assert "FAILED" in got_body["report"]
+    assert "test suite: FAILED" in got_body["report"]
+
+
+async def test_merge_checks_without_report_is_404(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    task_id, env, _wt = git_env
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        got = await client.get(f"/tasks/{task_id}/merge/checks", headers=auth_headers())
+    assert got.status == 404
+
+
+async def test_merge_single_flight_rejects_parallel_mutation(
+    git_env: tuple[str, TaskEnvironment, Path],
+    manager: TaskManager,
+    hooks: WebHooks,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While one merge mutation holds the task's single-flight lock, a
+    second parallel one is refused with 409 (the screen's `_busy` flag
+    analog)."""
+    import asyncio as _asyncio
+
+    from drcode import merge_resolver
+
+    task_id, env, worktree = git_env
+    (worktree / "shared.txt").write_text("line1\ntask line\nline3\n")
+    _git(worktree, "commit", "-qam", "task side")
+    (env.project_root / "shared.txt").write_text("line1\nmain line\nline3\n")
+    _git(env.project_root, "commit", "-qam", "main side")
+    entered = threading.Event()
+    release = threading.Event()
+    real_prepare = merge_resolver.prepare
+
+    def slow_prepare(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        release.wait(10)
+        return real_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(merge_resolver, "prepare", slow_prepare)
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        first = _asyncio.create_task(_post_merge(client, task_id, "prepare"))
+        await _asyncio.to_thread(entered.wait, 10)
+        status, body = await _post_merge(client, task_id, "prepare")
+        assert status == 409
+        assert "already running" in body["error"]
+        await _asyncio.to_thread(release.set)
+        first_status, first_body = await first
+    assert first_status == 200
+    assert first_body["prepared"] is True
+
+
+async def test_merge_resolver_endpoint_guard(
+    manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The resolver endpoint is the guard-wrapped `launch_resolver`: the
+    hook records the start, a refusal reason comes back as 409, a shell
+    without the resolver hook refuses too."""
+    task = manager.create("resolve me", "body")
+    started: list[str] = []
+    refusals: list[str] = []
+
+    def resolver(task_id: str) -> str | None:
+        if refusals:
+            return refusals[0]
+        started.append(task_id)
+        return None
+
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, resolver=resolver)
+    ) as client:
+        status, body = await _post_merge(client, task.id, "resolver")
+        assert status == 200
+        assert body["started"] is True
+        assert started == [task.id]
+        refusals.append("an automatic resolution round is already running")
+        status, body = await _post_merge(client, task.id, "resolver")
+        assert status == 409
+        assert "already running" in body["error"]
+
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks)
+    ) as client:
+        status, body = await _post_merge(client, task.id, "resolver")
+    assert status == 409
+    assert "not available in this server shell" in body["error"]

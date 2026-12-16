@@ -434,3 +434,72 @@ html, body {
 }
 
 #task-dep-add-btn:hover { color: var(--text); border-color: var(--accent); }
+
+/* -- confirm dialog (destructive lifecycle ops) --------------------------------- */
+
+/* The modal layer sits above everything (toasts included); the `hidden`
+ * attribute is the single show/hide switch (display:flex would otherwise
+ * override it, hence the explicit [hidden] rule). */
+#confirm-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#confirm-layer[hidden] { display: none; }
+
+.confirm-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(8, 10, 14, 0.65);
+}
+
+.confirm-box {
+  position: relative;
+  background: var(--panel);
+  border: 1px solid var(--error);
+  border-radius: 6px;
+  padding: 0.9rem 1rem;
+  max-width: 24rem;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+}
+
+.confirm-box p {
+  margin: 0 0 0.75rem;
+  line-height: 1.45;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+#confirm-cancel,
+#confirm-ok {
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.7rem;
+  cursor: pointer;
+}
+
+#confirm-cancel {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+#confirm-cancel:hover { color: var(--text); border-color: var(--accent); }
+
+#confirm-ok {
+  background: var(--error);
+  color: #10131a;
+  border: none;
+  font-weight: bold;
+}
+
+#confirm-ok:hover { filter: brightness(1.15); }

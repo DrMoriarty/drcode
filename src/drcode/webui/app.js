@@ -40,7 +40,14 @@
  *     from the merged summary before the PATCH) — the REST control
  *     layer, transport-injected (browser wiring passes fetchTransport,
  *     the tests a canned mock);
- *   browserDom() — the real-DOM adapter;
+ *   browserDom() — the real-DOM adapter (including the confirm-dialog
+ *     layer of index.html);
+ *   askConfirm / confirmResolve — the client-side confirm gate over the
+ *     DESTRUCTIVE lifecycle ops (cancel, mark done — both abort the
+ *     active run): the button opens the dialog and sends nothing, only
+ *     an explicit confirm issues the deferred POST; Escape/cancel just
+ *     closes it (wired in wireForms); hold/resume and input are
+ *     reversible and skip the dialog;
  *   boot() / connect() — browser-only wiring (WebSocket + reconnect +
  *     form handlers), gated on `window.__DR_NO_AUTOBOOT__` so a JS
  *     engine that merely require()s the file gets no side effects;
@@ -78,6 +85,8 @@
       tasks: [],
       tasksById: {},
       selected: null,
+      // -- confirm dialog (destructive lifecycle ops) --
+      confirm: null,
     };
     dom.setConn("connecting");
     return state;
@@ -158,6 +167,47 @@
       default:
         return state; // unknown event — ignored, forward-compatible
     }
+  }
+
+  // -- confirm dialog (destructive lifecycle ops) ---------------------------------
+
+  /* Cancel and mark-done ABORT the task's active run on the server
+   * (server/web.py cancel/done handlers) — irreversible from the
+   * client's point of view, so both go through a modal confirm before
+   * any REST call is made. The gate is pure client-side state:
+   *
+   *   askConfirm(state, kind, taskId)  — opens the dialog, sends NOTHING;
+   *   confirmResolve(state, rest, ok)  — closes it; only ok=true issues
+   *                                      the deferred POST (cancelTask /
+   *                                      markDone below).
+   *
+   * hold/resume and input are reversible and skip the dialog. This is
+   * NOT the pipeline approval flow (human-in-the-loop tool approve) —
+   * just a client-side confirm over already-available REST actions. */
+
+  function confirmText(kind, taskId, state) {
+    var t = state.tasksById[taskId];
+    var label = "#" + taskId + (t && t.title ? " (" + t.title + ")" : "");
+    if (kind === "cancel") {
+      return "Cancel task " + label + "? This aborts its active run";
+    }
+    return "Mark task " + label + " done? Its active run will be aborted";
+  }
+
+  function askConfirm(state, kind, taskId) {
+    state.confirm = { kind: kind, task: taskId };
+    state.dom.confirmShow({ text: confirmText(kind, taskId, state) });
+    return state.confirm;
+  }
+
+  function confirmResolve(state, rest, ok) {
+    var pending = state.confirm;
+    state.dom.confirmHide();
+    state.confirm = null;
+    if (!pending || !ok) { return Promise.resolve(null); } // dismissed — no request
+    if (pending.kind === "cancel") { return cancelTask(state, rest, pending.task); }
+    if (pending.kind === "done") { return markDone(state, rest, pending.task); }
+    return Promise.resolve(null);
   }
 
   // -- task panel (wave W2): state ops ------------------------------------------
@@ -487,6 +537,8 @@
     var depsEl = document.getElementById("task-deps");
     var depsListEl = document.getElementById("task-deps-list");
     var depAddEl = document.getElementById("task-dep-add");
+    var confirmLayerEl = document.getElementById("confirm-layer");
+    var confirmTextEl = document.getElementById("confirm-text");
     var handles = {};
 
     function el(tag, cls, text) {
@@ -641,6 +693,16 @@
           toastsEl.removeChild(toastsEl.children[0]);
         }
       },
+      // -- confirm dialog (the modal layer of index.html) --
+      confirmShow: function (spec) {
+        if (!confirmLayerEl) { return; }
+        if (confirmTextEl) { confirmTextEl.textContent = spec.text || ""; }
+        confirmLayerEl.hidden = false;
+      },
+      confirmHide: function () {
+        if (!confirmLayerEl) { return; }
+        confirmLayerEl.hidden = true;
+      },
       renderTasks: renderTasks,
     };
   }
@@ -744,7 +806,8 @@
           var task = state.tasksById[a.task];
           setHold(state, rest, a.task, !(task && task.hold));
         } else if (a.op === "cancel") {
-          cancelTask(state, rest, a.task);
+          // Destructive: opens the confirm dialog, sends nothing yet.
+          askConfirm(state, "cancel", a.task);
         } else if (a.op === "input") {
           selectTask(state, a.task);
           var box = document.getElementById("task-input-text");
@@ -768,11 +831,12 @@
     // The selected-task panel's lifecycle ops: mark done + re-type.
     // Both act on `state.selected` (the panel only shows for a selected
     // task) and degrade into error toasts like every other control op.
+    // Mark done is destructive (aborts the active run) → confirm dialog.
     var doneBtn = document.getElementById("task-done");
     if (doneBtn) {
       doneBtn.addEventListener("click", function (e) {
         e.preventDefault();
-        if (state.selected) { markDone(state, rest, state.selected); }
+        if (state.selected) { askConfirm(state, "done", state.selected); }
       });
     }
     var retypeBtn = document.getElementById("task-retype");
@@ -811,6 +875,27 @@
         }
       });
     }
+    // The confirm dialog itself: confirm issues the deferred destructive
+    // request, cancel/Escape just close it (confirmResolve with ok=false).
+    var confirmOkBtn = document.getElementById("confirm-ok");
+    var confirmCancelBtn = document.getElementById("confirm-cancel");
+    if (confirmOkBtn) {
+      confirmOkBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        confirmResolve(state, rest, true);
+      });
+    }
+    if (confirmCancelBtn) {
+      confirmCancelBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        confirmResolve(state, rest, false);
+      });
+    }
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && state.confirm) {
+        confirmResolve(state, rest, false);
+      }
+    });
   }
 
   function boot() {
@@ -842,8 +927,12 @@
     setDeps: setDeps,
     addDep: addDep,
     removeDep: removeDep,
+    // confirm dialog over the destructive lifecycle ops
+    askConfirm: askConfirm,
+    confirmResolve: confirmResolve,
     selectTask: selectTask,
     mergeTask: mergeTask,
+    wireForms: wireForms,
     RestError: RestError,
   };
 

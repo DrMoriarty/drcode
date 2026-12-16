@@ -150,11 +150,19 @@ class SkillInstallScreen(ModalScreen[bool]):
     #sis-confirm-title { text-style: bold; }
     #sis-confirm-scroll { height: auto; max-height: 8; margin-bottom: 1; }
     #sis-network { display: none; height: auto; margin-bottom: 1; }
-    #sis-confirm-buttons { height: auto; margin-bottom: 1; }
-    #sis-confirm-buttons Button { width: auto; margin-right: 1; }
+    /* The unified action-button standard (the #mc-btn-col pattern from
+    model_setup_app.py): every action group is a VERTICAL column pushed
+    to the right edge, one blank row between the stacked buttons, the
+    group's main button at the BOTTOM. An explicit 16-cell width (the
+    Button default min-width) keeps the stacked buttons equal-width —
+    all labels here fit it. */
+    .sis-btn-col { width: auto; height: auto; }
+    .sis-btn-col Button { min-width: 0; width: 16; }
+    #sis-confirm-buttons { height: auto; align-horizontal: right; margin-bottom: 1; }
+    #sis-confirm-buttons #sis-allow { margin-top: 1; }
     #sis-footer { height: auto; }
-    #sis-footer Button { width: auto; margin-right: 1; }
-    #sis-usage { width: 1fr; color: $text-muted; }
+    #sis-footer #sis-close { margin-top: 1; }
+    #sis-usage { width: 1fr; height: auto; color: $text-muted; }
     """
 
     def __init__(self, project_root: Path, config: Config) -> None:
@@ -184,7 +192,8 @@ class SkillInstallScreen(ModalScreen[bool]):
                 yield Select(
                     SCOPE_OPTIONS, value="project", allow_blank=False, id="sis-scope"
                 )
-                yield Button("Start", id="sis-start", variant="primary")
+                with Vertical(classes="sis-btn-col"):
+                    yield Button("Start", id="sis-start", variant="primary")
             yield SelectableRichLog(
                 id="sis-feed", wrap=True, max_lines=4000, markup=False
             )
@@ -193,13 +202,17 @@ class SkillInstallScreen(ModalScreen[bool]):
                 with VerticalScroll(id="sis-confirm-scroll"):
                     yield Static("", id="sis-confirm-details")
                 yield Checkbox("Разрешить этой команде доступ в сеть", id="sis-network")
-                with Horizontal(id="sis-confirm-buttons"):
-                    yield Button("Разрешить", id="sis-allow", variant="warning")
+                with (
+                    Horizontal(id="sis-confirm-buttons"),
+                    Vertical(classes="sis-btn-col"),
+                ):
                     yield Button("Отклонить", id="sis-deny", variant="default")
+                    yield Button("Разрешить", id="sis-allow", variant="warning")
             with Horizontal(id="sis-footer"):
-                yield Button("Остановить", id="sis-stop", disabled=True)
                 yield Static("", id="sis-usage")
-                yield Button("Закрыть", id="sis-close")
+                with Vertical(classes="sis-btn-col"):
+                    yield Button("Остановить", id="sis-stop", disabled=True)
+                    yield Button("Закрыть", id="sis-close")
 
     # -- feed ------------------------------------------------------------------
 

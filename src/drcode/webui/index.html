@@ -50,6 +50,14 @@
         <button id="task-done" type="button">mark done</button>
       </div>
     </form>
+    <div id="task-deps" aria-label="selected task dependencies">
+      <div id="task-deps-head">dependencies</div>
+      <ul id="task-deps-list"></ul>
+      <div class="dep-add-row">
+        <select id="task-dep-add" aria-label="add dependency"></select>
+        <button id="task-dep-add-btn" type="button">add</button>
+      </div>
+    </div>
   </aside>
   <main id="timeline" aria-live="polite"></main>
   <div id="toasts"></div>

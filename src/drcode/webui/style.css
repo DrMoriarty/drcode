@@ -351,3 +351,86 @@ html, body {
   font-weight: bold;
   cursor: pointer;
 }
+
+/* -- deps editor of the SELECTED task ------------------------------------------ */
+
+/* Same show/hide discipline as #task-input-row: the block appears only
+   while a task is selected. */
+#task-deps {
+  display: none;
+  border-top: 1px solid var(--border);
+  padding: 0.6rem;
+}
+
+#task-deps.active { display: block; }
+
+#task-deps-head {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 0.3rem;
+}
+
+#task-deps-list {
+  list-style: none;
+  margin: 0 0 0.4rem;
+  padding: 0;
+}
+
+.dep-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.15rem 0;
+  font-size: 0.8rem;
+}
+
+.dep-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+.dep-remove { flex: 0 0 auto; }
+.dep-remove:hover { color: var(--error); border-color: var(--error); }
+
+.dep-empty {
+  font-size: 0.8rem;
+  color: var(--muted);
+  padding: 0.15rem 0;
+}
+
+.dep-add-row {
+  display: flex;
+  gap: 0.4rem;
+}
+
+#task-dep-add {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.25rem 0.4rem;
+  font: inherit;
+  font-size: 0.75rem;
+}
+
+#task-dep-add-btn {
+  flex: 0 0 auto;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+}
+
+#task-dep-add-btn:hover { color: var(--text); border-color: var(--accent); }

@@ -32,7 +32,9 @@ Four layers are verified:
 
 - **Management scenarios, via REST-mocked server (W2)** — the control
   layer (``restClient`` + ``loadTasks``/``createTask``/``sendInput``/
-  ``setHold``/``cancelTask``/``markDone``/``setKind``) is driven against
+  ``setHold``/``cancelTask``/``markDone``/``setKind``/``setDeps`` — plus
+  the ``addDep``/``removeDep`` wrappers that recompute the FULL
+  ``depends_on`` array from the merged summary) is driven against
   a canned transport that
   imitates the §5 endpoints (``test_server_web.py`` covers the real
   ones): the requests hit the right method/path with the right body,
@@ -135,6 +137,10 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-retype-kind"',
         'id="task-retype"',
         'id="task-done"',
+        'id="task-deps"',
+        'id="task-deps-list"',
+        'id="task-dep-add"',
+        'id="task-dep-add-btn"',
     ):
         assert marker in body, marker
 
@@ -152,6 +158,9 @@ async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None
         "cancelTask",
         "markDone",
         "setKind",
+        "setDeps",
+        "addDep",
+        "removeDep",
         "renderTasks",
         "task_status",
     ):
@@ -206,6 +215,9 @@ const els = {
   toasts: new El("div"),
   tasks: new El("ul"),
   "task-input-row": new El("form"),
+  "task-deps": new El("div"),
+  "task-deps-list": new El("ul"),
+  "task-dep-add": new El("select"),
 };
 global.document = {
   getElementById: (id) => els[id] || null,
@@ -266,6 +278,7 @@ function dump(el) {
     class: el.className,
     text: el.textContent,
     action: el.action || null,
+    value: el.value === undefined ? null : el.value,
     children: el.children.map(dump),
   };
 }
@@ -279,6 +292,9 @@ process.stdout.write(JSON.stringify({
   },
   taskline: els.taskline.textContent,
   inputRowClass: els["task-input-row"].className,
+  depsVisible: els["task-deps"].className,
+  deps: dump(els["task-deps-list"]),
+  depAddOptions: dump(els["task-dep-add"]).children,
   toasts: dump(els.toasts).children,
   state: {
     task: st.task,
@@ -1026,3 +1042,287 @@ async def test_set_kind_validation_error_degrades_to_error_toast(
     assert toast["class"] == "toast error"
     assert toast["children"][0]["text"] == "retype failed"
     assert toast["children"][1]["text"] == "unknown kind 'nope'"
+
+
+# -- deps editor (PATCH /tasks/{id} {"depends_on": […]}) -----------------------------
+
+
+@requires_node
+async def test_deps_block_renders_rows_and_filtered_picker(tmp_path: Path) -> None:
+    # The selected task's panel: one row per current depends_on id (with
+    # a remove button stamped with the drop action) and an add-picker
+    # built from the already-loaded list — self and already-listed deps
+    # excluded. Unselected → the block is hidden and the picker empty.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", depends_on=["t2"]),
+                        task_summary_payload("t2", title="Beta"),
+                        task_summary_payload("t3", title="Gamma"),
+                    ]
+                },
+            )
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+        ],
+    )
+    assert dom["depsVisible"] == "active"
+    # The list was rebuilt on selection: only the real dep rows remain
+    # (the pre-selection "(no dependencies)" stub was wiped).
+    (dep_row,) = dom["deps"]["children"]
+    assert dep_row["class"] == "dep-row"
+    label, btn = dep_row["children"]
+    assert label["class"] == "dep-label"
+    assert label["text"] == "#t2 Beta"
+    assert btn["class"] == "task-op dep-remove"
+    assert btn["action"] == {"op": "dep-remove", "task": "t1", "dep": "t2"}
+    # The picker: a placeholder plus ONLY t3 (self t1 and the listed t2
+    # are excluded).
+    placeholder, option = dom["depAddOptions"]
+    assert placeholder["tag"] == "OPTION"
+    assert placeholder["value"] == ""
+    assert option["tag"] == "OPTION"
+    assert option["value"] == "t3"
+    assert option["text"] == "#t3 Gamma"
+
+    # A second run with nothing selected: the block stays hidden.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            )
+        ],
+        ops=[{"op": "loadTasks"}],
+    )
+    assert dom["depsVisible"] == ""
+    (row,) = dom["deps"]["children"]
+    assert row["class"] == "dep-empty"
+    (placeholder,) = dom["depAddOptions"]
+    assert placeholder["value"] == ""
+
+
+@requires_node
+async def test_add_dep_patches_the_full_depends_on_array(tmp_path: Path) -> None:
+    # Adding to a task that ALREADY depends on t2: the PATCH carries the
+    # full replacement array ["t2", "t3"] (the endpoint's contract, not
+    # a delta), and the returned summary merges back into the panel.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", depends_on=["t2"]),
+                        task_summary_payload("t2", title="Beta"),
+                        task_summary_payload("t3", title="Gamma"),
+                        task_summary_payload("t4", title="Delta"),
+                    ]
+                },
+            ),
+            route(
+                "PATCH",
+                r"^/tasks/t1$",
+                json_={
+                    "task": task_summary_payload(
+                        "t1", title="Alpha", depends_on=["t2", "t3"]
+                    )
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"op": {"op": "addDep", "args": ["t1", "t3"]}},
+        ],
+    )
+    patch_calls = [c for c in dom["calls"] if c["method"] == "PATCH"]
+    assert patch_calls == [
+        {
+            "method": "PATCH",
+            "path": "/tasks/t1",
+            "body": {"depends_on": ["t2", "t3"]},
+        }
+    ]
+    assert dom["state"]["tasks"][0]["depends_on"] == ["t2", "t3"]
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast information"
+    assert toast["children"][0]["text"] == "deps updated"
+    assert toast["children"][1]["text"] == "#t1 depends on #t2, #t3"
+    # The picker no longer offers t3 — it is now a listed dependency;
+    # the untouched t4 remains.
+    values = [o["value"] for o in dom["depAddOptions"]]
+    assert values == ["", "t4"]
+
+
+@requires_node
+async def test_remove_dep_patches_the_full_depends_on_array(
+    tmp_path: Path,
+) -> None:
+    # Dropping ONE id of ["t2", "t3"]: the PATCH still carries the full
+    # remaining array; the summary merge updates the panel.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload(
+                            "t1", title="Alpha", depends_on=["t2", "t3"]
+                        ),
+                        task_summary_payload("t2", title="Beta"),
+                        task_summary_payload("t3", title="Gamma"),
+                    ]
+                },
+            ),
+            route(
+                "PATCH",
+                r"^/tasks/t1$",
+                json_={
+                    "task": task_summary_payload("t1", title="Alpha", depends_on=["t3"])
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"op": {"op": "removeDep", "args": ["t1", "t2"]}},
+        ],
+    )
+    patch_calls = [c for c in dom["calls"] if c["method"] == "PATCH"]
+    assert patch_calls == [
+        {
+            "method": "PATCH",
+            "path": "/tasks/t1",
+            "body": {"depends_on": ["t3"]},
+        }
+    ]
+    assert dom["state"]["tasks"][0]["depends_on"] == ["t3"]
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast information"
+    assert toast["children"][0]["text"] == "deps updated"
+    assert toast["children"][1]["text"] == "#t1 depends on #t3"
+    (dep_row,) = [r for r in dom["deps"]["children"] if r["class"] == "dep-row"]
+    assert dep_row["children"][0]["text"] == "#t3 Gamma"
+    # t2 stopped being a dependency — the picker offers it again.
+    values = [o["value"] for o in dom["depAddOptions"]]
+    assert values == ["", "t2"]
+
+
+@requires_node
+async def test_add_dep_ignores_self_and_duplicate_ids(tmp_path: Path) -> None:
+    # The belt-to-the-braces guard: no PATCH is sent for a self- or
+    # already-listed dependency (the picker filters them, this covers
+    # the direct op).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", depends_on=["t2"]),
+                        task_summary_payload("t2", title="Beta"),
+                    ]
+                },
+            )
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "addDep", "args": ["t1", "t1"]}},
+            {"op": {"op": "addDep", "args": ["t1", "t2"]}},
+        ],
+    )
+    assert [c for c in dom["calls"] if c["method"] == "PATCH"] == []
+    assert dom["state"]["tasks"][0]["depends_on"] == ["t2"]
+    assert dom["toasts"] == []
+
+
+@requires_node
+async def test_deps_validation_error_degrades_to_error_toast(
+    tmp_path: Path,
+) -> None:
+    # 400 (unknown dependency id): the summary stays as it was, the
+    # server's message lands in an error toast.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha"),
+                        task_summary_payload("t2", title="Beta"),
+                    ]
+                },
+            ),
+            route(
+                "PATCH",
+                r"^/tasks/t1$",
+                status=400,
+                json_={"error": "unknown dependency '#zz'"},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "addDep", "args": ["t1", "zz"]}},
+        ],
+    )
+    assert dom["state"]["tasks"][0]["depends_on"] == []  # untouched
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "deps failed"
+    assert toast["children"][1]["text"] == "unknown dependency '#zz'"
+
+
+@requires_node
+async def test_deps_cycle_conflict_degrades_to_error_toast(
+    tmp_path: Path,
+) -> None:
+    # 409 (a dependency cycle the manager refuses): same degradation —
+    # no state change, the message in an error toast, the panel usable.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha"),
+                        task_summary_payload("t2", title="Beta"),
+                    ]
+                },
+            ),
+            route(
+                "PATCH",
+                r"^/tasks/t1$",
+                status=409,
+                json_={"error": "dependency cycle: t1 → t2 → t1"},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "addDep", "args": ["t1", "t2"]}},
+        ],
+    )
+    assert dom["state"]["tasks"][0]["depends_on"] == []  # untouched
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "deps failed"
+    assert toast["children"][1]["text"] == "dependency cycle: t1 → t2 → t1"

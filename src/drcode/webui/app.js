@@ -22,8 +22,8 @@
  *     broadcasts the transitions);
  *   - the REST control layer (`restClient` over an injectable
  *     transport) — POST /tasks, POST /tasks/{id}/input, hold, cancel,
- *     done, PATCH /tasks/{id} (re-type) — merges every response
- *     summary back into the same list.
+ *     done, PATCH /tasks/{id} (re-type, dependencies) — merges every
+ *     response summary back into the same list.
  *
  * Task ids NEVER travel over the socket: client → server messages are
  * reserved by the server and ignored.
@@ -35,7 +35,9 @@
  *     touches the DOM ONLY through the adapter passed to createState;
  *   mergeTask / taskEvent / selectTask — the task-panel state ops;
  *   restClient(transport) + loadTasks / createTask / sendInput /
- *     setHold / cancelTask / markDone / setKind — the REST control
+ *     setHold / cancelTask / markDone / setKind / setDeps (+ the
+ *     addDep / removeDep wrappers computing the FULL depends_on array
+ *     from the merged summary before the PATCH) — the REST control
  *     layer, transport-injected (browser wiring passes fetchTransport,
  *     the tests a canned mock);
  *   browserDom() — the real-DOM adapter;
@@ -417,6 +419,56 @@
     }
   }
 
+  async function setDeps(state, rest, taskId, deps) {
+    /* PATCH /tasks/{id} {"depends_on": […]} — the FULL replacement
+     * array (the endpoint's contract, shared with the MCP edit_task):
+     * the manager validates existence and cycle-freedom, a 400/409
+     * degrades into an error toast like every other control op. */
+    try {
+      var payload = await rest("PATCH", "/tasks/" + taskId, {
+        depends_on: deps || [],
+      });
+      mergeTask(state, payload.task);
+      var shown = (payload.task.depends_on || [])
+        .map(function (d) { return "#" + d; })
+        .join(", ");
+      state.dom.toast({
+        title: "deps updated",
+        message: "#" + taskId + " depends on " + (shown || "(nothing)"),
+        severity: "information",
+      });
+      return payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "deps failed",
+        message: e.message || String(e),
+      });
+      return null;
+    }
+  }
+
+  function addDep(state, rest, taskId, depId) {
+    /* The picker's add: the full array is recomputed from the merged
+     * summary — self and already-listed ids never reach the PATCH
+     * (the picker filters them out too, this is the belt to the
+     * braces). */
+    var t = state.tasksById[taskId];
+    if (!t || !depId || depId === taskId) { return Promise.resolve(null); }
+    var deps = (t.depends_on || []).slice();
+    if (deps.indexOf(depId) >= 0) { return Promise.resolve(null); }
+    deps.push(depId);
+    return setDeps(state, rest, taskId, deps);
+  }
+
+  function removeDep(state, rest, taskId, depId) {
+    /* The per-row × button: drop ONE id, PATCH the rest. */
+    var t = state.tasksById[taskId];
+    if (!t) { return Promise.resolve(null); }
+    var deps = (t.depends_on || []).filter(function (d) { return d !== depId; });
+    return setDeps(state, rest, taskId, deps);
+  }
+
   // -- the real-DOM adapter ------------------------------------------------------
 
   /* The ONLY place that touches `document`. The element surface is kept
@@ -432,6 +484,9 @@
     var toastsEl = document.getElementById("toasts");
     var tasksEl = document.getElementById("tasks");
     var inputRowEl = document.getElementById("task-input-row");
+    var depsEl = document.getElementById("task-deps");
+    var depsListEl = document.getElementById("task-deps-list");
+    var depAddEl = document.getElementById("task-dep-add");
     var handles = {};
 
     function el(tag, cls, text) {
@@ -458,6 +513,54 @@
       var btn = el("button", "task-op op-" + op, label);
       btn.action = { op: op, task: taskId };
       return btn;
+    }
+
+    function renderDeps(state) {
+      /* The selected task's dependency editor: one row per current
+       * depends_on id (label + a × remove button stamped with the
+       * op action) plus the add-picker — every OTHER task of the
+       * already-loaded list (self and the already-listed deps
+       * excluded), same source as the panel, no extra fetch. */
+      if (!depsListEl) { return; }
+      var t = state.tasksById[state.selected];
+      while (depsListEl.children.length) {
+        depsListEl.removeChild(depsListEl.children[depsListEl.children.length - 1]);
+      }
+      if (t && t.depends_on && t.depends_on.length) {
+        t.depends_on.forEach(function (dep) {
+          var depTask = state.tasksById[dep];
+          var row = el("li", "dep-row");
+          row.appendChild(el("span", "dep-label",
+            "#" + dep + (depTask && depTask.title ? " " + depTask.title : "")));
+          var btn = el("button", "task-op dep-remove", "×");
+          btn.action = { op: "dep-remove", task: t.id, dep: dep };
+          row.appendChild(btn);
+          depsListEl.appendChild(row);
+        });
+      } else {
+        var empty = el("li", "dep-empty", "(no dependencies)");
+        depsListEl.appendChild(empty);
+      }
+      if (depsEl) {
+        depsEl.className = t ? "active" : "";
+      }
+      if (depAddEl) {
+        while (depAddEl.children.length) {
+          depAddEl.removeChild(depAddEl.children[depAddEl.children.length - 1]);
+        }
+        var placeholder = el("option", "", "add dependency…");
+        placeholder.value = "";
+        depAddEl.appendChild(placeholder);
+        if (t) {
+          state.tasks.forEach(function (c) {
+            if (c.id === t.id) { return; }
+            if (t.depends_on && t.depends_on.indexOf(c.id) >= 0) { return; }
+            var opt = el("option", "", "#" + c.id + " " + (c.title || "(untitled)"));
+            opt.value = c.id;
+            depAddEl.appendChild(opt);
+          });
+        }
+      }
     }
 
     function renderTasks(state) {
@@ -492,6 +595,7 @@
       if (inputRowEl) {
         inputRowEl.className = state.selected ? "active" : "";
       }
+      renderDeps(state);
     }
 
     return {
@@ -681,6 +785,32 @@
         }
       });
     }
+    // The deps editor of the selected task: delegated clicks on the
+    // rows' × buttons (action stamps, same discipline as #tasks) and
+    // the add button reading the picker's current value.
+    var depsEl = document.getElementById("task-deps");
+    if (depsEl) {
+      depsEl.addEventListener("click", function (e) {
+        var node = e.target;
+        while (node && node !== depsEl && !node.action) { node = node.parentNode; }
+        if (!node || !node.action) { return; }
+        var a = node.action;
+        if (a.op === "dep-remove" && a.task && a.dep) {
+          removeDep(state, rest, a.task, a.dep);
+        }
+      });
+    }
+    var depAddBtn = document.getElementById("task-dep-add-btn");
+    var depAddSel = document.getElementById("task-dep-add");
+    if (depAddBtn && depAddSel) {
+      depAddBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (state.selected && depAddSel.value) {
+          addDep(state, rest, state.selected, depAddSel.value);
+          depAddSel.value = "";
+        }
+      });
+    }
   }
 
   function boot() {
@@ -709,6 +839,9 @@
     cancelTask: cancelTask,
     markDone: markDone,
     setKind: setKind,
+    setDeps: setDeps,
+    addDep: addDep,
+    removeDep: removeDep,
     selectTask: selectTask,
     mergeTask: mergeTask,
     RestError: RestError,

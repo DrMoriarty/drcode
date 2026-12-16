@@ -292,6 +292,54 @@ async def test_dialog_buttons_return_choice(
     assert await _press(button) is expected
 
 
+async def test_dialog_footer_is_vertical_column_on_the_right() -> None:
+    from textual.containers import Horizontal, Vertical
+    from textual.widgets import Button
+
+    app = DuplicateLaunchApp(_info())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, DuplicateLaunchDialog)
+        footer = screen.query_one("#dl-buttons", Horizontal)
+        column = screen.query_one("#dl-btn-col", Vertical)
+        buttons = list(column.query(Button))
+        # Top to bottom: Kill, Start anyway, Exit — the primary is lowest.
+        assert [b.id for b in buttons] == ["dl-kill", "dl-anyway", "dl-exit"]
+        kill, anyway, exit_ = buttons
+        assert kill.region.y < anyway.region.y < exit_.region.y
+        assert anyway.region.y - kill.region.bottom >= 1  # one blank line apart
+        # The column is flush right inside the footer, Exit flush bottom.
+        assert column.region.right == footer.region.right
+        assert exit_.region.bottom == column.region.bottom
+        # Kill sits above the message rows: the column hugs the right edge,
+        # with free space to its left (nothing else in the footer row).
+        assert column.region.x > footer.region.x
+        # Focus stays on Exit.
+        assert screen.focused is screen.query_one("#dl-exit", Button)
+
+
+async def test_dialog_footer_without_kill_starts_with_anyway() -> None:
+    from textual.containers import Vertical
+    from textual.widgets import Button
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(dld, "kill_supported", lambda: False)
+    try:
+        app = DuplicateLaunchApp(_info())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, DuplicateLaunchDialog)
+            column = screen.query_one("#dl-btn-col", Vertical)
+            buttons = list(column.query(Button))
+            assert [b.id for b in buttons] == ["dl-anyway", "dl-exit"]
+            # No stray blank line above the top button.
+            assert buttons[0].region.y == column.region.y
+    finally:
+        monkeypatch.undo()
+
+
 async def test_dialog_escape_means_exit() -> None:
     app = DuplicateLaunchApp(_info())
     async with app.run_test() as pilot:

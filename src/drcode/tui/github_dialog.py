@@ -28,7 +28,7 @@ from typing import ClassVar
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Vertical
 from textual.reactive import reactive
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, RadioButton, RadioSet, Static
@@ -114,22 +114,34 @@ class GitHubSettingsDialog(ChangedHighlightMixin, ModalScreen[GitHubSetup | None
     }
     #gh-status.ok { color: $success; }
     #gh-status.error { color: $error; }
-    /* Pinned to the bottom of the dialog: even when the content above
-       is clipped/scrolling (short terminal, 2-line error message), the
-       Save button itself is always fully visible. */
+    /* The action footer, the shared standard (the #mc-btn-col look): a
+       vertical column docked to the bottom and right-aligned — the grey
+       esc-hint above, Save as the lowest widget, pressed to the dialog's
+       bottom edge. Even when the content above is clipped or scrolling
+       (short terminal, 2-line error message) Save stays fully visible.
+       Extra buttons join #gh-btn-col: the first sits flush under the
+       hint, the rest get a one-row gap. Like in the reference, the
+       column's block right-alignment is only flush per button when the
+       buttons share one width — give newcomers an explicit one. */
     #gh-buttons {
         dock: bottom;
         height: auto;
         margin-top: 1;
         background: $panel;
     }
-    #gh-save { width: auto; }
     #gh-hint {
-        width: 1fr;
-        padding: 1 0 0 1;
+        width: 100%;
+        content-align: right middle;
         color: $text-disabled;
-        text-align: right;
     }
+    #gh-btn-col {
+        width: 100%;
+        height: auto;
+        align-horizontal: right;
+    }
+    #gh-btn-col Button { width: auto; }
+    #gh-btn-col > Button { margin-top: 1; }
+    #gh-btn-col > Button:first-child { margin-top: 0; }
     """
     )
 
@@ -186,9 +198,10 @@ class GitHubSettingsDialog(ChangedHighlightMixin, ModalScreen[GitHubSetup | None
                     button.value = option is self._initial_interval
                     yield button
             yield Static("", id="gh-status")
-            with Horizontal(id="gh-buttons"):
-                yield Button("Save", variant="primary", id="gh-save")
+            with Vertical(id="gh-buttons"):
                 yield Static("esc — close without saving", id="gh-hint")
+                with Vertical(id="gh-btn-col"):
+                    yield Button("Save", variant="primary", id="gh-save")
 
     def on_mount(self) -> None:
         (self.query_one("#gh-token", Input)).focus()

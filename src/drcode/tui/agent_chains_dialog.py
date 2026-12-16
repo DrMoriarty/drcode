@@ -230,10 +230,26 @@ class AgentChainsScreen(ChangedHighlightMixin, ModalScreen["bool | None"]):
         min-height: 1;
         color: $text-muted;
     }
+    /* The FIXED bottom zone: the grey hint on the left (width 1fr
+       absorbs the rest, pushing the column to the right edge) and the
+       action column on the right — Cancel above Save. Same standard as
+       #mc-btn-col in ModelCatalogScreen. */
     #ac-footer {
         height: auto;
         margin-top: 1;
         align-horizontal: right;
+    }
+    #ac-btn-col {
+        width: auto;
+        height: auto;
+        margin-left: 1;
+    }
+    /* One blank line above Save pushes it a row below Cancel: the
+       primary action is the lowest button, and since #ac-main absorbs
+       the spare height of the dialog, the column (its bottom = Save)
+       sits flush against the dialog's bottom edge. */
+    #ac-btn-col #ac-save {
+        margin-top: 1;
     }
     #ac-hint {
         width: 1fr;
@@ -312,6 +328,9 @@ class AgentChainsScreen(ChangedHighlightMixin, ModalScreen["bool | None"]):
                     )
                     yield _FittingOptionList(id="ac-models")
             yield Static("", id="ac-status")
+            # The FIXED bottom zone: the grey hint on the left, the
+            # action column on the right — Cancel above the primary
+            # Save (Save lowest, one blank row between).
             with Horizontal(id="ac-footer"):
                 yield Static(
                     "esc — close without saving · pick a model on the right, "
@@ -321,8 +340,9 @@ class AgentChainsScreen(ChangedHighlightMixin, ModalScreen["bool | None"]):
                     "reordering: remove and re-add to change the order.",
                     id="ac-hint",
                 )
-                yield Button("Cancel", id="ac-cancel")
-                yield Button("Save", variant="primary", id="ac-save")
+                with Vertical(id="ac-btn-col"):
+                    yield Button("Cancel", id="ac-cancel")
+                    yield Button("Save", variant="primary", id="ac-save")
 
     # -- helpers ------------------------------------------------------------
 

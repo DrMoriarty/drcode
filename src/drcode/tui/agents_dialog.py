@@ -14,7 +14,7 @@ from typing import ClassVar
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
@@ -47,11 +47,16 @@ class AgentsMdDialog(DismissOnClickMixin, ModalScreen[bool]):
     }
     #ag-note { color: $text; margin-bottom: 1; }
     #ag-hint { color: $text-disabled; margin-bottom: 1; }
+    /* The footer follows the #mc-btn-col standard (model_setup_app.py):
+       a vertical button column aligned to the right edge, the primary
+       action at the BOTTOM, one blank row between the buttons. */
     #ag-buttons {
         height: auto;
         margin-top: 1;
+        align-horizontal: right;
     }
-    #ag-buttons Button { width: auto; margin-right: 1; }
+    #ag-buttons Button { width: auto; min-width: 0; }
+    #ag-yes { margin-top: 1; }
     """
 
     def compose(self) -> ComposeResult:
@@ -67,9 +72,9 @@ class AgentsMdDialog(DismissOnClickMixin, ModalScreen[bool]):
                 "(or later refresh) this file. Create it now?",
                 id="ag-hint",
             )
-            with Horizontal(id="ag-buttons"):
-                yield Button("Yes, create", variant="primary", id="ag-yes")
+            with Vertical(id="ag-buttons"):
                 yield Button("No, not now", id="ag-no")
+                yield Button("Yes, create", variant="primary", id="ag-yes")
 
     def action_decline(self) -> None:
         self.dismiss(False)

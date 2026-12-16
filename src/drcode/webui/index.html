@@ -37,6 +37,18 @@
                aria-label="task input text">
         <button id="task-input-send" type="submit">Send</button>
       </div>
+      <div id="task-selected-ops">
+        <select id="task-retype-kind" aria-label="selected task kind">
+          <option value="feature">feature</option>
+          <option value="bug">bug</option>
+          <option value="research">research</option>
+          <option value="idea">idea</option>
+          <option value="goal">goal</option>
+          <option value="milestone">milestone</option>
+        </select>
+        <button id="task-retype" type="button">retype</button>
+        <button id="task-done" type="button">mark done</button>
+      </div>
     </form>
   </aside>
   <main id="timeline" aria-live="polite"></main>

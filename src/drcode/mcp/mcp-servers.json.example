@@ -82,7 +82,7 @@
         "callback_port": 19876,
         "_callback_port_примечание": "необязателен; без него fastmcp берёт случайный свободный порт — но случайный порт нельзя заранее зарегистрировать в IdP, для реального сервера фиксируйте",
         "redirect_uri": "http://127.0.0.1:19876/mcp/oauth/callback",
-        "_redirect_uri_примечание": "необязателен; из него берётся порт (должен совпадать с callback_port). Фактический redirect fastmcp — http://localhost:<callback_port>/callback — именно его регистрируйте в IdP как разрешённый redirect URI"
+        "_redirect_uri_примечание": "необязателен; из него берётся порт (должен совпадать с callback_port). Если задан — фактический redirect флоу СОВПАДАЕТ с ним целиком (scheme, host, port, path), именно его регистрируйте в IdP. Без него fastmcp использует дефолт http://localhost:<callback_port>/callback — тогда регистрируйте в IdP его"
       },
       "tools_allow": [],
       "tools_deny": [],

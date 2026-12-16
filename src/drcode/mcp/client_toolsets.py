@@ -40,7 +40,8 @@ import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Self, TypeVar
+from typing import Any, Self, TypeVar, cast
+from urllib.parse import urlsplit
 
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.toolsets import FilteredToolset, PrefixedToolset, PreparedToolset
@@ -396,23 +397,156 @@ def _import_client_stack(warn: Notify) -> tuple:
     return MCPToolset, Client, StdioTransport, get_default_environment(), OAuth
 
 
+_EXACT_REDIRECT_OAUTH_CLS: Any | None = None
+
+
+def _exact_redirect_oauth_cls() -> Any:
+    """Build (once per process) the fastmcp `OAuth` subclass that pins the
+    flow to a configured `redirect_uri` VERBATIM.
+
+    fastmcp 4.2.5 constructs the redirect URI in `OAuth._bind` as
+    ``http://<callback_host>:<port>/callback`` — the path is hardcoded and
+    the host comes from `callback_host` alone, so a provider whose IdP
+    registration expects e.g. ``http://127.0.0.1:19876/mcp/oauth/callback``
+    gets an authorize request with a redirect the IdP rejects (exact-match
+    contract, RFC 6749 §3.1.2.3). `additional_client_metadata` cannot
+    override it (`redirect_uris` is a duplicate kwarg). The subclass
+    rewrites, after the parent bind:
+
+    - `client_metadata.redirect_uris` — drives BOTH the authorize request
+      and the token exchange (mcp reads `redirect_uris[0]` at flow time);
+    - `_static_client_info.redirect_uris` — what a pre-registered
+      `client_id` presents instead of registering (the IdP validates the
+      requested redirect against it);
+
+    and serves the callback on the URI's own path (fastmcp hardcodes
+    `Route("/callback")` — fastmcp 4.2.5 has no `callback_path` parameter,
+    so `callback_handler` is replicated with the configured path; revisit
+    on fastmcp upgrades). The bind host itself is fastmcp's native
+    `callback_host` parameter, passed by `_build_oauth_provider`.
+    """
+    global _EXACT_REDIRECT_OAUTH_CLS
+    if _EXACT_REDIRECT_OAUTH_CLS is not None:
+        return _EXACT_REDIRECT_OAUTH_CLS
+
+    import anyio
+    from fastmcp.client.auth import OAuth
+    from fastmcp.client.oauth_callback import (
+        OAuthCallbackResult,
+        create_oauth_callback_server,
+    )
+    from mcp.shared.auth import AuthorizationCodeResult
+    from pydantic import AnyHttpUrl
+
+    class ExactRedirectOAuth(OAuth):
+        """`OAuth` whose redirect URI is the configured one, verbatim."""
+
+        def __init__(
+            self, *args: Any, redirect_uri: str | None = None, **kwargs: Any
+        ) -> None:
+            # BEFORE super().__init__: OAuth.__init__ calls self._bind()
+            # when an mcp_url is passed, and _bind reads these.
+            self._redirect_uri_override = redirect_uri
+            self._callback_path = (
+                urlsplit(redirect_uri).path or "/callback" if redirect_uri else None
+            )
+            super().__init__(*args, **kwargs)
+
+        def _bind(self, mcp_url: str) -> None:
+            super()._bind(mcp_url)
+            override = self._redirect_uri_override
+            if not override:
+                return
+            redirect_uri = AnyHttpUrl(override)
+            self.context.client_metadata.redirect_uris = [redirect_uri]
+            if self._static_client_info is not None:
+                self._static_client_info.redirect_uris = [redirect_uri]
+
+        async def callback_handler(self) -> AuthorizationCodeResult:
+            if self._callback_path is None:
+                return await super().callback_handler()
+            # Replication of fastmcp 4.2.5's OAuth.callback_handler with the
+            # one difference that matters here: the route path.
+            result = OAuthCallbackResult()
+            result_ready = anyio.Event()
+            server = create_oauth_callback_server(
+                port=self.redirect_port,
+                host=self._callback_host,
+                callback_path=self._callback_path,
+                server_url=self.mcp_url,
+                result_container=result,
+                result_ready=result_ready,
+            )
+
+            async def serve() -> None:
+                try:
+                    await server.serve()
+                except SystemExit as exc:
+                    # uvicorn exits the process when it cannot bind its port
+                    raise OSError(
+                        "OAuth callback server could not start on "
+                        f"http://{self._callback_host}:{self.redirect_port}; "
+                        "is the port already in use?"
+                    ) from exc
+
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(serve)
+                try:
+                    with anyio.fail_after(self._callback_timeout):
+                        await result_ready.wait()
+                        if result.error:
+                            raise result.error
+                        return AuthorizationCodeResult(
+                            code=cast(str, result.code),
+                            state=result.state,
+                            iss=result.iss,
+                        )
+                except TimeoutError as e:
+                    raise TimeoutError(
+                        f"OAuth callback timed out after "
+                        f"{self._callback_timeout} seconds"
+                    ) from e
+                finally:
+                    server.should_exit = True
+                    await anyio.sleep(0.1)  # graceful shutdown
+                    tg.cancel_scope.cancel()
+            raise AssertionError("unreachable: callback_handler always returns/raises")
+
+    _EXACT_REDIRECT_OAUTH_CLS = ExactRedirectOAuth
+    return ExactRedirectOAuth
+
+
 def _build_oauth_provider(server: McpServerEntry, oauth_cls=None):
     """The fastmcp OAuth client provider for one record (lazy import when
     the caller did not supply the class — the `_import_client_stack`
-    pattern; tests inject fakes here or via the stack)."""
-    if oauth_cls is None:
-        from fastmcp.client.auth import OAuth
+    pattern; tests inject fakes here or via the stack).
 
+    A record with an explicit `redirect_uri` gets the exact-redirect
+    subclass (real fastmcp only — an injected class is a test fake and
+    receives the same kwargs to record), with `callback_host` taken from
+    the URI's host so the local callback server binds to the address the
+    IdP actually redirects to. Without `redirect_uri` the plain fastmcp
+    default is kept untouched.
+    """
+    from fastmcp.client.auth import OAuth
+
+    if oauth_cls is None:
         oauth_cls = OAuth
     oauth = server.oauth
     assert oauth is not None  # callers check before building the provider
-    return oauth_cls(
-        server.url,
-        scopes=oauth.scope,
-        client_id=oauth.client_id,
-        client_secret=oauth.client_secret,
-        callback_port=oauth.callback_port,
-    )
+    kwargs: dict[str, Any] = {
+        "scopes": oauth.scope,
+        "client_id": oauth.client_id,
+        "client_secret": oauth.client_secret,
+        "callback_port": oauth.callback_port,
+    }
+    if oauth.redirect_uri:
+        parts = urlsplit(oauth.redirect_uri)
+        if oauth_cls is OAuth:
+            oauth_cls = _exact_redirect_oauth_cls()
+        kwargs["callback_host"] = parts.hostname
+        kwargs["redirect_uri"] = oauth.redirect_uri
+    return oauth_cls(server.url, **kwargs)
 
 
 def _build_toolset(

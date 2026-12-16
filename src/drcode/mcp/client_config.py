@@ -82,12 +82,13 @@ class McpOAuthConfig(BaseModel):
     registration is not used); `client_secret` is optional. `scope` is the
     space-separated scope string. `callback_port` fixes the local callback
     HTTP server's port (fastmcp picks a random free port when absent);
-    `redirect_uri` is accepted for explicitness and validated for
-    consistency: its port is used as `callback_port` when the latter is
-    absent, and a disagreement between the two is junk (the record is
-    dropped). The path of `redirect_uri` is not forwarded to fastmcp —
-    the provider always redirects to ``http://localhost:<port>/callback``;
-    the field documents/validates what the IdP must be configured for.
+    `redirect_uri` pins the redirect of the flow EXACTLY (scheme, host,
+    port and path — an IdP with a strict exact-match registration rejects
+    anything else): its port is used as `callback_port` when the latter is
+    absent, a disagreement between the two is junk (the record is dropped),
+    and `effective_redirect_uri` returns it verbatim. Without
+    `redirect_uri` the fastmcp default shape is kept:
+    ``http://localhost:<callback_port>/callback``.
 
     Validation is deliberately STRICT inside the block: a half-written
     oauth config silently falling back to "no auth" (or a random port)
@@ -139,9 +140,11 @@ class McpOAuthConfig(BaseModel):
                 parts is None
                 or parts.scheme not in ("http", "https")
                 or not redirect_port
+                or not parts.hostname
             ):
                 raise ValueError(
-                    "'redirect_uri' must be an http(s) URL with an explicit port"
+                    "'redirect_uri' must be an http(s) URL with an explicit "
+                    "port and a host"
                 )
         if (
             redirect_port is not None
@@ -155,11 +158,16 @@ class McpOAuthConfig(BaseModel):
 
     @property
     def effective_redirect_uri(self) -> str | None:
-        """The redirect the flow will actually use (fastmcp's construction):
-        ``http://localhost:<callback_port>/callback`` — None when the port
+        """The redirect the flow will actually use: an explicit
+        `redirect_uri` VERBATIM (the exact-match contract of the IdP —
+        see `_ExactRedirectOAuth` in `client_toolsets.py`); otherwise
+        fastmcp's default construction
+        ``http://localhost:<callback_port>/callback``. None when the port
         is left to fastmcp's random pick (which cannot be pre-registered
         on the IdP side, so fixed ports are recommended for real servers).
         """
+        if self.redirect_uri:
+            return self.redirect_uri
         if self.callback_port is None:
             return None
         return f"http://localhost:{self.callback_port}/callback"

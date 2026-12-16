@@ -375,10 +375,14 @@ pydantic-ai 2.x — фаза 2 вместе с `DeferredLoadingToolset`).
 
 - `client_id` обязателен (динамическая регистрация не используется);
   `client_secret`, `scope`, `callback_port`, `redirect_uri` — необязательны.
-- `redirect_uri` служит для валидации/явности: из него берётся порт, конфликт
-  с `callback_port` — джанк. Фактический redirect fastmcp —
-  `http://localhost:<callback_port>/callback`, именно его регистрируйте в IdP;
-  без `callback_port` берётся случайный свободный порт (заранее не
+- `redirect_uri` служит для валидации И задаёт фактический redirect флоу:
+  из него берётся порт, конфликт с `callback_port` — джанк. Если задан —
+  redirect флоу совпадает с ним ЦЕЛИКОМ (scheme, host, port, path:
+  `http://127.0.0.1:19876/mcp/oauth/callback` остаётся собой), локальный
+  callback-сервер слушает хост и путь этого URI; именно его регистрируйте
+  в IdP. Если не задан — дефолт fastmcp без изменений:
+  `http://localhost:<callback_port>/callback`. Без `callback_port` (и без
+  порта в `redirect_uri`) берётся случайный свободный порт (заранее не
   зарегистрировать — для реальных серверов фиксируйте порт).
 - Браузерный round-trip и локальный callback-сервер открываются при ПЕРВОМ
   использовании ленивой сессии (list_tools/call_tool) — модель ленивости §2.2
@@ -391,4 +395,14 @@ pydantic-ai 2.x — фаза 2 вместе с `DeferredLoadingToolset`).
   аутентифицированный сервер неотлаживаем; значений полей в тексте нет).
 - Вне скоупа остаётся: client-credentials flow, JWT/bearer-минтинг, TUI для
   ввода OAuth-креденшелов, персистентность токенов между ранами.
+- Дополнение (точный redirect): fastmcp 4.2.5 строит redirect как
+  `http://<callback_host>:<port>/callback` — путь захардкожен. Записи с
+  явным `redirect_uri` собираются субклассом `_ExactRedirectOAuth`
+  (`mcp/client_toolsets.py`): после `_bind` переписываются
+  `client_metadata.redirect_uris` (drive'ит и authorize-запрос, и token
+  exchange) и `_static_client_info.redirect_uris` (что предъявляет
+  статический client_id), а `callback_handler` реплицируется с путём из
+  URI (fastmcp хардкодит `Route("/callback")`, параметра `callback_path`
+  нет); bind-хост идёт через родной параметр `callback_host`. На апгрейде
+  fastmcp — перепроверить реплику `callback_handler`.
 

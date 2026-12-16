@@ -529,8 +529,9 @@ def test_oauth_block_accepted_and_parsed() -> None:
     assert oauth.scope == "openid profile mcp.invoke"
     assert oauth.callback_port == 19876
     assert oauth.client_secret is None
-    # The explicit redirect_uri is consistent with callback_port.
-    assert oauth.effective_redirect_uri == "http://localhost:19876/callback"
+    # The explicit redirect_uri is consistent with callback_port and is
+    # the flow's ACTUAL redirect (exact-match contract with the IdP).
+    assert oauth.effective_redirect_uri == "http://127.0.0.1:19876/mcp/oauth/callback"
 
 
 def test_oauth_redirect_uri_derives_callback_port() -> None:
@@ -563,6 +564,22 @@ def test_oauth_minimal_block_only_client_id() -> None:
     assert entry.oauth.effective_redirect_uri is None
 
 
+def test_oauth_default_redirect_unchanged_without_redirect_uri() -> None:
+    # The fastmcp default shape is kept when no redirect_uri is given —
+    # the exact-redirect pinning must not change it.
+    entry = McpServerEntry.model_validate(
+        {
+            "id": "x",
+            "transport": "http",
+            "url": "https://x/mcp",
+            "oauth": {"client_id": "c", "callback_port": 20123},
+        }
+    )
+    assert entry.oauth is not None
+    assert entry.oauth.redirect_uri is None
+    assert entry.oauth.effective_redirect_uri == "http://localhost:20123/callback"
+
+
 @pytest.mark.parametrize(
     "oauth",
     [
@@ -579,6 +596,7 @@ def test_oauth_minimal_block_only_client_id() -> None:
         },
         {"client_id": "c", "redirect_uri": "ftp://x/cb"},  # not http(s)
         {"client_id": "c", "redirect_uri": "https://x/no-port"},  # no port
+        {"client_id": "c", "redirect_uri": "http://:19876/cb"},  # no host
     ],
 )
 def test_junk_oauth_block_drops_record_with_warning(
@@ -668,12 +686,16 @@ class _FakeOAuth:
         client_id=None,
         client_secret=None,
         callback_port=None,
+        callback_host=None,
+        redirect_uri=None,
     ):
         self.mcp_url = mcp_url
         self.scopes = scopes
         self.client_id = client_id
         self.client_secret = client_secret
         self.callback_port = callback_port
+        self.callback_host = callback_host
+        self.redirect_uri = redirect_uri
         _FakeOAuth.last = self
 
 
@@ -745,6 +767,41 @@ def test_oauth_client_secret_reaches_the_provider(
     assert _FakeOAuth.last.client_secret == "s3cret"
 
 
+def test_oauth_redirect_uri_and_host_reach_the_provider(
+    monkeypatch, project_root: Path
+) -> None:
+    # The exact-redirect contract: the provider gets the configured
+    # redirect_uri verbatim and a callback_host matching its host, so the
+    # local callback server binds to the address the IdP redirects to.
+    _patch_stack(monkeypatch)
+    user_config({"servers": [OAUTH_RECORD], "roles": {"coding": ["idp-mcp"]}})
+    mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    provider = _FakeOAuth.last
+    assert provider is not None
+    assert provider.redirect_uri == "http://127.0.0.1:19876/mcp/oauth/callback"
+    assert provider.callback_host == "127.0.0.1"
+
+
+def test_oauth_without_redirect_uri_passes_no_host(
+    monkeypatch, project_root: Path
+) -> None:
+    # Default shape: no redirect_uri → no callback_host/redirect_uri kwargs
+    # reach the provider at all (fastmcp's own defaults stay in force).
+    _patch_stack(monkeypatch)
+    record = {
+        "id": "plain",
+        "transport": "http",
+        "url": "https://x/mcp",
+        "oauth": {"client_id": "c", "callback_port": 20123},
+    }
+    user_config({"servers": [record], "roles": {"coding": ["plain"]}})
+    mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    provider = _FakeOAuth.last
+    assert provider is not None
+    assert provider.redirect_uri is None
+    assert provider.callback_host is None
+
+
 def test_non_oauth_http_record_unchanged_static_headers_path(
     project_root: Path,
 ) -> None:
@@ -786,6 +843,50 @@ def test_oauth_build_with_real_fastmcp_constructs_without_network(
     # The provider bound to the record's URL and fixed callback port.
     assert auth._bound is True
     assert auth.redirect_port == 19876
+
+
+def test_oauth_exact_redirect_with_real_fastmcp(project_root: Path) -> None:
+    # The full exact-redirect contract on the REAL fastmcp subclass: the
+    # metadata (authorize request + token exchange) and the static client
+    # info (pre-registered client) carry the configured URI verbatim, the
+    # callback server binds to its host and serves its path.
+    pytest.importorskip("fastmcp")
+
+    user_config({"servers": [OAUTH_RECORD], "roles": {"coding": ["idp-mcp"]}})
+    toolsets = mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    inner = toolsets[0].wrapped.wrapped.wrapped.wrapped
+    auth = inner.client.transport.auth
+    expected = "http://127.0.0.1:19876/mcp/oauth/callback"
+    assert str(auth.context.client_metadata.redirect_uris[0]) == expected
+    assert auth._static_client_info is not None
+    assert str(auth._static_client_info.redirect_uris[0]) == expected
+    assert auth._callback_host == "127.0.0.1"
+    assert auth._callback_path == "/mcp/oauth/callback"
+    assert auth.redirect_port == 19876
+
+
+def test_oauth_default_shape_with_real_fastmcp(project_root: Path) -> None:
+    # Without redirect_uri the real fastmcp default is untouched: the
+    # plain OAuth class, localhost host, /callback path.
+    pytest.importorskip("fastmcp")
+    from fastmcp.client.auth import OAuth
+
+    record = {
+        "id": "plain",
+        "transport": "http",
+        "url": "https://x/mcp",
+        "oauth": {"client_id": "c", "callback_port": 20123},
+    }
+    user_config({"servers": [record], "roles": {"coding": ["plain"]}})
+    toolsets = mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    inner = toolsets[0].wrapped.wrapped.wrapped.wrapped
+    auth = inner.client.transport.auth
+    assert type(auth) is OAuth  # the plain class, not the exact-redirect one
+    assert auth.context.client_metadata.redirect_uris is not None
+    assert str(auth.context.client_metadata.redirect_uris[0]) == (
+        "http://localhost:20123/callback"
+    )
+    assert auth._callback_host == "localhost"
 
 
 def test_build_oauth_provider_lazy_import_fallback() -> None:

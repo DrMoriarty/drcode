@@ -439,6 +439,52 @@ async def test_dialog_label_click_toggles_enabled(project_root: Path) -> None:
     assert ProjectSettingsStore(project_root).load().github_enabled is True
 
 
+async def test_dialog_footer_is_vertical_right_aligned(project_root: Path) -> None:
+    """The action footer follows the shared standard (the #mc-btn-col
+    look): a vertical column docked to the dialog's bottom and
+    right-aligned — the esc-hint above, Save as the lowest widget,
+    pressed to the dialog's bottom edge."""
+    from textual.containers import Vertical
+    from textual.widget import Widget
+    from textual.widgets import Button, Static
+
+    from drcode.tui.app import DrCodeApp
+    from drcode.tui.github_dialog import GitHubSettingsDialog
+
+    app = DrCodeApp(project_root)
+    async with app.run_test() as pilot:
+        await pilot.press("escape")  # skip the first-start setup dialog
+        await pilot.pause()
+        app.action_change_github()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, GitHubSettingsDialog)
+
+        col = dialog.query_one("#gh-buttons", Vertical)
+        btn_col = dialog.query_one("#gh-btn-col", Vertical)
+        hint = dialog.query_one("#gh-hint", Static)
+        save = dialog.query_one("#gh-save", Button)
+        # The esc-hint sits above the button column; Save is the column's
+        # last (bottom-most) child.
+        assert list(col.children) == [hint, btn_col]
+        assert list(btn_col.children)[-1] is save
+        # Vertical layout: Save directly below the hint, no extra gap.
+        assert save.region.y == hint.region.bottom
+        # The column is right-aligned: Save's and the hint's right edges
+        # are flush with the full-width status line (the dialog's
+        # content edge).
+        status = dialog.query_one("#gh-status", Static)
+        assert save.region.right == hint.region.right == status.region.right
+        # Save fills the docked footer to its bottom edge; nothing in
+        # the dialog extends below Save.
+        assert save.region.bottom == col.region.bottom
+        shell = dialog.query_one("#gh-dialog")
+        for widget in shell.walk_children(Widget):
+            if widget is save:
+                continue
+            assert widget.region.bottom <= save.region.bottom
+
+
 async def test_dialog_escape_saves_nothing(project_root: Path) -> None:
     from drcode.tui.app import DrCodeApp
 

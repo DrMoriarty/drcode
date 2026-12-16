@@ -212,11 +212,13 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
     #wiz-dialog {
         width: 78;
         max-width: 96%;
-        /* Fit the content; on a short terminal the dialog itself scrolls
-           (max-height keeps it inside the screen). */
-        height: auto;
+        /* Fixed height (clamped to the screen): no step-to-step resizing,
+           and the inner flex split is deterministic — #wiz-body takes the
+           remaining space and is the only scrolling area, so #wiz-nav
+           (Next/Back) always stays visible. */
+        height: 40;
         max-height: 92%;
-        overflow-y: auto;
+        overflow-y: hidden;
         padding: 1 2;
         background: $panel;
         border: thick $accent;
@@ -227,12 +229,20 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
         text-style: bold;
         margin-bottom: 1;
     }
-    /* The step content area: no own scrolling — the dialog scrolls as a
-       whole, so the nav row stays right after the content. */
+    /* The step content area: takes the space between the title and the
+       status/nav block and is the only area that scrolls (short
+       terminals, tall steps). */
     #wiz-body {
+        height: 1fr;
+        overflow-y: auto;
+    }
+    .wiz-step {
+        display: none;
+        /* Vertical defaults to 1fr, which would stretch every step to the
+           dialog's full max-height (and force scrolling) even when the
+           step's content is short. */
         height: auto;
     }
-    .wiz-step { display: none; }
     .wiz-step.visible { display: block; }
     .wiz-label {
         width: auto;
@@ -246,7 +256,21 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
         color: $text-disabled;
         margin-top: 1;
     }
-    #wiz-adv { display: none; margin-left: 2; }
+    #wiz-adv {
+        display: none;
+        height: auto;
+        margin-left: 2;
+        /* Compact: each optional field is a label + input on one row. */
+        layout: grid;
+        grid-size: 2;
+        grid-columns: auto 1fr;
+        grid-gutter: 0 1;
+    }
+    /* Center the label vertically against its 3-row input cell. */
+    #wiz-adv .wiz-label {
+        height: 1fr;
+        content-align: left middle;
+    }
     #wiz-adv.visible { display: block; }
     #wiz-status {
         height: auto;
@@ -255,6 +279,10 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
         color: $text-muted;
     }
     #wiz-status.error { color: $error; }
+    /* Status + nav grouped at the end of the dialog (below #wiz-body). */
+    #wiz-bottom {
+        height: auto;
+    }
     #wiz-nav {
         height: auto;
         margin-top: 1;
@@ -269,10 +297,19 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
         text-align: right;
     }
     #wiz-quick-models { height: auto; max-height: 10; margin-bottom: 1; }
+    /* Dynamically mounted step content must size to its content too. */
+    #wiz-roles-list,
+    #wiz-caps-list,
+    #wiz-runtime-list { height: auto; }
     .wiz-role-row { height: auto; margin-bottom: 0; }
     .wiz-role-hint { margin-left: 2; color: $text-disabled; }
     .wiz-role-select { width: 1fr; }
     .wiz-cap-row { height: auto; margin-bottom: 0; }
+    /* Global-limit inputs: compact (a ~6-digit number + padding), so the
+       1fr hint labels next to them stay readable. */
+    #lim-request,
+    #lim-run-tokens,
+    #lim-compaction { width: 12; }
     #wiz-summary {
         height: auto;
         max-height: 24;
@@ -415,14 +452,15 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
                     yield Vertical(id="wiz-runtime-list")
                 with Vertical(classes="wiz-step", id="wiz-step-summary"):
                     yield Static("", id="wiz-summary")
-            yield Static("", id="wiz-status")
-            with Horizontal(id="wiz-nav"):
-                yield Button("Back", id="wiz-back")
-                yield Button("Next", variant="primary", id="wiz-next")
-                yield Static(
-                    "esc — work without a model (ask again next start)",
-                    id="wiz-hint",
-                )
+            with Vertical(id="wiz-bottom"):
+                yield Static("", id="wiz-status")
+                with Horizontal(id="wiz-nav"):
+                    yield Button("Back", id="wiz-back")
+                    yield Button("Next", variant="primary", id="wiz-next")
+                    yield Static(
+                        "esc — work without a model (ask again next start)",
+                        id="wiz-hint",
+                    )
 
     def on_mount(self) -> None:
         self._show_step(_STEPS_PROVIDER)

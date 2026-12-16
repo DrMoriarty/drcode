@@ -22,8 +22,8 @@ neither. Persistent transcripts of PAST nodes are deliberately not
 part of the channel: they are served by ``GET /tasks/{id}/messages``.
 
 Coalescing: the per-connection pump merges the append deltas that pile
-up while it sleeps out the latency window (the COALESCE approach of
-``desktop/server.py``) into one ``block_append`` frame per block, up to
+up while it sleeps out the latency window into one ``block_append``
+frame per block, up to
 ``APPEND_FRAME_MAX_BYTES`` — under a reasoning firehose this is the
 difference between hundreds of WS frames per second and a few large
 ones. Order is strictly preserved; only CONSECUTIVE appends of the

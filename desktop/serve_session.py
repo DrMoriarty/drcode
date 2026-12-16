@@ -19,7 +19,7 @@ The stdout contract of ``drcode serve`` (``run_serve`` in
 are seen, and ``on_exit(code)`` exactly once when the process is reaped.
 The project is passed as the child's ``cwd`` — ``drcode serve`` operates
 on the working directory, so ``--project`` reaches the server this way,
-not through the old ws/pty bridge.
+not through any shell-side bridge.
 """
 
 from __future__ import annotations
@@ -246,9 +246,9 @@ def resolve_payload() -> Path:
 
     Frozen app: <_MEIPASS>/resources/drcode/drcode (datas entry in
     desktop.spec). Dev mode: desktop/resources/drcode/drcode, then
-    dist/drcode/drcode at the repo root. Shared with the legacy PTY
-    path — the resolution rules are identical; the function also exists
-    in ``pty_session.py`` for the historical import path.
+    dist/drcode/drcode at the repo root. Shared by the serve session
+    and the shell (desktop/app.py) — the resolution rules are identical
+    for both.
     """
     exe = "drcode.exe" if sys.platform == "win32" else "drcode"
     candidates: list[Path] = []

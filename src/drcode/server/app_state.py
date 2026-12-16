@@ -704,7 +704,7 @@ async def run_serve(project_root: Path) -> None:
     await site.start()
     port = runner.addresses[0][1]
     # The stdout contract: the spawning process reads the URL and the
-    # token from exactly these two lines (desktop/server.py's pattern).
+    # token from exactly these two lines.
     print(f"drcode serve: http://127.0.0.1:{port}", flush=True)
     print(f"drcode serve: token {ctx.token}", flush=True)
 

@@ -14,8 +14,9 @@ which also generates the icon and runs codesign. The payload location can
 be overridden with DRCODE_PAYLOAD, the icns with DRCODE_DESKTOP_ICNS.
 
 Why the shell is windowed (console=False): pywebview owns the GUI; the
-terminal lives in xterm.js, not in stdout. Any Python traceback still
-reaches the user through the page's boot-error surface / crash dialog.
+webui is served by the payload's own ``drcode serve`` server, not by
+the shell. Any Python traceback still reaches the user through the
+page's boot-error surface / crash dialog.
 """
 import os
 import sys
@@ -28,12 +29,7 @@ VERSION = (ROOT / "version").read_text(encoding="utf-8").strip()
 payload = Path(os.environ.get("DRCODE_PAYLOAD", ROOT / "dist" / "drcode")).resolve()
 exe_name = "drcode.exe" if sys.platform == "win32" else "drcode"
 
-datas = [
-    # LEGACY (--legacy-pty only): the xterm.js client served by
-    # desktop/server.py from web/ next to the frozen modules. The
-    # default serve mode loads the webui from inside the payload.
-    (str(DESKTOP / "web"), "web"),
-]
+datas = []
 
 # pywebview's JS bridge assets (api.js/finish.js/...): pywebview's own
 # PyInstaller hook collects webview/js ONLY on Windows (is_win), so on

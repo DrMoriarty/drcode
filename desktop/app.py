@@ -8,15 +8,9 @@ base URL and the per-run token from its stdout (two flushed lines —
 the contract in :mod:`serve_session`), and loads the bundled web
 client straight from that server. Zero drcode logic lives here.
 
-LEGACY: the previous launch mode — a PTY bridge (``desktop/server.py`` +
-``desktop/pty_session.py``) relaying terminal bytes to an xterm.js page
-served by the shell's own aiohttp server — is kept behind the explicit
-``--legacy-pty`` flag and is scheduled for removal.
-
 Run from the repo root (dev mode)::
 
     uv run --group desktop python desktop/app.py --dev --project /path/to/project
-    uv run --group desktop python desktop/app.py --dev --legacy-pty --project /path
 
 Frozen builds are produced by ``desktop/packaging.py`` (see that module).
 """
@@ -24,14 +18,11 @@ Frozen builds are produced by ``desktop/packaging.py`` (see that module).
 from __future__ import annotations
 
 import argparse
-import asyncio
-import json
 import os
 import subprocess
 import sys
-import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn, Protocol
+from typing import NoReturn, Protocol
 
 try:  # package import (tests) or script import (PyInstaller / dev run)
     from . import fonts as fonts_mod
@@ -41,9 +32,6 @@ except ImportError:  # pragma: no cover - script/frozen entry
     import fonts as fonts_mod  # type: ignore[no-redef]
     import projects as projects_mod  # type: ignore[no-redef]
     from serve_session import ServeSession, resolve_payload  # type: ignore[no-redef]
-
-if TYPE_CHECKING:  # pragma: no cover - typing only (legacy PTY mode)
-    from server import ShellContext
 
 try:
     import webview
@@ -64,18 +52,16 @@ def _exit_process(code: int) -> NoReturn:
     (``webview/util.py:js_bridge_call``) and, once the method returns,
     answers the page from that same thread with a blocking
     ``Window.evaluate_js`` (a semaphore with no timeout). Closing the
-    last tab destroys the window while exactly such a round trip is in
-    flight: term.js calls ``close_window`` from its tab-close handler,
-    and the shell's ``on_clean_exit`` hook additionally calls
-    ``evaluate_js`` from the server thread. The destroyed webview never
-    invokes the completion handler, so those threads wait forever — and
-    interpreter shutdown JOINS non-daemon threads. The GUI loop returns
-    and the app keeps living as a window-less process: it sits in the
-    Dock/tray, ignores the OS quit request and needs a force kill.
+    window while exactly such a round trip is in flight means the
+    destroyed webview never invokes the completion handler, so those
+    threads wait forever — and interpreter shutdown JOINS non-daemon
+    threads. The GUI loop returns and the app keeps living as a
+    window-less process: it sits in the Dock/tray, ignores the OS quit
+    request and needs a force kill.
 
-    Everything the shell owns (PTY sessions, the server loop) is already
-    torn down by ``main`` before this runs, so the leftover threads have
-    nothing left to do — leave hard instead of joining them.
+    Everything the shell owns (the serve process) is already torn down
+    by ``main`` before this runs, so the leftover threads have nothing
+    left to do — leave hard instead of joining them.
     """
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -140,12 +126,12 @@ def _fix_cocoa_cmd_w() -> None:
 
     ``webview.platforms.cocoa.WebKitHost.keyDown_`` intercepts Cmd-W and
     calls ``window.performClose_``, so the keydown never reaches the page
-    and term.js cannot close just the active tab (the macOS convention).
-    The wrapper routes a plain Cmd-W through ``super().keyDown_`` —
-    exactly the path Cmd-T / Cmd+{ already take — where the page's
-    ``maybeCloseTabShortcut`` closes the active tab (and the window once
-    it is the last one). Every other combination, Cmd-Q included, is
-    handed to the original method untouched.
+    and the page cannot give Cmd-W its own meaning (close the active
+    item, not the whole window — the macOS convention). The wrapper
+    routes a plain Cmd-W through ``super().keyDown_`` — the same path
+    every unintercepted combo takes — so the page's own keydown handling
+    decides what Cmd-W means. Every other combination, Cmd-Q included,
+    is handed to the original method untouched.
 
     Works in dev mode and in frozen builds alike: in a PyInstaller bundle
     the pure-python pywebview modules (including this one) live in the
@@ -186,7 +172,7 @@ def _payload_version(payload: Path) -> str | None:
     repo-root ``version``; PyInstaller copies it into the bundle,
     ``drcode.spec``). Frozen payload: the file sits in the payload root —
     next to the bundle executable (PyInstaller < 6 onedir) or under its
-    ``_internal`` data dir (PyInstaller 6 onedir; the legacy onefile
+    ``_internal`` data dir (PyInstaller 6 onedir; the old onefile
     layout unpacks into a temp dir nobody outside can see — the badge
     simply degrades to absent there). Dev run: the repo root, one level
     above ``desktop/app.py``. Anything unreadable -> None; the UI just
@@ -208,7 +194,7 @@ def _payload_version(payload: Path) -> str | None:
 
 
 class _LiveProjectHost(Protocol):
-    """What DesktopApi needs from either launch mode's state holder."""
+    """What DesktopApi needs from the serve session's state holder."""
 
     def live_project(self) -> str | None: ...
 
@@ -223,9 +209,8 @@ class DesktopApi:
     def __init__(
         self, window_holder: dict, ctx: _LiveProjectHost | None, payload: Path
     ) -> None:
-        # ctx is the launch mode's state holder: ServeSession (serve mode)
-        # or ShellContext (legacy PTY mode) — both expose live_project().
-        # None in some direct-bridge unit tests that never touch it.
+        # ctx is the serve session (exposes live_project()); None in
+        # some direct-bridge unit tests that never touch it.
         self._window_holder = window_holder
         self._ctx = ctx
         self._payload = payload
@@ -351,34 +336,6 @@ def set_system_clipboard(text: str) -> bool:
     return False
 
 
-def _serve(ctx: ShellContext, ready: threading.Event) -> None:
-    """Background thread: aiohttp server on its own loop, runs until app exit."""
-    try:  # package-relative import (tests, `python -m desktop`)
-        from .server import run_server
-    except ImportError:  # pragma: no cover - script/frozen entry
-        from server import run_server  # type: ignore[no-redef]
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    ctx.loop = loop
-
-    async def _start() -> str:
-        _runner, base_url = await run_server(ctx)
-        return base_url
-
-    try:
-        base_url = loop.run_until_complete(_start())
-        ctx.base_url = base_url
-    except Exception as exc:  # pragma: no cover  # noqa: BLE001 - report any server failure
-        ctx.startup_error = f"shell server failed to start: {exc}"
-        ready.set()
-        return
-    ready.set()
-    try:
-        loop.run_forever()
-    finally:
-        loop.close()
-
-
 def _main_serve(args: argparse.Namespace, payload: Path) -> int:
     """The default launch mode: the payload as ``drcode serve``, the
     webview on the bundled webui served by it.
@@ -426,8 +383,8 @@ def _main_serve(args: argparse.Namespace, payload: Path) -> int:
     url = f"{base_url}/?token={token}"
     print(f"[desktop] serving on {base_url}, window url ready", flush=True)
 
-    # Recents: one successful launch per shell run (the legacy mode
-    # records per tab-start; here the server is up exactly once).
+    # Recents: one successful launch per shell run (the server is up
+    # exactly once).
     projects_mod.add_recent(project, title=projects_mod.project_title(project))
 
     _fix_frozen_pywebview_js()
@@ -463,87 +420,6 @@ def _main_serve(args: argparse.Namespace, payload: Path) -> int:
     return code if (exited_on_its_own and code is not None and code != 0) else 0
 
 
-def _main_legacy_pty(args: argparse.Namespace, payload: Path) -> int:
-    """The legacy launch mode: the PTY bridge + the shell's own aiohttp
-    server + xterm.js (see desktop/server.py, desktop/pty_session.py).
-    Kept behind --legacy-pty until it is retired for good."""
-    try:  # package-relative import (tests, `python -m desktop`)
-        from .server import ShellContext
-    except ImportError:  # pragma: no cover - script/frozen entry
-        from server import ShellContext  # type: ignore[no-redef]
-
-    ctx = ShellContext(str(payload))
-
-    ready = threading.Event()
-    server_thread = threading.Thread(
-        target=_serve, args=(ctx, ready), daemon=True, name="drcode-desktop-server"
-    )
-    server_thread.start()
-    if not ready.wait(timeout=10) or getattr(ctx, "startup_error", None):
-        raise SystemExit(getattr(ctx, "startup_error", "shell server did not start"))
-
-    url = f"{ctx.base_url}/?token={ctx.token}"
-    if args.project:
-        url += f"&project={args.project}"
-    print(f"[desktop] serving on {ctx.base_url}, window url ready", flush=True)
-
-    _fix_frozen_pywebview_js()
-    _fix_cocoa_cmd_w()
-
-    window_holder: dict = {}
-    api = DesktopApi(window_holder, ctx, payload)
-
-    # Recents: record on every successful launch (called in the server loop).
-    def _record(project: str) -> None:
-        projects_mod.add_recent(project, title=projects_mod.project_title(project))
-
-    ctx.on_project_launched = _record
-
-    window = webview.create_window(
-        APP_TITLE,
-        url=url,
-        js_api=api,
-        width=WINDOW_DEFAULTS["width"],
-        height=WINDOW_DEFAULTS["height"],
-        min_size=WINDOW_DEFAULTS["min_size"],
-        text_select=False,
-    )
-    window_holder["window"] = window
-    print("[desktop] window created, starting GUI loop", flush=True)
-
-    # Clean exit of drcode (code 0) closes ITS tab, not the window; the
-    # window goes away when the last tab is closed (driven from term.js).
-    # The exited event usually reaches the client over its ws — this
-    # evaluate_js hook covers the cases where it does not (reloading page,
-    # detached tab) and is idempotent with the ws path.
-    def _close_tab(tab_id: str) -> None:
-        try:
-            window.evaluate_js(
-                f"window.__drcodeDesktop && window.__drcodeDesktop.closeTab({json.dumps(tab_id)})"
-            )
-        except Exception:  # noqa: BLE001, S110 - window may already be gone
-            pass
-
-    ctx.on_clean_exit = _close_tab
-
-    try:
-        webview.start(debug=os.environ.get("DRCODE_DESKTOP_DEBUG") == "1")
-    except Exception as exc:
-        print(f"[desktop] GUI loop crashed: {exc!r}", flush=True)
-        raise
-    finally:
-        loop = ctx.loop
-        if loop is not None and loop.is_running():
-            try:
-                stop = asyncio.run_coroutine_threadsafe(ctx.stop_all(), loop)
-                stop.result(timeout=3)
-            except Exception:  # noqa: BLE001, S110 - shutdown must not raise
-                pass
-            loop.call_soon_threadsafe(loop.stop)
-        server_thread.join(timeout=3)
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DrCode Desktop shell")
     parser.add_argument(
@@ -559,14 +435,6 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="dev mode: resolve the payload from the repo (dist/ or desktop/resources/)",
     )
-    parser.add_argument(
-        "--legacy-pty",
-        action="store_true",
-        help=(
-            "LEGACY launch mode: the PTY bridge + the shell's own xterm.js page "
-            "instead of `drcode serve` + the bundled webui (scheduled for removal)"
-        ),
-    )
     args = parser.parse_args(argv)
 
     try:
@@ -576,8 +444,6 @@ def main(argv: list[str] | None = None) -> int:
     if not payload.is_file():
         raise SystemExit(f"payload not found: {payload}")
 
-    if args.legacy_pty:
-        return _main_legacy_pty(args, payload)
     return _main_serve(args, payload)
 
 

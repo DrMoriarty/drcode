@@ -32,7 +32,8 @@ Four layers are verified:
 
 - **Management scenarios, via REST-mocked server (W2)** — the control
   layer (``restClient`` + ``loadTasks``/``createTask``/``sendInput``/
-  ``setHold``/``cancelTask``) is driven against a canned transport that
+  ``setHold``/``cancelTask``/``markDone``/``setKind``) is driven against
+  a canned transport that
   imitates the §5 endpoints (``test_server_web.py`` covers the real
   ones): the requests hit the right method/path with the right body,
   every response summary merges back into the panel, and a failed
@@ -131,6 +132,9 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-kind"',
         'id="task-input-text"',
         'id="task-input-send"',
+        'id="task-retype-kind"',
+        'id="task-retype"',
+        'id="task-done"',
     ):
         assert marker in body, marker
 
@@ -146,6 +150,8 @@ async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None
         "sendInput",
         "setHold",
         "cancelTask",
+        "markDone",
+        "setKind",
         "renderTasks",
         "task_status",
     ):
@@ -906,3 +912,117 @@ async def test_select_task_marks_row_selected(tmp_path: Path) -> None:
     assert dom["state"]["selected"] == "t2"
     # The selected row opens the input form (the send row activates).
     assert dom["inputRowClass"] == "active"
+
+
+@requires_node
+async def test_mark_done_hits_the_done_endpoint(tmp_path: Path) -> None:
+    # The §6 done scenario: the hand-finish of the selected task goes to
+    # POST /tasks/{id}/done; the returned summary (already in testing —
+    # research completes right away) merges back into the panel.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks/t1/done$",
+                json_={"task": task_summary_payload("t1", status="testing")},
+            )
+        ],
+        frames=[
+            frame("task_created", task="t1", title="Fix it", kind="bug", origin="rest"),
+        ],
+        ops=[{"op": "markDone", "args": ["t1"]}],
+    )
+    (call,) = dom["calls"]
+    assert call == {"method": "POST", "path": "/tasks/t1/done", "body": None}
+    (row,) = rows_of(dom)
+    assert row["children"][2]["text"] == "testing"
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast information"
+    assert toast["children"][0]["text"] == "task done"
+
+
+@requires_node
+async def test_mark_done_error_degrades_to_error_toast(tmp_path: Path) -> None:
+    # 409 from the server (already completed / a draft): no state
+    # change, the server's message surfaces in an error toast.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks/t1/done$",
+                status=409,
+                json_={"error": "it is already completed"},
+            )
+        ],
+        frames=[
+            frame("task_created", task="t1", title="Fix it", kind="bug", origin="rest"),
+        ],
+        ops=[{"op": "markDone", "args": ["t1"]}],
+    )
+    (row,) = rows_of(dom)
+    assert row["children"][2]["text"] == "queued"  # untouched
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "done failed"
+    assert toast["children"][1]["text"] == "it is already completed"
+
+
+@requires_node
+async def test_set_kind_patches_the_task(tmp_path: Path) -> None:
+    # The re-type scenario: PATCH /tasks/{id} {"kind": …} on a
+    # not-yet-started task; the merged summary carries the new kind.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "PATCH",
+                r"^/tasks/t1$",
+                json_={"task": task_summary_payload("t1", kind="research")},
+            )
+        ],
+        frames=[
+            frame("task_created", task="t1", title="Dig in", kind="bug", origin="rest"),
+        ],
+        ops=[{"op": "setKind", "args": ["t1", "research"]}],
+    )
+    (call,) = dom["calls"]
+    assert call == {
+        "method": "PATCH",
+        "path": "/tasks/t1",
+        "body": {"kind": "research"},
+    }
+    assert dom["state"]["tasks"][0]["kind"] == "research"
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast information"
+    assert toast["children"][0]["text"] == "task re-typed"
+    assert toast["children"][1]["text"] == "#t1 → research"
+
+
+@requires_node
+async def test_set_kind_validation_error_degrades_to_error_toast(
+    tmp_path: Path,
+) -> None:
+    # 400 from the server (unknown kind / the task already started):
+    # the summary stays as it was, the message lands in an error toast.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "PATCH",
+                r"^/tasks/t1$",
+                status=400,
+                json_={"error": "unknown kind 'nope'"},
+            )
+        ],
+        frames=[
+            frame("task_created", task="t1", title="Dig in", kind="bug", origin="rest"),
+        ],
+        ops=[{"op": "setKind", "args": ["t1", "nope"]}],
+    )
+    assert dom["state"]["tasks"][0]["kind"] == "bug"  # untouched
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "retype failed"
+    assert toast["children"][1]["text"] == "unknown kind 'nope'"

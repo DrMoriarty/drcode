@@ -12,7 +12,8 @@
  *   notify / model_status — toasts, the header indicator.
  *
  * W2 — the task control surface (§6 core: list / create / input /
- * hold / cancel; ~80% of the management scenarios). The task panel is
+ * hold / cancel / done / re-type; ~80% of the management scenarios).
+ * The task panel is
  * kept live by TWO independent feeds converging on one reducer:
  *
  *   - the WS task events (task_created / task_status / task_removed)
@@ -20,8 +21,9 @@
  *     queue advance without a refetch (the server's schedule_advance
  *     broadcasts the transitions);
  *   - the REST control layer (`restClient` over an injectable
- *     transport) — POST /tasks, POST /tasks/{id}/input, hold, cancel —
- *     merges every response summary back into the same list.
+ *     transport) — POST /tasks, POST /tasks/{id}/input, hold, cancel,
+ *     done, PATCH /tasks/{id} (re-type) — merges every response
+ *     summary back into the same list.
  *
  * Task ids NEVER travel over the socket: client → server messages are
  * reserved by the server and ignored.
@@ -33,8 +35,9 @@
  *     touches the DOM ONLY through the adapter passed to createState;
  *   mergeTask / taskEvent / selectTask — the task-panel state ops;
  *   restClient(transport) + loadTasks / createTask / sendInput /
- *     setHold / cancelTask — the REST control layer, transport-injected
- *     (browser wiring passes fetchTransport, the tests a canned mock);
+ *     setHold / cancelTask / markDone / setKind — the REST control
+ *     layer, transport-injected (browser wiring passes fetchTransport,
+ *     the tests a canned mock);
  *   browserDom() — the real-DOM adapter;
  *   boot() / connect() — browser-only wiring (WebSocket + reconnect +
  *     form handlers), gated on `window.__DR_NO_AUTOBOOT__` so a JS
@@ -368,6 +371,52 @@
     }
   }
 
+  async function markDone(state, rest, taskId) {
+    /* POST /tasks/{id}/done — the Ctrl+D semantics: the run is aborted,
+     * the task goes to testing (research completes right away); the WS
+     * task_status frames carry the rest of the progression. */
+    try {
+      var payload = await rest("POST", "/tasks/" + taskId + "/done", null);
+      mergeTask(state, payload.task);
+      state.dom.toast({
+        title: "task done",
+        message: "#" + taskId,
+        severity: "information",
+      });
+      return payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "done failed",
+        message: e.message || String(e),
+      });
+      return null;
+    }
+  }
+
+  async function setKind(state, rest, taskId, kind) {
+    /* PATCH /tasks/{id} {"kind": …} — re-type a not-yet-started task
+     * (the MCP set_kind rule: no re-advance, only the queue position
+     * may change). */
+    try {
+      var payload = await rest("PATCH", "/tasks/" + taskId, { kind: kind });
+      mergeTask(state, payload.task);
+      state.dom.toast({
+        title: "task re-typed",
+        message: "#" + taskId + " → " + kind,
+        severity: "information",
+      });
+      return payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "retype failed",
+        message: e.message || String(e),
+      });
+      return null;
+    }
+  }
+
   // -- the real-DOM adapter ------------------------------------------------------
 
   /* The ONLY place that touches `document`. The element surface is kept
@@ -612,6 +661,26 @@
         });
       });
     }
+    // The selected-task panel's lifecycle ops: mark done + re-type.
+    // Both act on `state.selected` (the panel only shows for a selected
+    // task) and degrade into error toasts like every other control op.
+    var doneBtn = document.getElementById("task-done");
+    if (doneBtn) {
+      doneBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (state.selected) { markDone(state, rest, state.selected); }
+      });
+    }
+    var retypeBtn = document.getElementById("task-retype");
+    var retypeKind = document.getElementById("task-retype-kind");
+    if (retypeBtn && retypeKind) {
+      retypeBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (state.selected && retypeKind.value) {
+          setKind(state, rest, state.selected, retypeKind.value);
+        }
+      });
+    }
   }
 
   function boot() {
@@ -638,6 +707,8 @@
     sendInput: sendInput,
     setHold: setHold,
     cancelTask: cancelTask,
+    markDone: markDone,
+    setKind: setKind,
     selectTask: selectTask,
     mergeTask: mergeTask,
     RestError: RestError,

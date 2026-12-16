@@ -85,6 +85,13 @@
  *     post-mutation frames (no polling), and the screen's irreversible
  *     mains (commit / abort / ff) go through the SAME confirm gate —
  *     confirmResolve dispatches the merge-* kinds back into merge.js;
+ *   openSettings / closeSettings / applySettingsFrame — the routing
+ *     seams to the SETTINGS SCREEN (S4), whose logic lives in
+ *     settings.js (window.DRSettings / require("./settings.js")): the
+ *     header "settings" button routes to the six-tab screen, and the
+ *     reducer's settings_changed / goals_changed / principles_changed
+ *     cases patch the open screen from the server's post-mutation
+ *     frames (no polling);
  *
  * Hardening (the interaction-defect pass):
  *
@@ -120,6 +127,20 @@
       if (typeof require === "function") { return require("./merge.js"); }
     } catch (e) { /* not a CommonJS loader — fall through to the window */ }
     return typeof window !== "undefined" ? window.DRMerge : null;
+  })();
+
+  // -- the settings screen (S4) ----------------------------------------------------
+  /* The settings screen lives in settings.js (a sibling module, the
+   * same discipline as merge.js): window.DRSettings in the browser (the
+   * boot shim loads it BEFORE app.js), require("./settings.js") in the
+   * headless harness. app.js hosts the seams: the state slice, the
+   * settings_changed / goals_changed / principles_changed frame cases
+   * of the reducer, the routing helper and the exports. */
+  var settingsMod = (function () {
+    try {
+      if (typeof require === "function") { return require("./settings.js"); }
+    } catch (e) { /* not a CommonJS loader — fall through to the window */ }
+    return typeof window !== "undefined" ? window.DRSettings : null;
   })();
 
   // -- helpers -----------------------------------------------------------------
@@ -168,6 +189,7 @@
       todosReq: 0,
     };
     if (mergeMod) { mergeMod.initMergeState(state); }
+    if (settingsMod) { settingsMod.initSettingsState(state); }
     dom.setConn("connecting");
     return state;
   }
@@ -226,6 +248,20 @@
     // NOT addressed to the block view — handled before the epoch logic.
     if (ev === "merge_state" && mergeMod) {
       return mergeMod.applyMergeFrame(state, frame);
+    }
+    // The settings screen's live feed (S4): settings_changed carries the
+    // fresh masked settings (+ the models projection after a PUT),
+    // goals_changed / principles_changed the fresh registries. Like the
+    // merge/task events they are NOT addressed to the block view —
+    // handled before the epoch logic.
+    if (ev === "settings_changed" && settingsMod) {
+      return settingsMod.applySettingsFrame(state, frame);
+    }
+    if (ev === "goals_changed" && settingsMod) {
+      return settingsMod.applyGoalsFrame(state, frame);
+    }
+    if (ev === "principles_changed" && settingsMod) {
+      return settingsMod.applyPrinciplesFrame(state, frame);
     }
     // Block lifecycle frames are addressed task/epoch/block: frames of a
     // superseded generation (a view_reset the client has not yet seen) are
@@ -334,8 +370,18 @@
 
   function openMergeVia(mod, state, rest, taskId) {
     /* The routing seam to the merge screen (merge.js): a no-op when the
-     * module did not load (the run stream keeps working without it). */
-    if (mod && mod.openMerge) { return mod.openMerge(state, rest, taskId); }
+     * module did not load (the run stream keeps working without it).
+     * Opening re-renders the settings screen too — both are overlays
+     * driven by state.view, the loser must collapse. */
+    var p = mod && mod.openMerge ? mod.openMerge(state, rest, taskId) : Promise.resolve(null);
+    if (state.dom.renderSettings) { state.dom.renderSettings(state); }
+    return p;
+  }
+
+  function openSettingsVia(mod, state, rest) {
+    /* The routing seam to the settings screen (settings.js): a no-op
+     * when the module did not load. */
+    if (mod && mod.openSettings) { return mod.openSettings(state, rest); }
     return Promise.resolve(null);
   }
 
@@ -1090,6 +1136,8 @@
     // The merge screen's adapter (merge.js owns its elements and its
     // renderer; a missing module degrades to a no-op render).
     var mergeAdapter = mergeMod ? mergeMod.mergeDom() : null;
+    // The settings screen's adapter (settings.js, same discipline).
+    var settingsAdapter = settingsMod ? settingsMod.settingsDom() : null;
 
     function el(tag, cls, text) {
       var node = document.createElement(tag);
@@ -1356,6 +1404,9 @@
       renderTodos: renderTodos,
       renderMerge: function (state) {
         if (mergeAdapter) { mergeAdapter.renderMerge(state); }
+      },
+      renderSettings: function (state) {
+        if (settingsAdapter) { settingsAdapter.renderSettings(state); }
       },
     };
   }
@@ -1633,6 +1684,19 @@
         askConfirm(state, kind, taskId);
       });
     }
+    // The settings screen's wiring (its static fields, tab buttons,
+    // save buttons and the delegated clicks of the dynamic lists).
+    if (settingsMod && settingsMod.wireSettings) {
+      settingsMod.wireSettings(state, rest);
+    }
+    // The header entry point into the settings screen.
+    var settingsOpenBtn = document.getElementById("settings-open");
+    if (settingsOpenBtn) {
+      settingsOpenBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        openSettingsVia(settingsMod, state, rest);
+      });
+    }
   }
 
   function trapConfirmFocus(state, e) {
@@ -1736,6 +1800,94 @@
     },
     mergeActions: function (snap) {
       return mergeMod ? mergeMod.mergeActions(snap) : {};
+    },
+    // settings screen (S4 — the logic lives in settings.js)
+    openSettings: function (state, rest) {
+      return openSettingsVia(settingsMod, state, rest);
+    },
+    closeSettings: function (state) {
+      if (settingsMod) { return settingsMod.closeSettings(state); }
+      return state;
+    },
+    setSettingsTab: function (state, tab) {
+      if (settingsMod) { return settingsMod.setSettingsTab(state, tab); }
+      return state;
+    },
+    loadSettings: function (state, rest) {
+      return settingsMod ? settingsMod.loadSettings(state, rest) : Promise.resolve(null);
+    },
+    loadModels: function (state, rest) {
+      return settingsMod ? settingsMod.loadModels(state, rest) : Promise.resolve(null);
+    },
+    loadGoals: function (state, rest) {
+      return settingsMod ? settingsMod.loadGoals(state, rest) : Promise.resolve(null);
+    },
+    loadPrinciples: function (state, rest) {
+      return settingsMod ? settingsMod.loadPrinciples(state, rest) : Promise.resolve(null);
+    },
+    saveSettingsTab: function (state, rest, tab) {
+      return settingsMod
+        ? settingsMod.saveSettingsTab(state, rest, tab)
+        : Promise.resolve(null);
+    },
+    saveModels: function (state, rest) {
+      return settingsMod ? settingsMod.saveModels(state, rest) : Promise.resolve(null);
+    },
+    addSkill: function (state, role, name) {
+      if (settingsMod) { return settingsMod.addSkill(state, role, name); }
+      return state;
+    },
+    removeSkill: function (state, role, name) {
+      if (settingsMod) { return settingsMod.removeSkill(state, role, name); }
+      return state;
+    },
+    startGoalEdit: function (state, goalId) {
+      if (settingsMod) { return settingsMod.startGoalEdit(state, goalId); }
+      return state;
+    },
+    cancelGoalEdit: function (state) {
+      if (settingsMod) { return settingsMod.cancelGoalEdit(state); }
+      return state;
+    },
+    saveGoalEdit: function (state, rest) {
+      return settingsMod ? settingsMod.saveGoalEdit(state, rest) : Promise.resolve(null);
+    },
+    reparentGoal: function (state, rest, goalId, parentId) {
+      return settingsMod
+        ? settingsMod.reparentGoal(state, rest, goalId, parentId)
+        : Promise.resolve(null);
+    },
+    archiveGoal: function (state, rest, goalId) {
+      return settingsMod
+        ? settingsMod.archiveGoal(state, rest, goalId)
+        : Promise.resolve(null);
+    },
+    createGoal: function (state, rest, fields) {
+      return settingsMod
+        ? settingsMod.createGoal(state, rest, fields)
+        : Promise.resolve(null);
+    },
+    startPrincipleEdit: function (state, id) {
+      if (settingsMod) { return settingsMod.startPrincipleEdit(state, id); }
+      return state;
+    },
+    cancelPrincipleEdit: function (state) {
+      if (settingsMod) { return settingsMod.cancelPrincipleEdit(state); }
+      return state;
+    },
+    savePrincipleEdit: function (state, rest) {
+      return settingsMod
+        ? settingsMod.savePrincipleEdit(state, rest)
+        : Promise.resolve(null);
+    },
+    applySettingsFrame: function (state, frame) {
+      return settingsMod ? settingsMod.applySettingsFrame(state, frame) : state;
+    },
+    applyGoalsFrame: function (state, frame) {
+      return settingsMod ? settingsMod.applyGoalsFrame(state, frame) : state;
+    },
+    applyPrinciplesFrame: function (state, frame) {
+      return settingsMod ? settingsMod.applyPrinciplesFrame(state, frame) : state;
     },
     selectTask: selectTask,
     mergeTask: mergeTask,

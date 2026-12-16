@@ -12,6 +12,7 @@
     <span id="title">drcode</span>
     <span id="taskline"></span>
     <span id="model-status"></span>
+    <button id="settings-open" type="button">settings</button>
     <span id="conn" class="conn connecting">connecting…</span>
   </header>
   <aside id="side">
@@ -98,6 +99,184 @@
     </div>
   </aside>
   <main id="timeline" aria-live="polite"></main>
+  <div id="settings-panel" hidden aria-label="settings screen">
+    <div id="settings-head">
+      <span id="settings-title">settings</span>
+      <button id="settings-refresh" type="button">refresh</button>
+      <button id="settings-close" type="button" aria-label="close settings screen">×</button>
+    </div>
+    <div id="settings-tabs">
+      <button id="tab-project" type="button">project</button>
+      <button id="tab-agents" type="button">agents</button>
+      <button id="tab-github" type="button">github / notify</button>
+      <button id="tab-models" type="button">models</button>
+      <button id="tab-goals" type="button">goals</button>
+      <button id="tab-principles" type="button">principles</button>
+    </div>
+    <form id="settings-tab-project" class="settings-pane" hidden>
+      <label class="set-row"><span>completed retention</span>
+        <select id="set-completed_retention">
+          <option value="7">7 days</option>
+          <option value="30">30 days</option>
+          <option value="90">90 days</option>
+          <option value="never">never</option>
+        </select></label>
+      <label class="set-row"><span>verification</span>
+        <select id="set-verification">
+          <option value="tester">tester</option>
+          <option value="none">none</option>
+        </select></label>
+      <label class="set-row"><span>git policy · tester</span>
+        <select id="set-gp-tester">
+          <option value="off">off</option>
+          <option value="local">local</option>
+          <option value="push">push</option>
+        </select></label>
+      <label class="set-row"><span>git policy · research</span>
+        <select id="set-gp-research">
+          <option value="off">off</option>
+          <option value="local">local</option>
+          <option value="push">push</option>
+        </select></label>
+      <label class="set-row"><span>task isolation</span>
+        <select id="set-task_isolation">
+          <option value="off">off</option>
+          <option value="worktree">worktree</option>
+        </select></label>
+      <label class="set-row"><span>agent creates drafts</span>
+        <input id="set-agent_creates_drafts" type="checkbox"></label>
+      <label class="set-row"><span>generate task titles</span>
+        <input id="set-generate_task_titles" type="checkbox"></label>
+      <label class="set-row"><span>max dev rounds</span>
+        <input id="set-max_dev_rounds" type="number" min="1"></label>
+      <label class="set-row"><span>parallel tasks</span>
+        <input id="set-parallel_tasks" type="number" min="1"></label>
+      <label class="set-row"><span>esc abort</span>
+        <select id="set-esc_abort">
+          <option value="double_press">double press</option>
+          <option value="instant">instant</option>
+        </select></label>
+      <button id="settings-save-project" type="button">save</button>
+    </form>
+    <form id="settings-tab-agents" class="settings-pane" hidden>
+      <label class="set-row"><span>subagents · coder</span>
+        <input id="set-subagents_coder" type="number" min="0"></label>
+      <label class="set-row"><span>subagents · researcher</span>
+        <input id="set-subagents_researcher" type="number" min="0"></label>
+      <label class="set-row"><span>web fetch</span>
+        <select id="set-web_fetch_mode">
+          <option value="off">off</option>
+          <option value="allowlist">allowlist</option>
+          <option value="all">all public hosts</option>
+          <option value="unrestricted">unrestricted</option>
+        </select></label>
+      <label class="set-row"><span>web fetch · allow hosts</span>
+        <input id="set-web_fetch_allow_hosts" placeholder="host1, host2"></label>
+      <label class="set-row"><span>web fetch · block hosts</span>
+        <input id="set-web_fetch_block_hosts" placeholder="host1, host2"></label>
+      <label class="set-row"><span>code index</span>
+        <select id="set-code_index_mode">
+          <option value="off">off</option>
+          <option value="on">on</option>
+        </select></label>
+      <label class="set-row"><span>principles mode</span>
+        <select id="set-principles_mode">
+          <option value="auto">auto</option>
+          <option value="on">on</option>
+          <option value="off">off</option>
+        </select></label>
+      <div class="set-row set-block"><span>skills (enabled per role)</span>
+        <ul id="settings-skills" aria-label="enabled skills"></ul>
+        <div class="dep-add-row">
+          <select id="settings-skill-role" aria-label="skill role">
+            <option value="coder">coder</option>
+            <option value="researcher">researcher</option>
+            <option value="tester">tester</option>
+          </select>
+          <input id="settings-skill-name" placeholder="skill name" aria-label="skill name">
+          <button id="settings-skill-add" type="button">add</button>
+        </div></div>
+      <button id="settings-save-agents" type="button">save</button>
+    </form>
+    <form id="settings-tab-github" class="settings-pane" hidden>
+      <label class="set-row"><span>github sync</span>
+        <input id="set-github_enabled" type="checkbox"></label>
+      <label class="set-row"><span>github token</span>
+        <input id="set-github_token" type="password" autocomplete="off"></label>
+      <label class="set-row"><span>github repo</span>
+        <input id="set-github_repo" placeholder="owner/repo"></label>
+      <label class="set-row"><span>sync interval</span>
+        <select id="set-github_sync_interval">
+          <option value="1">1 hour</option>
+          <option value="2">2 hours</option>
+          <option value="4">4 hours</option>
+        </select></label>
+      <label class="set-row"><span>notifications</span>
+        <input id="set-notifications_enabled" type="checkbox"></label>
+      <label class="set-row"><span>ntfy topic</span>
+        <input id="set-ntfy_topic"></label>
+      <button id="settings-save-github" type="button">save</button>
+    </form>
+    <form id="settings-tab-models" class="settings-pane" hidden>
+      <div class="set-row set-block"><span>model slots per role</span>
+        <ul id="settings-model-roles" aria-label="model slots"></ul></div>
+      <div class="set-row set-block"><span>per-role overrides</span>
+        <ul id="settings-role-maps" aria-label="role overrides"></ul></div>
+      <label class="set-row"><span>split giant prompt (compaction)</span>
+        <input id="set-split_giant_prompt" type="checkbox"></label>
+      <button id="settings-save-models" type="button">apply</button>
+    </form>
+    <form id="settings-tab-goals" class="settings-pane" hidden>
+      <div class="set-row set-block"><span>new goal</span>
+        <div class="dep-add-row">
+          <input id="goal-new-title" placeholder="title" aria-label="new goal title">
+          <select id="goal-new-type" aria-label="new goal type">
+            <option value="idea">idea</option>
+            <option value="goal">goal</option>
+            <option value="milestone">milestone</option>
+          </select>
+          <select id="goal-new-parent" aria-label="new goal parent"></select>
+        </div>
+        <input id="goal-new-desc" placeholder="description (optional)" aria-label="new goal description">
+        <button id="goal-create-btn" type="button">create goal</button></div>
+      <div id="goal-editor" class="set-editor" hidden>
+        <span id="goal-edit-title"></span>
+        <label class="set-row"><span>description</span>
+          <textarea id="goal-edit-desc" rows="2"></textarea></label>
+        <label class="set-row"><span>notes</span>
+          <textarea id="goal-edit-notes" rows="4"></textarea></label>
+        <div class="dep-add-row">
+          <select id="goal-edit-parent" aria-label="goal parent"></select>
+          <button id="goal-reparent" type="button">move under</button>
+          <button id="goal-archive" type="button">archive</button>
+        </div>
+        <div class="dep-add-row">
+          <button id="goal-save" type="button">save</button>
+          <button id="goal-edit-cancel" type="button">cancel</button>
+        </div>
+      </div>
+      <ul id="settings-goals" aria-label="goals tree"></ul>
+    </form>
+    <form id="settings-tab-principles" class="settings-pane" hidden>
+      <div id="prin-editor" class="set-editor" hidden>
+        <span id="prin-edit-title"></span>
+        <label class="set-row"><span>body</span>
+          <textarea id="prin-edit-body" rows="6"></textarea></label>
+        <label class="set-row"><span>status</span>
+          <select id="prin-edit-status">
+            <option value="proposed">proposed</option>
+            <option value="accepted">accepted</option>
+            <option value="under_review">under review</option>
+            <option value="deprecated">deprecated</option>
+          </select></label>
+        <div class="dep-add-row">
+          <button id="prin-save" type="button">save</button>
+          <button id="prin-edit-cancel" type="button">cancel</button>
+        </div>
+      </div>
+      <ul id="settings-principles" aria-label="principles"></ul>
+    </form>
+  </div>
   <div id="merge-panel" hidden aria-label="merge screen">
     <div id="merge-head">
       <span id="merge-title">merge</span>
@@ -163,6 +342,13 @@
   // merge.js must evaluate BEFORE app.js (app.js resolves the merge
   // screen through window.DRMerge at load): async=false keeps the
   // insertion order for dynamically inserted scripts.
+  // settings.js must ALSO evaluate before app.js (the settings screen is
+  // resolved through window.DRSettings the same way): async=false keeps
+  // the insertion order.
+  var settingsScript = document.createElement("script");
+  settingsScript.src = "settings.js" + suffix;
+  settingsScript.async = false;
+  document.head.appendChild(settingsScript);
   var mergeScript = document.createElement("script");
   mergeScript.src = "merge.js" + suffix;
   mergeScript.async = false;

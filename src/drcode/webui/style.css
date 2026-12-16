@@ -979,3 +979,256 @@ html, body {
 
 
 #confirm-ok:hover { filter: brightness(1.15); }
+
+/* -- settings screen (S4) ---------------------------------------------------------- */
+
+/* A full-area overlay panel over the timeline (the merge-panel
+ * discipline: the `hidden` attribute wins over any display rule). */
+#settings-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  grid-column: 2;
+  overflow-y: auto;
+  background: var(--bg);
+  padding: 0.8rem 1rem;
+}
+
+#settings-panel[hidden] { display: none; }
+
+#settings-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+#settings-title {
+  font-weight: bold;
+  color: var(--accent);
+  margin-right: auto;
+}
+
+#settings-refresh,
+#settings-close,
+#settings-open {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.45rem;
+  cursor: pointer;
+}
+
+#settings-refresh:hover { color: var(--text); border-color: var(--accent); }
+#settings-close:hover { color: var(--text); border-color: var(--error); }
+#settings-open:hover { color: var(--text); border-color: var(--accent); }
+
+#settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-bottom: 0.7rem;
+}
+
+#settings-tabs button {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.74rem;
+  padding: 0.15rem 0.6rem;
+  cursor: pointer;
+}
+
+#settings-tabs button:hover { color: var(--text); }
+#settings-tabs button.active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.settings-pane[hidden] { display: none; }
+.set-editor[hidden] { display: none; }
+
+.settings-pane {
+  max-width: 34rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.8rem;
+}
+
+.set-row > span:first-child {
+  flex: 0 0 12rem;
+  color: var(--muted);
+}
+
+.set-row input[type="checkbox"] { margin: 0; }
+.set-row input[type="number"] { width: 6rem; }
+
+.set-row input,
+.set-row select,
+.set-row textarea,
+.set-custom-field {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.15rem 0.4rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.set-row textarea { resize: vertical; }
+
+.set-block {
+  flex-direction: column;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.5rem;
+}
+
+.set-block > span:first-child {
+  flex: none;
+  margin-bottom: 0.4rem;
+  font-weight: bold;
+}
+
+.settings-pane button {
+  align-self: flex-start;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.74rem;
+  padding: 0.2rem 0.7rem;
+  cursor: pointer;
+}
+
+.settings-pane button:hover { border-color: var(--accent); }
+
+#settings-skills,
+#settings-model-roles,
+#settings-role-maps,
+#settings-goals,
+#settings-principles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.skill-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+}
+
+.skill-remove {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0 0.35rem;
+  cursor: pointer;
+}
+
+.skill-remove:hover { color: var(--error); border-color: var(--error); }
+
+.set-role-row,
+.set-map-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  flex-wrap: wrap;
+}
+
+.set-role-label {
+  flex: 0 0 10rem;
+  color: var(--muted);
+}
+
+.set-role-row select,
+.set-role-row input,
+.set-map-row select,
+.set-map-row input {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.76rem;
+  padding: 0.1rem 0.35rem;
+}
+
+.set-custom {
+  display: flex;
+  gap: 0.3rem;
+  flex: 1 1 100%;
+}
+
+.set-goal-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+}
+
+.set-goal-row.depth-1 { padding-left: 0.9rem; }
+.set-goal-row.depth-2 { padding-left: 1.8rem; }
+.set-goal-row.depth-3 { padding-left: 2.7rem; }
+.set-goal-row.depth-4 { padding-left: 3.6rem; }
+
+.set-goal-row .set-goal-title {
+  flex: 1 1 auto;
+  word-break: break-word;
+}
+
+.set-goal-ops { display: flex; gap: 0.3rem; }
+
+.set-goal-btn,
+.set-prin-row button {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.7rem;
+  padding: 0 0.45rem;
+  cursor: pointer;
+}
+
+.set-goal-btn:hover,
+.set-prin-row button:hover { color: var(--text); border-color: var(--accent); }
+
+.set-editor {
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  padding: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-bottom: 0.5rem;
+}
+
+#goal-edit-title,
+#prin-edit-title { color: var(--accent); font-weight: bold; }

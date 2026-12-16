@@ -102,11 +102,35 @@ Four layers are verified:
   sends nothing, Escape/cancel dismiss without a request, only an
   explicit confirm issues the POST. No git call exists anywhere in the
   client — REST/WS only.
+
+- **Settings screen (S4, ``webui/settings.js``)** — the six-tab settings
+  surface (project / agents / github / models / goals / principles) over
+  the S1–S3 REST API: the header "settings" button routes to the screen
+  (``openSettings`` fetches all four reads — /settings, /settings/models,
+  /goals, /principles), the tabs are pure client-side switches. Every
+  edit lands in a DRAFT seeded from the loaded dump (one draft for the
+  three ProjectSettings tabs, one for the models tab, one per
+  goal/principle editor); a save diffs the draft against its seed and
+  sends ONLY the changed fields — a one-field PATCH never clobbers the
+  other tabs' settings, the nested git_policy travels whole when either
+  role changed, skills_enabled (a wholesale-replaced mapping) only when
+  the map differs, and a masked secret ("***" in the input) is NEVER
+  echoed back (a typed value is). The models tab saves with one PUT in
+  the TUI-Apply shape (every group travels; slots as null / "custom" /
+  flat "provider/model", custom entries on demand with the masked key
+  kept server-side; a custom slot without model+base_url is refused
+  client-side). Goals: create (POST), edit description/notes, reparent,
+  archive (the registry's only lifecycle exit — no delete); principles:
+  edit body/status, closing without changes sends nothing. Live updates
+  follow the WS frames — settings_changed re-seeds an UNTOUCHED screen
+  (in-progress edits win), goals_changed / principles_changed patch the
+  open lists. Failures degrade into error toasts everywhere.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from collections.abc import AsyncGenerator
@@ -526,6 +550,82 @@ const els = {
   "merge-hunks": new El("ul"),
   "merge-refresh": new El("button"),
   "merge-close": new El("button"),
+  // the settings screen (S4): the panel, the header entry button, the
+  // tab buttons + panes, the static fields per pane, the dynamic
+  // containers and the goal/principle editors
+  "settings-panel": Object.assign(new El("div"), { hidden: true }),
+  "settings-title": new El("span"),
+  "settings-open": new El("button"),
+  "settings-refresh": new El("button"),
+  "settings-close": new El("button"),
+  "tab-project": new El("button"),
+  "tab-agents": new El("button"),
+  "tab-github": new El("button"),
+  "tab-models": new El("button"),
+  "tab-goals": new El("button"),
+  "tab-principles": new El("button"),
+  "settings-tab-project": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-agents": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-github": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-models": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-goals": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-principles": Object.assign(new El("form"), { hidden: true }),
+  "set-completed_retention": Object.assign(new El("select"), { value: "" }),
+  "set-verification": Object.assign(new El("select"), { value: "" }),
+  "set-gp-tester": Object.assign(new El("select"), { value: "" }),
+  "set-gp-research": Object.assign(new El("select"), { value: "" }),
+  "set-task_isolation": Object.assign(new El("select"), { value: "" }),
+  "set-agent_creates_drafts": Object.assign(new El("input"), { checked: false }),
+  "set-generate_task_titles": Object.assign(new El("input"), { checked: false }),
+  "set-max_dev_rounds": Object.assign(new El("input"), { value: "" }),
+  "set-parallel_tasks": Object.assign(new El("input"), { value: "" }),
+  "set-esc_abort": Object.assign(new El("select"), { value: "" }),
+  "settings-save-project": new El("button"),
+  "set-subagents_coder": Object.assign(new El("input"), { value: "" }),
+  "set-subagents_researcher": Object.assign(new El("input"), { value: "" }),
+  "set-web_fetch_mode": Object.assign(new El("select"), { value: "" }),
+  "set-web_fetch_allow_hosts": Object.assign(new El("input"), { value: "" }),
+  "set-web_fetch_block_hosts": Object.assign(new El("input"), { value: "" }),
+  "set-code_index_mode": Object.assign(new El("select"), { value: "" }),
+  "set-principles_mode": Object.assign(new El("select"), { value: "" }),
+  "settings-skills": new El("ul"),
+  "settings-skill-role": Object.assign(new El("select"), { value: "coder" }),
+  "settings-skill-name": Object.assign(new El("input"), { value: "" }),
+  "settings-skill-add": new El("button"),
+  "settings-save-agents": new El("button"),
+  "set-github_enabled": Object.assign(new El("input"), { checked: false }),
+  "set-github_token": Object.assign(new El("input"), { value: "" }),
+  "set-github_repo": Object.assign(new El("input"), { value: "" }),
+  "set-github_sync_interval": Object.assign(new El("select"), { value: "" }),
+  "set-notifications_enabled": Object.assign(new El("input"), { checked: false }),
+  "set-ntfy_topic": Object.assign(new El("input"), { value: "" }),
+  "settings-save-github": new El("button"),
+  "settings-model-roles": new El("ul"),
+  "settings-role-maps": new El("ul"),
+  "set-split_giant_prompt": Object.assign(new El("input"), { checked: false }),
+  "settings-save-models": new El("button"),
+  "settings-goals": new El("ul"),
+  "goal-new-title": Object.assign(new El("input"), { value: "" }),
+  "goal-new-type": Object.assign(new El("select"), { value: "idea" }),
+  "goal-new-parent": Object.assign(new El("select"), { value: "" }),
+  "goal-new-desc": Object.assign(new El("input"), { value: "" }),
+  "goal-create-btn": new El("button"),
+  "goal-editor": Object.assign(new El("div"), { hidden: true }),
+  "goal-edit-title": new El("span"),
+  "goal-edit-desc": Object.assign(new El("textarea"), { value: "" }),
+  "goal-edit-notes": Object.assign(new El("textarea"), { value: "" }),
+  "goal-edit-parent": Object.assign(new El("select"), { value: "" }),
+  "goal-reparent": new El("button"),
+  "goal-archive": new El("button"),
+  "goal-save": new El("button"),
+  "goal-edit-cancel": new El("button"),
+  "settings-principles": new El("ul"),
+  "prin-editor": Object.assign(new El("div"), { hidden: true }),
+  "prin-edit-title": new El("span"),
+  "prin-edit-body": Object.assign(new El("textarea"), { value: "" }),
+  "prin-edit-status": Object.assign(new El("select"), { value: "" }),
+  "prin-save": new El("button"),
+  "prin-edit-cancel": new El("button"),
 };
 
 const docListeners = {};
@@ -545,9 +645,45 @@ const MERGE_ACTION_IDS = [
   "merge-commit", "merge-abort", "merge-ff",
 ];
 
+// The settings screen's tab ids + the static field ids the dump reports.
+const SETTINGS_TABS = [
+  "project", "agents", "github", "models", "goals", "principles",
+];
+const SETTINGS_FIELD_IDS = [
+  "set-completed_retention", "set-verification", "set-gp-tester",
+  "set-gp-research", "set-task_isolation", "set-agent_creates_drafts",
+  "set-generate_task_titles", "set-max_dev_rounds", "set-parallel_tasks",
+  "set-esc_abort", "set-subagents_coder", "set-subagents_researcher",
+  "set-web_fetch_mode", "set-web_fetch_allow_hosts",
+  "set-web_fetch_block_hosts", "set-code_index_mode", "set-principles_mode",
+  "set-github_enabled", "set-github_token", "set-github_repo",
+  "set-github_sync_interval", "set-notifications_enabled", "set-ntfy_topic",
+];
+
 const app = require(process.argv[2]);
 const spec = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 const calls = [];
+
+// Dynamic-element lookup: the settings screen renders its model-slot /
+// role-map inputs fresh on every render — they carry .id stamps and are
+// found over the dynamic containers (the static ones live in `els`).
+const DYNAMIC_ROOTS = [
+  "settings-model-roles", "settings-role-maps",
+  "settings-skills", "settings-goals", "settings-principles",
+];
+function findById(id) {
+  if (els[id]) { return els[id]; }
+  let found = null;
+  for (const root of DYNAMIC_ROOTS) {
+    (function walk(n) {
+      if (found) { return; }
+      if (n.id === id) { found = n; return; }
+      n.children.forEach(walk);
+    })(els[root]);
+    if (found) { return found; }
+  }
+  return null;
+}
 
 // The body runs inside an async IIFE (NOT top-level await: that would
 // make Node ≥22 detect this file as ESM and break the CJS require of
@@ -587,8 +723,15 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 // launches an op WITHOUT awaiting it, `settle` waits for it to finish.
 let pending = null;
 // REST control ops take (state, rest, …); the pure state ops of the
-// panel (selection, summary merge) take (state, …).
-const STATE_OPS = { selectTask: true, mergeTask: true };
+// panel (selection, summary merge, the settings screen's client-side
+// state) take (state, …).
+const STATE_OPS = {
+  selectTask: true, mergeTask: true,
+  setSettingsTab: true, addSkill: true, removeSkill: true,
+  startGoalEdit: true, cancelGoalEdit: true,
+  startPrincipleEdit: true, cancelPrincipleEdit: true,
+  closeSettings: true,
+};
 // The scenario: either frames-then-ops (the common shape) or one
 // interleaved `sequence` of {frame: …} / {op: …} steps.
 const seq = spec.sequence || [
@@ -612,7 +755,28 @@ for (const step of seq) {
     els[step.click].fire("click");
     await tick();
   } else if (step.set !== undefined) {
-    els[step.set.id].value = step.set.value;
+    // Set a field's value AND fire the events the field listens to —
+    // the settings drafts update through the same "input"/"change"
+    // listeners a real browser's typing produces (the merge editor
+    // reads .value directly, so the extra events are a no-op there).
+    // The settings screen renders dynamic inputs (model slots, role
+    // maps) that are NOT in `els` — those are found by their .id over
+    // the dynamic containers.
+    const target = findById(step.set.id);
+    if (!target) { throw new Error("no element for set: " + step.set.id); }
+    target.value = step.set.value;
+    target.fire("input");
+    target.fire("change");
+    await tick();
+  } else if (step.check !== undefined) {
+    // A checkbox interaction: set .checked and fire the change/input
+    // pair (a checkbox has no value semantics in the shim).
+    const target = findById(step.check.id);
+    if (!target) { throw new Error("no element for check: " + step.check.id); }
+    target.checked = step.check.on;
+    target.fire("input");
+    target.fire("change");
+    await tick();
   } else if (step.filter !== undefined) {
     // A filter-control interaction: set the value and fire BOTH events
     // the controls listen to (the search box applies per-keystroke on
@@ -681,6 +845,7 @@ for (const step of seq) {
 function dump(el) {
   return {
     tag: el.tagName,
+    id: el.id || null,
     class: el.className,
     text: el.textContent,
     action: el.action || null,
@@ -748,6 +913,55 @@ process.stdout.write(JSON.stringify({
       hunks: dump(els["merge-hunks"]),
     },
   },
+  settings: {
+    visible: !els["settings-panel"].hidden,
+    title: els["settings-title"].textContent,
+    tabs: SETTINGS_TABS.reduce((acc, t) => {
+      acc[t] = {
+        btn: els["tab-" + t].className,
+        paneVisible: !els["settings-tab-" + t].hidden,
+      };
+      return acc;
+    }, {}),
+    fields: SETTINGS_FIELD_IDS.reduce((acc, id) => {
+      acc[id] = {
+        value: els[id].value === undefined ? null : els[id].value,
+        checked: !!els[id].checked,
+      };
+      return acc;
+    }, {}),
+    skills: dump(els["settings-skills"]),
+    skillAdd: {
+      role: els["settings-skill-role"].value,
+      name: els["settings-skill-name"].value,
+    },
+    modelRoles: dump(els["settings-model-roles"]),
+    roleMaps: dump(els["settings-role-maps"]),
+    split: !!els["set-split_giant_prompt"].checked,
+    goals: dump(els["settings-goals"]),
+    goalCreate: {
+      title: els["goal-new-title"].value,
+      type: els["goal-new-type"].value,
+      parent: els["goal-new-parent"].value,
+      desc: els["goal-new-desc"].value,
+      parentOptions: dump(els["goal-new-parent"]).children.map((o) => o.value),
+    },
+    goalEditor: {
+      visible: !els["goal-editor"].hidden,
+      title: els["goal-edit-title"].textContent,
+      desc: els["goal-edit-desc"].value,
+      notes: els["goal-edit-notes"].value,
+      parent: els["goal-edit-parent"].value,
+      parentOptions: dump(els["goal-edit-parent"]).children.map((o) => o.value),
+    },
+    principles: dump(els["settings-principles"]),
+    prinEditor: {
+      visible: !els["prin-editor"].hidden,
+      title: els["prin-edit-title"].textContent,
+      body: els["prin-edit-body"].value,
+      status: els["prin-edit-status"].value,
+    },
+  },
   state: {
     task: st.task,
     epoch: st.epoch,
@@ -769,6 +983,7 @@ process.stdout.write(JSON.stringify({
     activityEntries: st.activityEntries || [],
     todosTask: st.todosTask || null,
     todos: st.todos || [],
+    settings: st.settings || null,
   },
   calls: calls,
 }));
@@ -3790,3 +4005,753 @@ async def test_merge_file_edit_save_refusal_keeps_editor_open(tmp_path: Path) ->
     fv = dom["merge"]["fileView"]
     assert fv["editor"]["visible"] is True
     assert fv["editor"]["value"] == "still <<<<<<< markers"
+
+
+# -- settings screen (S4) ---------------------------------------------------------------
+
+
+def settings_payload(**over: Any) -> dict[str, Any]:
+    """A masked GET /settings dump: the fields the settings screen edits
+    (the token arrives pre-masked — the server masks a non-empty
+    secret)."""
+    payload: dict[str, Any] = {
+        "completed_retention": "7",
+        "verification": "tester",
+        "git_policy": {"tester": "local", "research": "local"},
+        "task_isolation": "off",
+        "agent_creates_drafts": False,
+        "generate_task_titles": False,
+        "max_dev_rounds": 3,
+        "parallel_tasks": 1,
+        "esc_abort": "double_press",
+        "subagents_coder": 0,
+        "subagents_researcher": 0,
+        "web_fetch_mode": "off",
+        "web_fetch_allow_hosts": [],
+        "web_fetch_block_hosts": [],
+        "code_index_mode": "off",
+        "principles_mode": "auto",
+        "skills_enabled": {"coder": ["review"]},
+        "github_enabled": False,
+        "github_token": "secret-token",
+        "github_repo": "",
+        "github_sync_interval": "1",
+        "notifications_enabled": False,
+        "ntfy_topic": "",
+        "voice_api_key": "",
+    }
+    payload.update(over)
+    return payload
+
+
+def models_payload(**over: Any) -> dict[str, Any]:
+    """A GET /settings/models projection: every role slot unset, no
+    customs, no overrides."""
+    payload: dict[str, Any] = {
+        "slots": {
+            role: None
+            for role in (
+                "coding",
+                "research",
+                "tester",
+                "compaction",
+                "resolver",
+                "subagent",
+            )
+        },
+        "customs": {},
+        "role_max_tokens": {},
+        "role_request_timeout": {},
+        "role_reasoning_effort": {},
+        "split_giant_prompt": False,
+    }
+    payload.update(over)
+    return payload
+
+
+def goal_payload(
+    goal_id: str = "g1", title: str = "Road", **over: Any
+) -> dict[str, Any]:
+    """One goal of the /goals display tree (children nested)."""
+    payload: dict[str, Any] = {
+        "id": goal_id,
+        "title": title,
+        "description": "desc",
+        "notes": "notes",
+        "type": "goal",
+        "status": "active",
+        "parent_id": None,
+        "created_at": None,
+        "updated_at": None,
+        "children": [],
+    }
+    payload.update(over)
+    return payload
+
+
+def principle_payload(pid: str = "0c5910b6", **over: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": pid,
+        "title": "Principle",
+        "body": "rule text",
+        "status": "accepted",
+        "updated_at": None,
+    }
+    payload.update(over)
+    return payload
+
+
+def settings_routes(
+    settings: dict[str, Any] | None = None,
+    models: dict[str, Any] | None = None,
+    goals: list[dict[str, Any]] | None = None,
+    principles: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """The four read routes the open op fetches."""
+    return [
+        route("GET", r"^/settings/models$", json_=models or models_payload()),
+        route("GET", r"^/goals$", json_={"goals": goals or [goal_payload()]}),
+        route(
+            "GET",
+            r"^/principles$",
+            json_={"principles": principles or [principle_payload()]},
+        ),
+        route("GET", r"^/settings$", json_=settings or settings_payload()),
+    ]
+
+
+OPEN_SEQ = [
+    {"op": {"op": "wireForms"}},
+    {"op": {"op": "openSettings"}},
+]
+
+
+def calls_to(dom: dict[str, Any], method: str, path_re: str) -> list[dict[str, Any]]:
+    return [
+        c
+        for c in dom["calls"]
+        if c["method"] == method and re.search(path_re, c["path"])
+    ]
+
+
+async def test_settings_screen_opens_and_renders_all_six_tabs(tmp_path: Path) -> None:
+    dom = run_webui(tmp_path, sequence=OPEN_SEQ, routes=settings_routes())
+    s = dom["settings"]
+    assert s["visible"] is True
+    # The four reads happened, the six tabs exist and only the first
+    # pane is visible.
+    for path in ("/settings", "/settings/models", "/goals", "/principles"):
+        assert calls_to(dom, "GET", f"^{re.escape(path)}$")
+    for tab in ("project", "agents", "github", "models", "goals", "principles"):
+        if tab == "project":
+            assert s["tabs"][tab]["btn"] == "active"
+        else:
+            assert s["tabs"][tab]["btn"] == ""
+        if tab != "project":
+            assert s["tabs"][tab]["paneVisible"] is False
+    assert s["tabs"]["project"]["paneVisible"] is True
+    # The project fields render the loaded dump, the token is masked.
+    assert s["fields"]["set-completed_retention"]["value"] == "7"
+    assert s["fields"]["set-verification"]["value"] == "tester"
+    assert s["fields"]["set-max_dev_rounds"]["value"] == "3"
+    assert s["fields"]["set-gp-tester"]["value"] == "local"
+    # The goals tree and the principles list rendered from the reads.
+    assert "Road" in s["goals"]["children"][0]["children"][0]["text"]
+    assert "Principle" in s["principles"]["children"][0]["children"][0]["text"]
+
+
+async def test_settings_tab_switch(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+        ],
+        routes=settings_routes(),
+    )
+    s = dom["settings"]
+    assert s["tabs"]["agents"]["paneVisible"] is True
+    assert s["tabs"]["agents"]["btn"] == "active"
+    assert s["tabs"]["project"]["paneVisible"] is False
+    # The agents fields render the dump too.
+    assert s["fields"]["set-web_fetch_mode"]["value"] == "off"
+    assert "review" in s["skills"]["children"][0]["children"][0]["text"]
+
+
+async def test_settings_project_patch_sends_only_changed_fields(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"set": {"id": "set-completed_retention", "value": "30"}},
+            {"click": "settings-save-project"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    patches = calls_to(dom, "PATCH", r"^/settings$")
+    assert len(patches) == 1
+    assert patches[0]["body"] == {"completed_retention": "30"}
+    # success toast
+    toast = dom["toasts"][0]
+    assert toast["children"][0]["text"] == "settings saved"
+
+
+async def test_settings_git_policy_patch_carries_both_roles(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"set": {"id": "set-gp-tester", "value": "push"}},
+            {"click": "settings-save-project"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    patch = calls_to(dom, "PATCH", r"^/settings$")[0]["body"]
+    # The nested object travels WHOLE (the server's whole-model merge
+    # would otherwise reset research to its default).
+    assert patch == {"git_policy": {"tester": "push", "research": "local"}}
+
+
+async def test_settings_masked_secret_is_never_sent_back(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"set": {"id": "set-github_repo", "value": "owner/repo"}},
+            {"check": {"id": "set-github_enabled", "on": True}},
+            {"click": "settings-save-github"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    patch = calls_to(dom, "PATCH", r"^/settings$")[0]["body"]
+    # The two changed fields travel, the masked token does not.
+    assert patch == {"github_enabled": True, "github_repo": "owner/repo"}
+    assert "github_token" not in patch
+    # And the "***" sentinel never rides along anywhere.
+    assert "***" not in json.dumps(dom["calls"])
+
+
+async def test_settings_new_secret_value_is_sent(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"set": {"id": "set-github_token", "value": "fresh-token"}},
+            {"click": "settings-save-github"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    patch = calls_to(dom, "PATCH", r"^/settings$")[0]["body"]
+    assert patch == {"github_token": "fresh-token"}
+
+
+async def test_settings_skills_editor_patches_the_wholesale_map(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"set": {"id": "settings-skill-name", "value": "deploy"}},
+            {"click": "settings-skill-add"},
+            {"clickIn": {"id": "settings-skills", "op": "skill-remove"}},
+            {"click": "settings-save-agents"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    # After add (review + deploy) and the removal of the first chip
+    # (review) the draft holds only "deploy".
+    patch = calls_to(dom, "PATCH", r"^/settings$")[0]["body"]
+    assert patch == {"skills_enabled": {"coder": ["deploy"]}}
+
+
+async def test_models_named_slot_put_sends_every_group(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"set": {"id": "slot-coding", "value": "named"}},
+            {"set": {"id": "slot-named-coding", "value": "openai/gpt-5"}},
+            {"click": "settings-save-models"},
+        ],
+        routes=settings_routes()
+        + [route("PUT", r"^/settings/models$", json_=models_payload())],
+    )
+    puts = calls_to(dom, "PUT", r"^/settings/models$")
+    assert len(puts) == 1
+    body = puts[0]["body"]
+    # The TUI-Apply shape: every group travels, slots as the flat
+    # "provider/model" string for the named role, null for the unset.
+    assert body["slots"]["coding"] == "openai/gpt-5"
+    assert body["slots"]["research"] is None
+    assert body["customs"] == {}
+    assert body["role_max_tokens"] == {}
+    assert body["role_reasoning_effort"] == {}
+    assert body["split_giant_prompt"] is False
+    assert "role_request_timeout" not in body
+
+
+async def test_models_custom_slot_requires_entry_then_puts_it(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"set": {"id": "slot-coding", "value": "custom"}},
+            {"click": "settings-save-models"},
+        ],
+        routes=settings_routes(),
+    )
+    # A custom slot without an entry is refused client-side: no PUT,
+    # an error toast instead.
+    assert not calls_to(dom, "PUT", r"^/settings/models$")
+    toast = dom["toasts"][0]
+    assert toast["children"][0]["text"] == "invalid custom model"
+    # Now fill the entry and apply.
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"set": {"id": "slot-coding", "value": "custom"}},
+            {"set": {"id": "custom-model-coding", "value": "my-model"}},
+            {"set": {"id": "custom-base-coding", "value": "https://api.example.com"}},
+            {"click": "settings-save-models"},
+        ],
+        routes=settings_routes()
+        + [route("PUT", r"^/settings/models$", json_=models_payload())],
+    )
+    body = calls_to(dom, "PUT", r"^/settings/models$")[0]["body"]
+    assert body["slots"]["coding"] == "custom"
+    assert body["customs"]["coding"]["model"] == "my-model"
+    assert body["customs"]["coding"]["base_url"] == "https://api.example.com"
+
+
+async def test_settings_changed_frame_updates_untouched_screen(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {
+                "frame": {
+                    "event": "settings_changed",
+                    "origin": "rest",
+                    "settings": settings_payload(verification="none"),
+                }
+            },
+        ],
+        routes=settings_routes(),
+    )
+    # An untouched screen re-seeds from the frame: the fresh values
+    # render, the fresh secret re-masks.
+    assert dom["settings"]["fields"]["set-verification"]["value"] == "none"
+    assert dom["settings"]["fields"]["set-github_token"]["value"] == "***"
+
+
+async def test_settings_changed_frame_keeps_in_progress_edits(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"set": {"id": "set-completed_retention", "value": "30"}},
+            {
+                "frame": {
+                    "event": "settings_changed",
+                    "origin": "rest",
+                    "settings": settings_payload(completed_retention="90"),
+                }
+            },
+        ],
+        routes=settings_routes(),
+    )
+    # The user's edit wins over the external change (it lands on save).
+    assert dom["settings"]["fields"]["set-completed_retention"]["value"] == "30"
+
+
+async def test_goals_changed_frame_updates_the_open_screen(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {
+                "frame": {
+                    "event": "goals_changed",
+                    "origin": "rest",
+                    "goals": [
+                        goal_payload("g1", children=[goal_payload("g2", "Beta")])
+                    ],
+                }
+            },
+        ],
+        routes=settings_routes(),
+    )
+    rows = dom["settings"]["goals"]["children"]
+    assert len(rows) == 2
+    assert (
+        "g1" in rows[0]["children"][0]["text"]
+        and "Road" in rows[0]["children"][0]["text"]
+    )
+    assert rows[1]["class"] == "set-goal-row depth-1"
+
+
+async def test_principles_changed_frame_updates_the_open_screen(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {
+                "frame": {
+                    "event": "principles_changed",
+                    "origin": "rest",
+                    "principles": [
+                        principle_payload("p1"),
+                        principle_payload("p2", status="deprecated"),
+                    ],
+                }
+            },
+        ],
+        routes=settings_routes(),
+    )
+    rows = dom["settings"]["principles"]["children"]
+    assert len(rows) == 2
+    assert "deprecated" in rows[1]["children"][1]["text"]
+
+
+async def test_goal_create_posts_and_refetches_the_tree(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["goals"]}},
+            {"set": {"id": "goal-new-title", "value": "Roadmap"}},
+            {"set": {"id": "goal-new-type", "value": "goal"}},
+            {"click": "goal-create-btn"},
+        ],
+        routes=[
+            route("GET", r"^/settings/models$", json_=models_payload()),
+            route(
+                "GET",
+                r"^/goals$",
+                json_={"goals": [goal_payload(), goal_payload("g9", "Roadmap")]},
+            ),
+            route("GET", r"^/principles$", json_={"principles": []}),
+            route("GET", r"^/settings$", json_=settings_payload()),
+            route(
+                "POST",
+                r"^/goals$",
+                status=201,
+                json_=goal_payload("g9", "Roadmap"),
+            ),
+        ],
+    )
+    posts = calls_to(dom, "POST", r"^/goals$")
+    assert len(posts) == 1
+    assert posts[0]["body"] == {"title": "Roadmap", "type": "goal"}
+    # The registry is refetched after the create (the display tree is
+    # the source the rows render from) and the new goal appears.
+    assert len(calls_to(dom, "GET", r"^/goals$")) == 2
+    rows = dom["settings"]["goals"]["children"]
+    assert any("g9" in r["children"][0]["text"] for r in rows)
+
+
+async def test_goal_edit_saves_description_and_notes(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["goals"]}},
+            {"clickIn": {"id": "settings-goals", "op": "goal-edit"}},
+            {"set": {"id": "goal-edit-desc", "value": "New desc"}},
+            {"set": {"id": "goal-edit-notes", "value": "New notes"}},
+            {"click": "goal-save"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/goals/g1$", json_=goal_payload("g1"))],
+    )
+    patch = calls_to(dom, "PATCH", r"^/goals/g1$")[0]["body"]
+    assert patch == {"description": "New desc", "notes": "New notes"}
+    # The editor closed after the save.
+    assert dom["settings"]["goalEditor"]["visible"] is False
+
+
+async def test_goal_editor_seeds_and_closes_without_patch(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["goals"]}},
+            {"clickIn": {"id": "settings-goals", "op": "goal-edit"}},
+        ],
+        routes=settings_routes(),
+    )
+    ge = dom["settings"]["goalEditor"]
+    assert ge["visible"] is True
+    assert ge["title"].startswith("#g1")
+    assert ge["desc"] == "desc"
+    assert ge["notes"] == "notes"
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["goals"]}},
+            {"clickIn": {"id": "settings-goals", "op": "goal-edit"}},
+            {"click": "goal-edit-cancel"},
+        ],
+        routes=settings_routes(),
+    )
+    assert dom["settings"]["goalEditor"]["visible"] is False
+    assert not calls_to(dom, "PATCH", r"^/goals/")
+
+
+async def test_goal_reparent_and_archive_patch(tmp_path: Path) -> None:
+    tree = [goal_payload("g1", children=[goal_payload("g2", "Beta")])]
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["goals"]}},
+            {"clickIn": {"id": "settings-goals", "op": "goal-edit"}},
+            {"set": {"id": "goal-edit-parent", "value": "g2"}},
+            {"click": "goal-reparent"},
+            {"click": "goal-archive"},
+        ],
+        routes=settings_routes(goals=tree)
+        + [route("PATCH", r"^/goals/g1$", json_=goal_payload("g1"))],
+    )
+    patches = calls_to(dom, "PATCH", r"^/goals/g1$")
+    assert patches[0]["body"] == {"parent_id": "g2"}
+    # Archiving IS the lifecycle exit — the registry has no delete.
+    assert patches[1]["body"] == {"status": "archived"}
+
+
+async def test_principle_edit_saves_body_and_status(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["principles"]}},
+            {"clickIn": {"id": "settings-principles", "op": "prin-edit"}},
+            {"set": {"id": "prin-edit-body", "value": "new body"}},
+            {"set": {"id": "prin-edit-status", "value": "deprecated"}},
+            {"click": "prin-save"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/principles/0c5910b6$", json_=principle_payload())],
+    )
+    patch = calls_to(dom, "PATCH", r"^/principles/0c5910b6$")[0]["body"]
+    # Only the changed fields travel.
+    assert patch == {"body": "new body", "status": "deprecated"}
+    assert dom["settings"]["prinEditor"]["visible"] is False
+
+
+async def test_principle_save_without_changes_sends_no_patch(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["principles"]}},
+            {"clickIn": {"id": "settings-principles", "op": "prin-edit"}},
+            {"click": "prin-save"},
+        ],
+        routes=settings_routes(),
+    )
+    assert not calls_to(dom, "PATCH", r"^/principles/")
+    assert dom["settings"]["prinEditor"]["visible"] is False
+
+
+async def test_settings_open_failure_degrades_into_error_toast(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ,
+        routes=[
+            route("GET", r"^/settings/models$", json_=models_payload()),
+            route("GET", r"^/goals$", json_={"goals": []}),
+            route("GET", r"^/principles$", json_={"principles": []}),
+            route("GET", r"^/settings$", status=500, json_={"error": "boom"}),
+        ],
+    )
+    # The screen still opens (the failed read degrades into a toast).
+    assert dom["settings"]["visible"] is True
+    toast = dom["toasts"][0]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "settings failed"
+
+
+async def test_settings_save_error_degrades_into_error_toast(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"set": {"id": "set-completed_retention", "value": "30"}},
+            {"click": "settings-save-project"},
+        ],
+        routes=settings_routes()
+        + [
+            route(
+                "PATCH",
+                r"^/settings$",
+                status=400,
+                json_={"error": "unknown settings field(s): x"},
+            )
+        ],
+    )
+    toast = dom["toasts"][0]
+    assert toast["children"][0]["text"] == "save failed"
+    assert "unknown settings field" in toast["children"][1]["text"]
+    # The edit survives the refusal (the field keeps the typed value).
+    assert dom["settings"]["fields"]["set-completed_retention"]["value"] == "30"
+
+
+async def test_settings_close_returns_to_the_run_view(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "closeSettings"}},
+        ],
+        routes=settings_routes(),
+    )
+    assert dom["settings"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+
+
+async def test_opening_merge_collapses_the_settings_screen(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "openMerge", "args": ["t1"]}},
+        ],
+        routes=settings_routes()
+        + [route("GET", r"^/tasks/t1/merge$", json_=merge_snapshot("t1"))],
+    )
+    assert dom["settings"]["visible"] is False
+    assert dom["merge"]["visible"] is True
+
+
+async def test_settings_js_served(client: TestClient) -> None:
+    resp = await client.get("/settings.js", params={"token": TOKEN})
+    assert resp.status == 200
+    assert "javascript" in resp.content_type
+    body = await resp.text()
+    for marker in (
+        "initSettingsState",
+        "openSettings",
+        "closeSettings",
+        "saveSettingsTab",
+        "saveModels",
+        "applySettingsFrame",
+        "applyGoalsFrame",
+        "applyPrinciplesFrame",
+        "settings_changed",
+        "goals_changed",
+        "principles_changed",
+        "SECRET_MASK",
+    ):
+        assert marker in body, marker
+
+
+async def test_settings_js_without_token_is_401(client: TestClient) -> None:
+    resp = await client.get("/settings.js")
+    assert resp.status == 401
+
+
+async def test_index_carries_the_settings_screen(client: TestClient) -> None:
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        'id="settings-panel"',
+        'id="settings-open"',
+        'id="settings-refresh"',
+        'id="settings-close"',
+        'id="tab-project"',
+        'id="tab-agents"',
+        'id="tab-github"',
+        'id="tab-models"',
+        'id="tab-goals"',
+        'id="tab-principles"',
+        'id="settings-tab-project"',
+        'id="settings-tab-agents"',
+        'id="settings-tab-github"',
+        'id="settings-tab-models"',
+        'id="settings-tab-goals"',
+        'id="settings-tab-principles"',
+        # the project tab's fields
+        'id="set-completed_retention"',
+        'id="set-verification"',
+        'id="set-gp-tester"',
+        'id="set-task_isolation"',
+        'id="set-agent_creates_drafts"',
+        # the agents tab
+        'id="set-subagents_coder"',
+        'id="set-web_fetch_mode"',
+        'id="set-code_index_mode"',
+        'id="set-principles_mode"',
+        'id="settings-skills"',
+        # github / notifications
+        'id="set-github_enabled"',
+        'id="set-github_token"',
+        'id="set-ntfy_topic"',
+        # models
+        'id="settings-model-roles"',
+        'id="settings-role-maps"',
+        'id="set-split_giant_prompt"',
+        # goals + principles
+        'id="settings-goals"',
+        'id="goal-new-title"',
+        'id="goal-editor"',
+        'id="settings-principles"',
+        'id="prin-editor"',
+    ):
+        assert marker in body, marker
+
+
+async def test_app_js_carries_the_settings_surface(client: TestClient) -> None:
+    resp = await client.get("/app.js", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        "openSettings",
+        "closeSettings",
+        "setSettingsTab",
+        "renderSettings",
+        "applySettingsFrame",
+        "applyGoalsFrame",
+        "applyPrinciplesFrame",
+        "settings_changed",
+        "goals_changed",
+        "principles_changed",
+        "DRSettings",
+    ):
+        assert marker in body, marker

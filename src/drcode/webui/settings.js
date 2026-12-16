@@ -1,0 +1,1317 @@
+/* drcode web client — the settings screen (S4), the HTTP counterpart of
+ * the TUI project-settings dialogs over the S1–S3 REST surface:
+ *
+ *   GET   /settings              — the full ProjectSettings dump, secrets
+ *                                  (github_token / voice_api_key) masked
+ *                                  to "***"
+ *   PATCH /settings              — a PARTIAL update: only the fields the
+ *                                  user actually changed travel in the
+ *                                  body (the server merges over the live
+ *                                  settings and validates as a whole)
+ *   GET   /settings/models       — the per-role model slots + customs
+ *                                  (api_key masked) + the role overrides
+ *   PUT   /settings/models       — the TUI-dialog Apply shape: every
+ *                                  group present in the body REPLACES
+ *                                  its stored counterpart
+ *   GET/POST /goals, PATCH /goals/{id}      — the goals registry
+ *   GET /principles, PATCH /principles/{id} — the principles registry
+ *
+ * The screen is organized as SIX tabs (project / agents / github /
+ * models / goals / principles); every tab saves through exactly one
+ * endpoint call above. Live updates follow the server's WS frames —
+ * settings_changed (its payload carries the fresh masked settings and,
+ * for a models PUT, the models projection), goals_changed (the display
+ * tree) and principles_changed (the listing) patch the screen in place,
+ * NO polling anywhere.
+ *
+ * Editing model — one draft per surface:
+ *
+ *   - the three settings tabs share ONE draft seeded from the GET dump
+ *     (secrets stay masked in the draft); every input listener writes
+ *     back into it, every render fills the fields FROM it, so a
+ *     re-render (a frame, a tab switch) never clobbers typing;
+ *   - a save diffs the draft against its seed and sends ONLY the
+ *     changed fields — the PATCH form of one tab never clobbers the
+ *     fields of the other tabs (and a masked secret is NEVER echoed
+ *     back: "***" in an input is the GET sentinel, not a value);
+ *   - the models tab has its own draft (slots as "unset"/"custom"/
+ *     "named:provider/model" strings + full custom entries with the
+ *     masked key) and saves with one PUT carrying every group — the
+ *     exact draft shape the TUI dialog applies;
+ *   - the goal/principle editors are one static block each, seeded on
+ *     open (state.settings.goalDraft / prinDraft) and diffed on save.
+ *
+ * A save re-seeds the drafts from the response (the authoritative fresh
+ * masked dump); a settings_changed frame arriving while the user is
+ * mid-edit updates the underlying data but deliberately leaves the
+ * drafts alone — the user's typing wins until save or refresh.
+ *
+ * The screen keeps the webui disciplines (the same ones merge.js lives
+ * by): the DOM is touched ONLY through the settingsDom() adapter with
+ * the minimal element surface the headless tests shim; every op claims
+ * an in-flight key (app.js's opClaim semantics, helpers duplicated —
+ * app.js requires THIS module, never the reverse); a failed request
+ * degrades into an error toast; superseded loads are discarded by
+ * request ordinals.
+ *
+ * Structure:
+ *   initSettingsState(state)         — the screen's state slice
+ *   openSettings / closeSettings     — the routing (state.view = "settings")
+ *   setSettingsTab(state, tab)       — the tab switch (pure client-side)
+ *   loadSettings / loadModels /      — the read surface (one ordinal per
+ *   loadGoals / loadPrinciples         resource)
+ *   saveSettingsTab(state, rest, tab)— the PATCH (diffed draft → 400s
+ *                                      degrade into toasts)
+ *   saveModels(state, rest)          — the PUT (validated draft)
+ *   addSkill / removeSkill           — the skills_enabled editor
+ *   startGoalEdit / saveGoalEdit /   — the goal editor + create +
+ *   reparentGoal / archiveGoal /       reparent / archive (PATCHes)
+ *   createGoal / cancelGoalEdit
+ *   startPrincipleEdit /             — the principle editor (body/status)
+ *   savePrincipleEdit / cancelPrincipleEdit
+ *   applySettingsFrame /             — the three WS frame reducers
+ *   applyGoalsFrame /
+ *   applyPrinciplesFrame
+ *   settingsDom()                    — the real-DOM adapter (renderSettings)
+ *   wireSettings(state, rest)        — the browser wiring (listeners)
+ */
+
+(function () {
+  "use strict";
+
+  // -- helpers -----------------------------------------------------------------
+
+  /* Same tiny element factory as app.js's — duplicated, not imported:
+   * app.js requires THIS module, so this file must never require back. */
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) { node.className = cls; }
+    if (text) { node.textContent = text; }
+    return node;
+  }
+
+  /* The in-flight guard, same semantics as app.js (per-op keys on the
+   * shared state.inflight map). */
+  function opClaim(state, key) {
+    if (!state.inflight) { state.inflight = {}; }
+    if (state.inflight[key]) { return false; }
+    state.inflight[key] = true;
+    return true;
+  }
+
+  function opRelease(state, key) {
+    if (state.inflight) { delete state.inflight[key]; }
+  }
+
+  function toast(state, severity, title, message) {
+    state.dom.toast({ severity: severity, title: title, message: message || "" });
+  }
+
+  // -- the static field tables ---------------------------------------------------
+
+  var SECRET_MASK = "***";
+  var ROLES = ["coding", "research", "tester", "compaction", "resolver", "subagent"];
+  var SKILL_ROLES = ["coder", "researcher", "tester"];
+  var EFFORTS = ["minimal", "low", "medium", "high", "off"];
+  var GOAL_TYPES = ["idea", "goal", "milestone"];
+
+  /* The three ProjectSettings tabs: id → draft key (dotted for the
+   * nested git_policy), kind → the value codec. The models tab, the
+   * skills editor and the goal/principle editors render dynamically
+   * (see the renderers) — they are not part of this table. */
+  var TAB_FIELDS = {
+    project: [
+      { id: "set-completed_retention", key: "completed_retention", kind: "text" },
+      { id: "set-verification", key: "verification", kind: "text" },
+      { id: "set-gp-tester", key: "git_policy.tester", kind: "text" },
+      { id: "set-gp-research", key: "git_policy.research", kind: "text" },
+      { id: "set-task_isolation", key: "task_isolation", kind: "text" },
+      { id: "set-agent_creates_drafts", key: "agent_creates_drafts", kind: "bool" },
+      { id: "set-generate_task_titles", key: "generate_task_titles", kind: "bool" },
+      { id: "set-max_dev_rounds", key: "max_dev_rounds", kind: "num" },
+      { id: "set-parallel_tasks", key: "parallel_tasks", kind: "num" },
+      { id: "set-esc_abort", key: "esc_abort", kind: "text" },
+    ],
+    agents: [
+      { id: "set-subagents_coder", key: "subagents_coder", kind: "num" },
+      { id: "set-subagents_researcher", key: "subagents_researcher", kind: "num" },
+      { id: "set-web_fetch_mode", key: "web_fetch_mode", kind: "text" },
+      { id: "set-web_fetch_allow_hosts", key: "web_fetch_allow_hosts", kind: "hosts" },
+      { id: "set-web_fetch_block_hosts", key: "web_fetch_block_hosts", kind: "hosts" },
+      { id: "set-code_index_mode", key: "code_index_mode", kind: "text" },
+      { id: "set-principles_mode", key: "principles_mode", kind: "text" },
+    ],
+    github: [
+      { id: "set-github_enabled", key: "github_enabled", kind: "bool" },
+      { id: "set-github_token", key: "github_token", kind: "secret" },
+      { id: "set-github_repo", key: "github_repo", kind: "text" },
+      { id: "set-github_sync_interval", key: "github_sync_interval", kind: "text" },
+      { id: "set-notifications_enabled", key: "notifications_enabled", kind: "bool" },
+      { id: "set-ntfy_topic", key: "ntfy_topic", kind: "text" },
+    ],
+  };
+
+  function allDefs() {
+    return TAB_FIELDS.project.concat(TAB_FIELDS.agents, TAB_FIELDS.github);
+  }
+
+  function draftGet(src, def) {
+    var key = def.key;
+    if (key.indexOf("git_policy.") === 0) {
+      return src && src.git_policy ? src.git_policy[key.slice(11)] : undefined;
+    }
+    return src ? src[key] : undefined;
+  }
+
+  function dumpGet(dump, key) {
+    /* The same dotted-key read against a raw API dump. */
+    if (key.indexOf("git_policy.") === 0) {
+      return dump && dump.git_policy ? dump.git_policy[key.slice(11)] : undefined;
+    }
+    return dump ? dump[key] : undefined;
+  }
+
+  function draftSet(dst, def, value) {
+    var key = def.key;
+    if (key.indexOf("git_policy.") === 0) {
+      if (!dst.git_policy) { dst.git_policy = {}; }
+      dst.git_policy[key.slice(11)] = value;
+      return;
+    }
+    dst[key] = value;
+  }
+
+  /* The canonical form a diff compares: numbers through Number (an
+   * empty / junk input counts as UNCHANGED — the int fields have no
+   * "cleared" state on the server), host lists as arrays, booleans
+   * strict. */
+  function canon(kind, v) {
+    if (kind === "bool") { return !!v; }
+    if (kind === "num") {
+      var n = typeof v === "number" ? v : parseInt(v, 10);
+      return isNaN(n) ? null : n;
+    }
+    if (kind === "hosts") {
+      return String(v == null ? "" : v)
+        .split(",").map(function (s) { return s.trim(); })
+        .filter(function (s) { return !!s; });
+    }
+    return String(v == null ? "" : v);
+  }
+
+  function eq(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+
+  function copy(v) {
+    return JSON.parse(JSON.stringify(v === undefined ? null : v));
+  }
+
+  // -- state ---------------------------------------------------------------------
+
+  function initSettingsState(state) {
+    if (state.settings) { return state; }
+    state.settings = {
+      tab: "project",
+      loaded: false,
+      settings: null,        // the masked ProjectSettings dump
+      models: null,          // the GET /settings/models projection
+      goals: [],             // the goals display tree
+      principles: [],        // the principles listing
+      draft: null,           // the three settings tabs' editable draft
+      base: null,            // the seed the diffs compare against
+      skills: {},            // skills_enabled working copy
+      skillsBase: {},
+      mDraft: null,          // the models tab's editable draft
+      editingGoal: null,     // the goal open in the static editor
+      goalDraft: null,
+      editingPrinciple: null,
+      prinDraft: null,
+      setReq: 0, modelReq: 0, goalReq: 0, prinReq: 0,
+    };
+    return state;
+  }
+
+  function seedSettingsDrafts(state, dump) {
+    var s = state.settings;
+    var draft = {};
+    var base = {};
+    allDefs().forEach(function (def) {
+      var v;
+      if (def.kind === "secret") {
+        v = dumpGet(dump, def.key) ? SECRET_MASK : "";
+      } else {
+        v = copy(dumpGet(dump, def.key));
+      }
+      draftSet(draft, def, copy(v));
+      draftSet(base, def, copy(v));
+    });
+    s.draft = draft;
+    s.base = base;
+    s.skills = {};
+    s.skillsBase = {};
+    Object.keys(dump.skills_enabled || {}).forEach(function (role) {
+      s.skills[role] = (dump.skills_enabled[role] || []).slice();
+      s.skillsBase[role] = (dump.skills_enabled[role] || []).slice();
+    });
+  }
+
+  function seedModelsDraft(state, models) {
+    var d = { slots: {}, customs: {}, tokens: {}, timeouts: {}, efforts: {} };    ROLES.forEach(function (role) {
+      var slot = models.slots ? models.slots[role] : null;
+      if (!slot) { d.slots[role] = "unset"; }
+      else if (slot === "custom") { d.slots[role] = "custom"; }
+      else { d.slots[role] = "named:" + slot.provider + "/" + slot.model; }
+    });
+    Object.keys(models.customs || {}).forEach(function (role) {
+      d.customs[role] = copy(models.customs[role]);
+    });
+    Object.keys(models.role_max_tokens || {}).forEach(function (role) {
+      d.tokens[role] = String(models.role_max_tokens[role]);
+    });
+    var to = models.role_request_timeout || {};
+    Object.keys(to).forEach(function (role) {
+      d.timeouts[role] = String(to[role]);
+    });
+    Object.keys(models.role_reasoning_effort || {}).forEach(function (role) {
+      d.efforts[role] = String(models.role_reasoning_effort[role]);
+    });
+    d.split = !!models.split_giant_prompt;
+    state.settings.mDraft = d;
+    state.settings.mBase = copy({
+      slots: d.slots, customs: d.customs, tokens: d.tokens,
+      timeouts: d.timeouts, efforts: d.efforts, split: d.split,
+    });
+  }
+
+  // -- routing ---------------------------------------------------------------------
+
+  function openSettings(state, rest) {
+    if (!state.settings) { initSettingsState(state); }
+    state.view = "settings";
+    // The merge screen (if open) must collapse — both screens are
+    // overlays over the same run view.
+    if (state.dom.renderMerge) { state.dom.renderMerge(state); }
+    state.dom.renderSettings(state);
+    var chain = Promise.resolve(null);
+    chain = chain.then(function () { return loadSettings(state, rest); });
+    chain = chain.then(function () { return loadModels(state, rest); });
+    chain = chain.then(function () { return loadGoals(state, rest); });
+    return chain.then(function () { return loadPrinciples(state, rest); });
+  }
+
+  function closeSettings(state) {
+    state.view = "run";
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  function setSettingsTab(state, tab) {
+    if (!state.settings) { initSettingsState(state); }
+    state.settings.tab = tab;
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  // -- the read surface --------------------------------------------------------------
+
+  async function loadSettings(state, rest) {
+    if (!rest) { return null; }
+    if (!opClaim(state, "settings-load")) { return null; }
+    var req = state.settings.setReq = (state.settings.setReq || 0) + 1;
+    try {
+      var dump = await rest("GET", "/settings", null);
+      if (state.settings.setReq !== req || state.view !== "settings") { return null; }
+      state.settings.settings = dump || null;
+      if (dump) { seedSettingsDrafts(state, dump); }
+      state.dom.renderSettings(state);
+      return dump;
+    } catch (e) {
+      toast(state, "error", "settings failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "settings-load");
+    }
+  }
+
+  async function loadModels(state, rest) {
+    if (!rest) { return null; }
+    if (!opClaim(state, "models-load")) { return null; }
+    var req = state.settings.modelReq = (state.settings.modelReq || 0) + 1;
+    try {
+      var dump = await rest("GET", "/settings/models", null);
+      if (state.settings.modelReq !== req || state.view !== "settings") { return null; }
+      state.settings.models = dump || null;
+      if (dump) { seedModelsDraft(state, dump); }
+      state.dom.renderSettings(state);
+      return dump;
+    } catch (e) {
+      toast(state, "error", "models failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "models-load");
+    }
+  }
+
+  async function loadGoals(state, rest) {
+    if (!rest) { return null; }
+    if (!opClaim(state, "goals-load")) { return null; }
+    var req = state.settings.goalReq = (state.settings.goalReq || 0) + 1;
+    try {
+      var dump = await rest("GET", "/goals", null);
+      if (state.settings.goalReq !== req) { return null; }
+      state.settings.goals = (dump && dump.goals) || [];
+      state.dom.renderSettings(state);
+      return state.settings.goals;
+    } catch (e) {
+      toast(state, "error", "goals failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "goals-load");
+    }
+  }
+
+  async function loadPrinciples(state, rest) {
+    if (!rest) { return null; }
+    if (!opClaim(state, "principles-load")) { return null; }
+    var req = state.settings.prinReq = (state.settings.prinReq || 0) + 1;
+    try {
+      var dump = await rest("GET", "/principles", null);
+      if (state.settings.prinReq !== req) { return null; }
+      state.settings.principles = (dump && dump.principles) || [];
+      state.dom.renderSettings(state);
+      return state.settings.principles;
+    } catch (e) {
+      toast(state, "error", "principles failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "principles-load");
+    }
+  }
+
+  // -- the settings PATCH (the three ProjectSettings tabs) ---------------------------
+
+  function buildPatch(state, tab) {
+    /* Diff the draft against its seed → the partial PATCH body. The
+     * git_policy sub-fields always travel TOGETHER (the server's whole-
+     * model merge replaces the nested object) and only when either
+     * changed; skills_enabled is a mapping field — replaced wholesale,
+     * so it travels only when the map actually differs. A masked secret
+     * never travels: "***" is the GET sentinel, not a value. */
+    var s = state.settings;
+    var patch = {};
+    var gp = null;
+    var gpChanged = false;
+    TAB_FIELDS[tab].forEach(function (def) {
+      var value = draftGet(s.draft, def);
+      if (def.kind === "secret" && value === SECRET_MASK) { return; }
+      var dotted = def.key.indexOf("git_policy.") === 0;
+      if (!eq(canon(def.kind, value), canon(def.kind, draftGet(s.base, def)))) {
+        if (dotted) { gpChanged = true; }
+        else { patch[def.key] = value; }
+      }
+      if (dotted) {
+        gp = gp || {};
+        gp[def.key.slice(11)] = String(value == null ? "" : value);
+      }
+    });
+    if (gpChanged && gp) { patch.git_policy = gp; }
+    if (tab === "agents" && !eq(s.skills, s.skillsBase)) {
+      patch.skills_enabled = copy(s.skills);
+    }
+    return patch;
+  }
+
+  async function saveSettingsTab(state, rest, tab) {
+    if (!rest || !TAB_FIELDS[tab]) { return null; }
+    if (!state.settings.draft) { return null; }
+    var patch = buildPatch(state, tab);
+    var key = "settings-save:" + tab;
+    if (!opClaim(state, key)) { return null; }
+    try {
+      var dump = await rest("PATCH", "/settings", patch);
+      if (dump) {
+        state.settings.settings = dump;
+        seedSettingsDrafts(state, dump);
+      }
+      toast(state, "information", "settings saved", tab);
+      state.dom.renderSettings(state);
+      return dump;
+    } catch (e) {
+      toast(state, "error", "save failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, key);
+    }
+  }
+
+  // -- the models PUT ------------------------------------------------------------------
+
+  function modelsPutBody(state) {
+    /* The draft → the PUT body, TUI-Apply shape: every group travels.
+     * A "custom" slot without model+base_url is refused client-side
+     * (the server would 400) — the return of null means "abort". The
+     * masked api_key rides along and the server keeps the STORED key
+     * (the sentinel discipline). */
+    var d = state.settings.mDraft;
+    var slots = {};
+    var customs = {};
+    var bad = null;
+    ROLES.forEach(function (role) {
+      var sv = d.slots[role] || "unset";
+      if (sv === "custom") {
+        slots[role] = "custom";
+        var entry = d.customs[role];
+        if (!entry || !entry.model || !entry.base_url) {
+          bad = role;
+          return;
+        }
+        customs[role] = copy(entry);
+      } else if (sv === "unset") {
+        slots[role] = null;
+      } else if (sv.indexOf("named:") === 0) {
+        var ref = sv.slice(6);
+        if (ref.indexOf("/") < 1) { bad = role; return; }
+        slots[role] = ref; // the flat "provider/model" ModelRef form
+      }
+    });
+    if (bad) {
+      toast(state, "error", "invalid custom model",
+        bad + ": a custom slot needs model and base_url");
+      return null;
+    }
+    var tokens = {};
+    Object.keys(d.tokens).forEach(function (role) {
+      var n = parseInt(d.tokens[role], 10);
+      if (!isNaN(n) && n > 0) { tokens[role] = n; }
+    });
+    var timeouts = {};
+    Object.keys(d.timeouts).forEach(function (role) {
+      var n = parseInt(d.timeouts[role], 10);
+      if (!isNaN(n) && n > 0) { timeouts[role] = n; }
+    });
+    var efforts = {};
+    Object.keys(d.efforts).forEach(function (role) {
+      if (d.efforts[role]) { efforts[role] = d.efforts[role]; }
+    });
+    var body = {
+      slots: slots,
+      customs: customs,
+      role_max_tokens: tokens,
+      role_reasoning_effort: efforts,
+      split_giant_prompt: !!d.split,
+    };
+    if (Object.keys(timeouts).length) { body.role_request_timeout = timeouts; }
+    return body;
+  }
+
+  async function saveModels(state, rest) {
+    if (!rest || !state.settings.mDraft) { return null; }
+    var body = modelsPutBody(state);
+    if (!body) { return null; }
+    if (!opClaim(state, "models-save")) { return null; }
+    try {
+      var dump = await rest("PUT", "/settings/models", body);
+      if (dump) {
+        state.settings.models = dump;
+        seedModelsDraft(state, dump);
+      }
+      toast(state, "information", "models applied", "");
+      state.dom.renderSettings(state);
+      return dump;
+    } catch (e) {
+      toast(state, "error", "apply failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "models-save");
+    }
+  }
+
+  // -- the skills_enabled editor -------------------------------------------------------
+
+  function addSkill(state, role, name) {
+    var n = String(name || "").trim();
+    if (!n || SKILL_ROLES.indexOf(role) < 0) { return state; }
+    var list = state.settings.skills[role] || [];
+    if (list.indexOf(n) >= 0) { return state; }
+    list = list.concat([n]);
+    state.settings.skills[role] = list;
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  function removeSkill(state, role, name) {
+    var list = state.settings.skills[role] || [];
+    var idx = list.indexOf(name);
+    if (idx < 0) { return state; }
+    list = list.slice(0, idx).concat(list.slice(idx + 1));
+    state.settings.skills[role] = list;
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  // -- the goals surface ---------------------------------------------------------------
+
+  function flattenGoals(tree, depth, out) {
+    (tree || []).forEach(function (g) {
+      out.push({ goal: g, depth: depth });
+      flattenGoals(g.children, depth + 1, out);
+    });
+    return out;
+  }
+
+  function findGoal(tree, id) {
+    var flat = flattenGoals(tree, 0, []);
+    for (var i = 0; i < flat.length; i += 1) {
+      if (flat[i].goal.id === id) { return flat[i].goal; }
+    }
+    return null;
+  }
+
+  function startGoalEdit(state, goalId) {
+    var goal = findGoal(state.settings.goals, goalId);
+    if (!goal) { return state; }
+    state.settings.editingGoal = goalId;
+    state.settings.goalDraft = {
+      description: goal.description || "",
+      notes: goal.notes || "",
+      parentId: goal.parent_id || "",
+    };
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  function cancelGoalEdit(state) {
+    state.settings.editingGoal = null;
+    state.settings.goalDraft = null;
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  async function saveGoalEdit(state, rest) {
+    var s = state.settings;
+    if (!s.editingGoal || !s.goalDraft || !rest) { return null; }
+    var id = s.editingGoal;
+    if (!opClaim(state, "goal-patch:" + id)) { return null; }
+    try {
+      var goal = await rest("PATCH", "/goals/" + id, {
+        description: s.goalDraft.description,
+        notes: s.goalDraft.notes,
+      });
+      s.editingGoal = null;
+      s.goalDraft = null;
+      toast(state, "information", "goal updated", "#" + id);
+      await loadGoals(state, rest);
+      return goal;
+    } catch (e) {
+      toast(state, "error", "goal save failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "goal-patch:" + id);
+    }
+  }
+
+  async function reparentGoal(state, rest, goalId, parentId) {
+    if (!goalId || !rest) { return null; }
+    if (!opClaim(state, "goal-patch:" + goalId)) { return null; }
+    try {
+      var goal = await rest("PATCH", "/goals/" + goalId, {
+        parent_id: parentId || null,
+      });
+      toast(state, "information", "goal moved",
+        "#" + goalId + (parentId ? " → #" + parentId : " → top level"));
+      await loadGoals(state, rest);
+      return goal;
+    } catch (e) {
+      toast(state, "error", "move failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "goal-patch:" + goalId);
+    }
+  }
+
+  async function archiveGoal(state, rest, goalId) {
+    /* Archiving IS the way out — the registry has no delete (the S3
+     * contract), so the archive button is the only lifecycle exit. */
+    if (!goalId || !rest) { return null; }
+    if (!opClaim(state, "goal-patch:" + goalId)) { return null; }
+    try {
+      var goal = await rest("PATCH", "/goals/" + goalId, { status: "archived" });
+      toast(state, "information", "goal archived", "#" + goalId);
+      await loadGoals(state, rest);
+      return goal;
+    } catch (e) {
+      toast(state, "error", "archive failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "goal-patch:" + goalId);
+    }
+  }
+
+  async function createGoal(state, rest, fields) {
+    if (!rest || !fields || !String(fields.title || "").trim()) {
+      return null;
+    }
+    if (!opClaim(state, "goal-create")) { return null; }
+    var body = { title: String(fields.title).trim() };
+    if (fields.description) { body.description = fields.description; }
+    if (fields.type) { body.type = fields.type; }
+    if (fields.parent_id) { body.parent_id = fields.parent_id; }
+    try {
+      var goal = await rest("POST", "/goals", body);
+      toast(state, "information", "goal created",
+        "#" + (goal && goal.id));
+      await loadGoals(state, rest);
+      return goal;
+    } catch (e) {
+      toast(state, "error", "create failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "goal-create");
+    }
+  }
+
+  // -- the principles surface ------------------------------------------------------------
+
+  function startPrincipleEdit(state, principleId) {
+    var p = null;
+    (state.settings.principles || []).forEach(function (cand) {
+      if (cand.id === principleId) { p = cand; }
+    });
+    if (!p) { return state; }
+    state.settings.editingPrinciple = principleId;
+    state.settings.prinDraft = { body: p.body || "", status: p.status || "proposed" };
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  function cancelPrincipleEdit(state) {
+    state.settings.editingPrinciple = null;
+    state.settings.prinDraft = null;
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  async function savePrincipleEdit(state, rest) {
+    var s = state.settings;
+    if (!s.editingPrinciple || !s.prinDraft || !rest) { return null; }
+    var id = s.editingPrinciple;
+    /* Only the changed fields travel (the endpoint is partial). */
+    var patch = {};
+    var seed = null;
+    (s.principles || []).forEach(function (p) {
+      if (p.id === id) { seed = p; }
+    });
+    if (s.prinDraft.body !== (seed ? seed.body || "" : "")) {
+      patch.body = s.prinDraft.body;
+    }
+    if (s.prinDraft.status !== (seed ? seed.status || "proposed" : "proposed")) {
+      patch.status = s.prinDraft.status;
+    }
+    if (!Object.keys(patch).length) {
+      cancelPrincipleEdit(state);
+      return null;
+    }
+    if (!opClaim(state, "prin-patch:" + id)) { return null; }
+    try {
+      var p = await rest("PATCH", "/principles/" + id, patch);
+      s.editingPrinciple = null;
+      s.prinDraft = null;
+      toast(state, "information", "principle updated", id);
+      await loadPrinciples(state, rest);
+      return p;
+    } catch (e) {
+      toast(state, "error", "principle save failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "prin-patch:" + id);
+    }
+  }
+
+  // -- the WS frames -----------------------------------------------------------------
+
+  function applySettingsFrame(state, frame) {
+    /* settings_changed: the payload carries the fresh masked settings
+     * dump (and, for a models PUT, the models projection). The drafts
+     * are re-seeded ONLY while the user has made no edits (draft ==
+     * seed) — a screen mid-edit keeps its typing; the fresh data
+     * lands on save or refresh either way. */
+    if (!state.settings) { initSettingsState(state); }
+    var s = state.settings;
+    if (frame.settings) {
+      s.settings = frame.settings;
+      var untouched = !!s.draft && !!s.base
+        && eq(s.draft, s.base) && eq(s.skills, s.skillsBase);
+      if (untouched) { seedSettingsDrafts(state, frame.settings); }
+    }
+    if (frame.models) {
+      s.models = frame.models;
+      var mUntouched = !!s.mDraft && !!s.mBase && eq(s.mDraft, s.mBase);
+      if (mUntouched) { seedModelsDraft(state, frame.models); }
+    }
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  function applyGoalsFrame(state, frame) {
+    if (!state.settings) { initSettingsState(state); }
+    if (frame.goals) { state.settings.goals = frame.goals; }
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  function applyPrinciplesFrame(state, frame) {
+    if (!state.settings) { initSettingsState(state); }
+    if (frame.principles) { state.settings.principles = frame.principles; }
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  // -- the real-DOM adapter -----------------------------------------------------------
+
+  /* The ONLY place that touches the settings elements. Same minimal
+   * element surface as app.js's browserDom; the dynamically rendered
+   * inputs stamp themselves (fname/frole) and bind their own listener
+   * so an edit reaches the draft even when the event is fired straight
+   * at the element (no event bubbling in the headless shim — and no
+   * need for delegation here). */
+
+  function bind(elNode, state) {
+    function update() {
+      var s = state.settings;
+      if (!elNode.fname) { return; }
+      if (elNode.fname === "skill") { return; } // chips carry no draft value
+      if (elNode.frole !== undefined) {
+        // A dynamically rendered models-tab field.
+        var d = s.mDraft;
+        if (!d) { return; }
+        var f = elNode.fname;
+        var role = elNode.frole;
+        if (f === "slot") {
+          // Switching to "named" keeps an already-typed ref; any other
+          // value lands verbatim (unset/custom).
+          var prev = d.slots[role];
+          d.slots[role] = elNode.value === "named" && /^named:./.test(prev)
+            ? prev
+            : (elNode.value || "unset");
+          // The slot kind swaps the row's inputs (named ref / custom
+          // entry) — re-render immediately.
+          state.dom.renderSettings(state);
+          return;
+        }
+        else if (f === "named") { d.slots[role] = "named:" + elNode.value; }
+        else if (f === "cmodel" || f === "cbase" || f === "ckey") {
+          // A custom entry is created on demand — a role with no stored
+          // custom model gets its entry from the first typed field.
+          if (!d.customs[role]) {
+            d.customs[role] = { model: "", base_url: "", api_key: "" };
+          }
+          if (f === "cmodel") { d.customs[role].model = elNode.value; }
+          else if (f === "cbase") { d.customs[role].base_url = elNode.value; }
+          else { d.customs[role].api_key = elNode.value; }
+        }
+        else if (f === "tok") { d.tokens[role] = elNode.value; }
+        else if (f === "to") { d.timeouts[role] = elNode.value; }
+        else if (f === "eff") { d.efforts[role] = elNode.value; }
+        return;
+      }
+      var def = null;
+      allDefs().forEach(function (cand) {
+        if (cand.id === elNode.fname) { def = cand; }
+      });
+      if (!def || !s.draft) { return; }
+      draftSet(s.draft, def,
+        def.kind === "bool" ? !!elNode.checked : elNode.value);
+    }
+    elNode.addEventListener("input", update);
+    elNode.addEventListener("change", update);
+    return elNode;
+  }
+
+  function settingsDom() {
+    var panelEl = document.getElementById("settings-panel");
+    var titleEl = document.getElementById("settings-title");
+    var tabIds = ["project", "agents", "github", "models", "goals", "principles"];
+    var skillsEl = document.getElementById("settings-skills");
+    var modelRolesEl = document.getElementById("settings-model-roles");
+    var roleMapsEl = document.getElementById("settings-role-maps");
+    var goalsEl = document.getElementById("settings-goals");
+    var principlesEl = document.getElementById("settings-principles");
+    var goalEditorEl = document.getElementById("goal-editor");
+    var goalTitleEl = document.getElementById("goal-edit-title");
+    var goalDescEl = document.getElementById("goal-edit-desc");
+    var goalNotesEl = document.getElementById("goal-edit-notes");
+    var goalParentEl = document.getElementById("goal-edit-parent");
+    var prinEditorEl = document.getElementById("prin-editor");
+    var prinTitleEl = document.getElementById("prin-edit-title");
+    var prinBodyEl = document.getElementById("prin-edit-body");
+    var prinStatusEl = document.getElementById("prin-edit-status");
+    var goalNewParentEl = document.getElementById("goal-new-parent");
+    var splitEl = document.getElementById("set-split_giant_prompt");
+
+    function fillStatic(state) {
+      var s = state.settings;
+      tabIds.forEach(function (tab) {
+        (TAB_FIELDS[tab] || []).forEach(function (def) {
+          var node = document.getElementById(def.id);
+          if (!node || !s.draft) { return; }
+          var v = draftGet(s.draft, def);
+          if (def.kind === "bool") { node.checked = !!v; }
+          else { node.value = v == null ? "" : String(v); }
+        });
+      });
+      if (splitEl && s.mDraft) { splitEl.checked = !!s.mDraft.split; }
+    }
+
+    function renderSkills(state) {
+      if (!skillsEl) { return; }
+      while (skillsEl.children.length) {
+        skillsEl.removeChild(skillsEl.children[skillsEl.children.length - 1]);
+      }
+      var skills = state.settings.skills || {};
+      var any = false;
+      SKILL_ROLES.forEach(function (role) {
+        (skills[role] || []).forEach(function (name) {
+          any = true;
+          var row = el("li", "skill-chip");
+          row.appendChild(el("span", "skill-label", role + ": " + name));
+          var btn = el("button", "skill-remove", "×");
+          btn.action = { op: "skill-remove", role: role, name: name };
+          row.appendChild(btn);
+          skillsEl.appendChild(row);
+        });
+      });
+      if (!any) {
+        skillsEl.appendChild(el("li", "muted", "(no skills enabled)"));
+      }
+    }
+
+    function renderModels(state) {
+      if (!modelRolesEl || !roleMapsEl) { return; }
+      var s = state.settings;
+      [modelRolesEl, roleMapsEl].forEach(function (c) {
+        while (c.children.length) {
+          c.removeChild(c.children[c.children.length - 1]);
+        }
+      });
+      if (!s.mDraft) {
+        modelRolesEl.appendChild(el("li", "muted", "(models not loaded)"));
+        return;
+      }
+      var d = s.mDraft;
+      ROLES.forEach(function (role) {
+        var row = el("li", "set-role-row");
+        row.appendChild(el("span", "set-role-label", role));
+        var kind = (d.slots[role] || "unset").split(":")[0];
+        var sel = el("select", "set-slot");
+        sel.id = "slot-" + role;
+        sel.fname = "slot";
+        sel.frole = role;
+        [["unset", "user default"], ["custom", "custom"], ["named", "named"]]
+          .forEach(function (pair) {
+            var opt = el("option", "", pair[1]);
+            opt.value = pair[0];
+            sel.appendChild(opt);
+          });
+        sel.value = kind;
+        bind(sel, state);
+        row.appendChild(sel);
+        if (kind === "named") {
+          var named = el("input", "set-named");
+          named.id = "slot-named-" + role;
+          named.fname = "named";
+          named.frole = role;
+          named.value = d.slots[role].slice(6);
+          bind(named, state);
+          row.appendChild(named);
+        }
+        if (kind === "custom") {
+          var entry = d.customs[role] || {};
+          var box = el("div", "set-custom");
+          [["cmodel", "model", entry.model || "", "custom-model-" + role],
+            ["cbase", "base_url", entry.base_url || "", "custom-base-" + role],
+            ["ckey", "api_key", entry.api_key || "", "custom-key-" + role]]
+            .forEach(function (quad) {
+              var inp = el("input", "set-custom-field");
+              inp.id = quad[3];
+              inp.fname = quad[0];
+              inp.frole = role;
+              inp.value = quad[2];
+              inp.placeholder = quad[1];
+              bind(inp, state);
+              box.appendChild(inp);
+            });
+          row.appendChild(box);
+        }
+        modelRolesEl.appendChild(row);
+      });
+      ROLES.forEach(function (role) {
+        var row = el("li", "set-map-row");
+        row.appendChild(el("span", "set-role-label", "tokens · " + role));
+        var inp = el("input", "set-tok");
+        inp.id = "tok-" + role;
+        inp.fname = "tok";
+        inp.frole = role;
+        inp.value = d.tokens[role] || "";
+        inp.placeholder = "inherit";
+        bind(inp, state);
+        row.appendChild(inp);
+        roleMapsEl.appendChild(row);
+      });
+      var toRow = el("li", "set-map-row");
+      toRow.appendChild(el("span", "set-role-label", "timeout · compaction"));
+      var toInp = el("input", "set-tok");
+      toInp.id = "to-compaction";
+      toInp.fname = "to";
+      toInp.frole = "compaction";
+      toInp.value = d.timeouts.compaction || "";
+      toInp.placeholder = "default";
+      bind(toInp, state);
+      toRow.appendChild(toInp);
+      roleMapsEl.appendChild(toRow);
+      ROLES.forEach(function (role) {
+        var row = el("li", "set-map-row");
+        row.appendChild(el("span", "set-role-label", "effort · " + role));
+        var sel = el("select", "set-eff");
+        sel.id = "eff-" + role;
+        sel.fname = "eff";
+        sel.frole = role;
+        var none = el("option", "", "inherit");
+        none.value = "";
+        sel.appendChild(none);
+        EFFORTS.forEach(function (lv) {
+          var opt = el("option", "", lv);
+          opt.value = lv;
+          sel.appendChild(opt);
+        });
+        sel.value = d.efforts[role] || "";
+        bind(sel, state);
+        row.appendChild(sel);
+        roleMapsEl.appendChild(row);
+      });
+    }
+
+    function fillGoalEditor(state) {
+      if (!goalEditorEl) { return; }
+      var s = state.settings;
+      var goal = s.editingGoal ? findGoal(s.goals, s.editingGoal) : null;
+      goalEditorEl.hidden = !goal;
+      if (!goal) { return; }
+      if (goalTitleEl) { goalTitleEl.textContent = "#" + goal.id + " " + goal.title; }
+      if (goalDescEl && s.goalDraft) { goalDescEl.value = s.goalDraft.description; }
+      if (goalNotesEl && s.goalDraft) { goalNotesEl.value = s.goalDraft.notes; }
+      if (goalParentEl) {
+        while (goalParentEl.children.length) {
+          goalParentEl.removeChild(goalParentEl.children[goalParentEl.children.length - 1]);
+        }
+        var top = el("option", "", "(top level)");
+        top.value = "";
+        goalParentEl.appendChild(top);
+        flattenGoals(s.goals, 0, []).forEach(function (row) {
+          if (row.goal.id === s.editingGoal) { return; }
+          var opt = el("option", "", "#" + row.goal.id + " " + row.goal.title);
+          opt.value = row.goal.id;
+          goalParentEl.appendChild(opt);
+        });
+        if (s.goalDraft) { goalParentEl.value = s.goalDraft.parentId || ""; }
+      }
+    }
+
+    function fillPrinEditor(state) {
+      if (!prinEditorEl) { return; }
+      var s = state.settings;
+      var p = null;
+      (s.principles || []).forEach(function (cand) {
+        if (cand.id === s.editingPrinciple) { p = cand; }
+      });
+      prinEditorEl.hidden = !p;
+      if (!p) { return; }
+      if (prinTitleEl) { prinTitleEl.textContent = p.id + " " + p.title; }
+      if (prinBodyEl && s.prinDraft) { prinBodyEl.value = s.prinDraft.body; }
+      if (prinStatusEl && s.prinDraft) { prinStatusEl.value = s.prinDraft.status; }
+    }
+
+    function renderGoals(state) {
+      if (!goalsEl) { return; }
+      while (goalsEl.children.length) {
+        goalsEl.removeChild(goalsEl.children[goalsEl.children.length - 1]);
+      }
+      var flat = flattenGoals(state.settings.goals, 0, []);
+      if (!flat.length) {
+        goalsEl.appendChild(el("li", "muted", "(no goals yet)"));
+        return;
+      }
+      flat.forEach(function (row) {
+        var g = row.goal;
+        var li = el("li", "set-goal-row depth-" + row.depth);
+        li.appendChild(el("span", "set-goal-title",
+          "#" + g.id + " " + (g.title || "(untitled)")));
+        li.appendChild(el("span", "badge", g.type || "idea"));
+        li.appendChild(el("span", "badge set-status", g.status || "active"));
+        var ops = el("span", "set-goal-ops");
+        var editBtn = el("button", "set-goal-btn", "edit");
+        editBtn.action = { op: "goal-edit", goal: g.id };
+        ops.appendChild(editBtn);
+        var archBtn = el("button", "set-goal-btn", "archive");
+        archBtn.action = { op: "goal-archive", goal: g.id };
+        ops.appendChild(archBtn);
+        li.appendChild(ops);
+        goalsEl.appendChild(li);
+      });
+      fillGoalEditor(state);
+    }
+
+    function renderPrinciples(state) {
+      if (!principlesEl) { return; }
+      while (principlesEl.children.length) {
+        principlesEl.removeChild(principlesEl.children[principlesEl.children.length - 1]);
+      }
+      var list = state.settings.principles || [];
+      if (!list.length) {
+        principlesEl.appendChild(el("li", "muted", "(no principles)"));
+        return;
+      }
+      list.forEach(function (p) {
+        var li = el("li", "set-prin-row");
+        li.appendChild(el("span", "set-prin-title",
+          p.id + " " + (p.title || "(untitled)")));
+        li.appendChild(el("span", "badge set-status", p.status || "proposed"));
+        var btn = el("button", "set-goal-btn", "edit");
+        btn.action = { op: "prin-edit", principle: p.id };
+        li.appendChild(btn);
+        principlesEl.appendChild(li);
+      });
+      fillPrinEditor(state);
+    }
+
+    function fillGoalCreate(state) {
+      if (!goalNewParentEl) { return; }
+      while (goalNewParentEl.children.length) {
+        goalNewParentEl.removeChild(goalNewParentEl.children[goalNewParentEl.children.length - 1]);
+      }
+      var top = el("option", "", "no parent");
+      top.value = "";
+      goalNewParentEl.appendChild(top);
+      flattenGoals(state.settings.goals, 0, []).forEach(function (row) {
+        var opt = el("option", "", "#" + row.goal.id + " " + row.goal.title);
+        opt.value = row.goal.id;
+        goalNewParentEl.appendChild(opt);
+      });
+    }
+
+    function renderSettings(state) {
+      if (!panelEl) { return; }
+      var open = state.view === "settings";
+      panelEl.hidden = !open;
+      if (titleEl) { titleEl.textContent = "settings"; }
+      tabIds.forEach(function (tab) {
+        var btn = document.getElementById("tab-" + tab);
+        if (btn) {
+          btn.className = tab === state.settings.tab ? "active" : "";
+        }
+        var pane = document.getElementById("settings-tab-" + tab);
+        if (pane) { pane.hidden = !open || tab !== state.settings.tab; }
+      });
+      fillStatic(state);
+      renderSkills(state);
+      renderModels(state);
+      renderGoals(state);
+      renderPrinciples(state);
+      fillGoalCreate(state);
+    }
+
+    return { renderSettings: renderSettings };
+  }
+
+  // -- browser wiring -------------------------------------------------------------------
+
+  function wireSettings(state, rest) {
+    var s = state.settings;
+
+    function staticBtn(id, fn) {
+      var btn = document.getElementById(id);
+      if (!btn) { return; }
+      btn.addEventListener("click", function (e) {
+        e.preventDefault();
+        fn(e);
+      });
+    }
+
+    // The static ProjectSettings fields write straight into the draft.
+    allDefs().forEach(function (def) {
+      var node = document.getElementById(def.id);
+      if (node) {
+        node.fname = def.id;
+        bind(node, state);
+      }
+    });
+    var splitEl = document.getElementById("set-split_giant_prompt");
+    if (splitEl) {
+      splitEl.fname = "split";
+      splitEl.addEventListener("input", function () {
+        if (s.mDraft) { s.mDraft.split = !!splitEl.checked; }
+      });
+      splitEl.addEventListener("change", function () {
+        if (s.mDraft) { s.mDraft.split = !!splitEl.checked; }
+      });
+    }
+
+    // The goal/principle editor fields bind into their drafts.
+    var goalDescEl = document.getElementById("goal-edit-desc");
+    if (goalDescEl) {
+      goalDescEl.addEventListener("input", function () {
+        if (s.goalDraft) { s.goalDraft.description = goalDescEl.value; }
+      });
+    }
+    var goalNotesEl = document.getElementById("goal-edit-notes");
+    if (goalNotesEl) {
+      goalNotesEl.addEventListener("input", function () {
+        if (s.goalDraft) { s.goalDraft.notes = goalNotesEl.value; }
+      });
+    }
+    var prinBodyEl = document.getElementById("prin-edit-body");
+    if (prinBodyEl) {
+      prinBodyEl.addEventListener("input", function () {
+        if (s.prinDraft) { s.prinDraft.body = prinBodyEl.value; }
+      });
+    }
+    var prinStatusEl = document.getElementById("prin-edit-status");
+    if (prinStatusEl) {
+      prinStatusEl.addEventListener("change", function () {
+        if (s.prinDraft) { s.prinDraft.status = prinStatusEl.value; }
+      });
+    }
+
+    // Tab buttons + the panel head.
+    ["project", "agents", "github", "models", "goals", "principles"]
+      .forEach(function (tab) {
+        staticBtn("tab-" + tab, function () { setSettingsTab(state, tab); });
+      });
+    staticBtn("settings-close", function () { closeSettings(state); });
+    staticBtn("settings-refresh", function () {
+      loadSettings(state, rest);
+      loadModels(state, rest);
+      loadGoals(state, rest);
+      loadPrinciples(state, rest);
+    });
+
+    // The three settings tabs' save buttons.
+    staticBtn("settings-save-project", function () {
+      saveSettingsTab(state, rest, "project");
+    });
+    staticBtn("settings-save-agents", function () {
+      saveSettingsTab(state, rest, "agents");
+    });
+    staticBtn("settings-save-github", function () {
+      saveSettingsTab(state, rest, "github");
+    });
+    staticBtn("settings-save-models", function () {
+      saveModels(state, rest);
+    });
+
+    // The skills editor: the add row + the delegated chip removals.
+    staticBtn("settings-skill-add", function () {
+      var roleEl = document.getElementById("settings-skill-role");
+      var nameEl = document.getElementById("settings-skill-name");
+      if (roleEl && nameEl) {
+        addSkill(state, roleEl.value, nameEl.value);
+        nameEl.value = "";
+      }
+    });
+
+    // The goals pane: the create row, the editor buttons and the
+    // delegated tree-row actions (edit / archive).
+    staticBtn("goal-create-btn", function () {
+      var titleEl = document.getElementById("goal-new-title");
+      var typeEl = document.getElementById("goal-new-type");
+      var parentEl = document.getElementById("goal-new-parent");
+      var descEl = document.getElementById("goal-new-desc");
+      createGoal(state, rest, {
+        title: titleEl ? titleEl.value : "",
+        type: typeEl ? typeEl.value : "",
+        parent_id: parentEl && parentEl.value ? parentEl.value : "",
+        description: descEl ? descEl.value : "",
+      }).then(function (goal) {
+        if (goal && titleEl) {
+          titleEl.value = "";
+          if (descEl) { descEl.value = ""; }
+          if (parentEl) { parentEl.value = ""; }
+        }
+      });
+    });
+    staticBtn("goal-save", function () { saveGoalEdit(state, rest); });
+    staticBtn("goal-edit-cancel", function () { cancelGoalEdit(state); });
+    staticBtn("goal-reparent", function () {
+      if (!s.editingGoal) { return; }
+      var parentEl = document.getElementById("goal-edit-parent");
+      reparentGoal(state, rest, s.editingGoal, parentEl ? parentEl.value : "");
+    });
+    staticBtn("goal-archive", function () {
+      if (s.editingGoal) { archiveGoal(state, rest, s.editingGoal); }
+    });
+
+    // The principles editor buttons.
+    staticBtn("prin-save", function () { savePrincipleEdit(state, rest); });
+    staticBtn("prin-edit-cancel", function () { cancelPrincipleEdit(state); });
+
+    // The delegated clicks over the dynamic lists (same .action walk
+    // the merge screen uses).
+    function delegated(id) {
+      var container = document.getElementById(id);
+      if (!container) { return; }
+      container.addEventListener("click", function (e) {
+        var node = e.target;
+        while (node && node !== container && !node.action) {
+          node = node.parentNode;
+        }
+        if (!node || !node.action) { return; }
+        var a = node.action;
+        if (a.op === "skill-remove") { removeSkill(state, a.role, a.name); }
+        else if (a.op === "goal-edit") { startGoalEdit(state, a.goal); }
+        else if (a.op === "goal-archive") { archiveGoal(state, rest, a.goal); }
+        else if (a.op === "prin-edit") { startPrincipleEdit(state, a.principle); }
+      });
+    }
+    delegated("settings-skills");
+    delegated("settings-goals");
+    delegated("settings-principles");
+  }
+
+  // -- exports -------------------------------------------------------------------------
+
+  var api = {
+    initSettingsState: initSettingsState,
+    openSettings: openSettings,
+    closeSettings: closeSettings,
+    setSettingsTab: setSettingsTab,
+    loadSettings: loadSettings,
+    loadModels: loadModels,
+    loadGoals: loadGoals,
+    loadPrinciples: loadPrinciples,
+    saveSettingsTab: saveSettingsTab,
+    saveModels: saveModels,
+    addSkill: addSkill,
+    removeSkill: removeSkill,
+    startGoalEdit: startGoalEdit,
+    cancelGoalEdit: cancelGoalEdit,
+    saveGoalEdit: saveGoalEdit,
+    reparentGoal: reparentGoal,
+    archiveGoal: archiveGoal,
+    createGoal: createGoal,
+    startPrincipleEdit: startPrincipleEdit,
+    cancelPrincipleEdit: cancelPrincipleEdit,
+    savePrincipleEdit: savePrincipleEdit,
+    applySettingsFrame: applySettingsFrame,
+    applyGoalsFrame: applyGoalsFrame,
+    applyPrinciplesFrame: applyPrinciplesFrame,
+    settingsDom: settingsDom,
+    wireSettings: wireSettings,
+  };
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api; // headless harness (no side effects)
+  }
+  if (typeof window !== "undefined") {
+    window.DRSettings = api; // browser: app.js resolves the screen through this
+  }
+})();

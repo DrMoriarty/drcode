@@ -10,7 +10,7 @@ uv run drcode                             # TUI — operates on Path.cwd(); try 
 uv run ruff check src && uv run ruff format src   # lint/format (ruff defaults, no config)
 uv run pyright                            # typecheck (no config; also checks desktop/)
 uv run pytest tests/test_task_manager.py -k hold -n 0 -q   # focused, serial
-uv run pytest -n 4                        # broad regression (full suite ~2.5–3 min)
+uv run pytest -n 12                       # broad regression (full suite ~2.5–3 min)
 uv run pytest tests/test_desktop.py -n 0  # headless desktop-shell tests
 ```
 

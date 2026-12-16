@@ -32,11 +32,16 @@ Guarantees (stage 1):
   activation, and the agent holds them in the run's AsyncExitStack on
   the run's single loop (tests must mirror that: one session per
   asyncio.run, see tests/test_mcp_stdio.py).
+- **Persistent OAuth tokens** (§9 addendum): every OAuth provider gets a
+  persistent `token_storage` — OS keychain → `~/.config/drcode/mcp-tokens/`
+  (0700) → in-memory, the chain never raises; the store is built once per
+  process.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -47,6 +52,7 @@ from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.toolsets import FilteredToolset, PrefixedToolset, PreparedToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 
+from drcode import config as _config
 from drcode.mcp.client_config import (
     DEFAULT_TOOL_BUDGET_TOKENS,
     McpServerEntry,
@@ -516,7 +522,100 @@ def _exact_redirect_oauth_cls() -> Any:
     return ExactRedirectOAuth
 
 
-def _build_oauth_provider(server: McpServerEntry, oauth_cls=None):
+# -- §9 addendum: persistent OAuth token storage (Keyring → FileTree → Memory) --
+
+# The keychain service name all drcode MCP token entries share; the
+# per-server separation is done by `TokenStorageAdapter` itself (the key is
+# the full server URL) — do not encode the server anywhere in this name.
+KEYRING_SERVICE_NAME = "drcode-mcp"
+
+# User-level directory of the file-tree fallback (NOT inside a project:
+# tokens are per-user credentials shared across projects).
+OAUTH_TOKENS_DIRNAME = "mcp-tokens"
+
+# Built once per process (the `_exact_redirect_oauth_cls` pattern): the
+# backend decision (and any degradation warning) must not repeat on every
+# assembly. Tests reset this to None via monkeypatch.
+_TOKEN_STORAGE: Any | None = None
+
+
+def _keyring_backend_available() -> bool:
+    """A synchronous probe of the OS keychain backend — no writes, one read.
+
+    The `keyring` package can be missing (the extra is optional at runtime
+    for exotic installs) and its backend can be unusable (no keychain in a
+    headless environment, a locked keychain): both surface as exceptions or
+    as the `keyring.backends.fail.Keyring` null backend here, and both mean
+    "fall through to the file-tree store". The probe exercises a real get —
+    a backend that only pretends to work is filtered out before we hand the
+    store to fastmcp (whose `KeyringStore` swallows get/set exceptions
+    internally and would silently lose every token instead of degrading).
+    """
+    try:
+        import keyring
+        from keyring.backends import fail
+
+        if isinstance(keyring.get_keyring(), fail.Keyring):
+            return False
+        keyring.get_password(KEYRING_SERVICE_NAME, "drcode-oauth-probe")
+        return True
+    except Exception:  # noqa: BLE001 - ANY keychain failure degrades, never fatal
+        return False
+
+
+def _build_token_storage() -> tuple[Any, str | None]:
+    """One pass of the backend chain; returns (store, warning-or-None)."""
+    try:
+        from key_value.aio.stores.keyring import KeyringStore
+    except Exception:  # noqa: BLE001, S110 - py-key-value-aio[keyring] absent
+        pass
+    else:
+        if _keyring_backend_available():
+            return KeyringStore(service_name=KEYRING_SERVICE_NAME), None
+
+    try:
+        from key_value.aio.stores.filetree import FileTreeStore
+
+        tokens_dir = _config._USER_CONFIG_DIR / OAUTH_TOKENS_DIRNAME
+        # 0700 BEFORE any token can land there; chmod best-effort in case
+        # the directory already exists with looser bits.
+        tokens_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            os.chmod(tokens_dir, 0o700)
+        except OSError:
+            pass
+        return FileTreeStore(data_directory=tokens_dir), None
+    except Exception as exc:  # noqa: BLE001 - a dead disk must not kill a run
+        from key_value.aio.stores.memory import MemoryStore
+
+        return MemoryStore(), (
+            f"MCP OAuth token storage degraded to in-memory: the user token "
+            f"directory ({OAUTH_TOKENS_DIRNAME}) could not be prepared "
+            f"({type(exc).__name__}: {exc}) — tokens last one process, the "
+            "browser authorize flow repeats on every run"
+        )
+
+
+def _oauth_token_storage(warn: Notify) -> Any:
+    """The persistent token store for fastmcp's `OAuth(token_storage=...)`,
+    built lazily once per process (§9 addendum).
+
+    Backend chain: OS keychain (`KeyringStore`, service `drcode-mcp`) →
+    file tree under `<user config dir>/mcp-tokens/` (mode 0700) → in-memory
+    store as the last resort. No step can raise: a degraded backend costs a
+    warning (the callers turn it into a service event), never a run — the
+    same "corrupted user data is never fatal" contract as the config stores.
+    """
+    global _TOKEN_STORAGE
+    if _TOKEN_STORAGE is None:
+        store, warning = _build_token_storage()
+        if warning is not None:
+            warn(warning)
+        _TOKEN_STORAGE = store
+    return _TOKEN_STORAGE
+
+
+def _build_oauth_provider(server: McpServerEntry, oauth_cls=None, warn=None):
     """The fastmcp OAuth client provider for one record (lazy import when
     the caller did not supply the class — the `_import_client_stack`
     pattern; tests inject fakes here or via the stack).
@@ -527,6 +626,12 @@ def _build_oauth_provider(server: McpServerEntry, oauth_cls=None):
     the URI's host so the local callback server binds to the address the
     IdP actually redirects to. Without `redirect_uri` the plain fastmcp
     default is kept untouched.
+
+    Every provider gets a persistent `token_storage` (the §9 addendum
+    chain, `_oauth_token_storage`) so tokens survive across runs and the
+    browser authorize flow fires once per credential lifetime, not per
+    run. `warn` carries the backend-degradation note to the callers'
+    service-event sink.
     """
     from fastmcp.client.auth import OAuth
 
@@ -539,6 +644,7 @@ def _build_oauth_provider(server: McpServerEntry, oauth_cls=None):
         "client_id": oauth.client_id,
         "client_secret": oauth.client_secret,
         "callback_port": oauth.callback_port,
+        "token_storage": _oauth_token_storage(warn or _default_notify),
     }
     if oauth.redirect_uri:
         parts = urlsplit(oauth.redirect_uri)
@@ -586,6 +692,12 @@ def _build_toolset(
     any other server failure (empty toolset + one event, never fatal).
     Like the stdio branch, the pre-built Client carries the timeouts
     itself (MCPToolset refuses init_timeout/read_timeout alongside one).
+
+    The provider carries a persistent `token_storage` (§9 addendum: the
+    Keyring → FileTree → Memory chain) — token persistence is automatic
+    for every record with an `oauth` block, no config field involved; a
+    backend degradation surfaces as a warning (service event), never a
+    run failure.
     """
     prefix = resolve_prefix(server)
     if prefix in used_prefixes:
@@ -621,7 +733,7 @@ def _build_toolset(
         )
         inner = toolset_cls(client, **common)
     elif server.oauth is not None:
-        auth = _build_oauth_provider(server, oauth_cls)
+        auth = _build_oauth_provider(server, oauth_cls, warn=warn)
         client = client_cls(
             server.url,
             auth=auth,

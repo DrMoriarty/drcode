@@ -688,6 +688,7 @@ class _FakeOAuth:
         callback_port=None,
         callback_host=None,
         redirect_uri=None,
+        token_storage=None,
     ):
         self.mcp_url = mcp_url
         self.scopes = scopes
@@ -696,6 +697,7 @@ class _FakeOAuth:
         self.callback_port = callback_port
         self.callback_host = callback_host
         self.redirect_uri = redirect_uri
+        self.token_storage = token_storage
         _FakeOAuth.last = self
 
 
@@ -802,6 +804,136 @@ def test_oauth_without_redirect_uri_passes_no_host(
     assert provider.callback_host is None
 
 
+# -- persistent token storage (§9 addendum: Keyring → FileTree → Memory) -----
+
+
+@pytest.fixture
+def fresh_token_storage(monkeypatch) -> None:
+    """Reset the per-process token-storage cache so a test exercises the
+    full backend chain (and cannot inherit the previous test's store)."""
+    monkeypatch.setattr(client_toolsets, "_TOKEN_STORAGE", None)
+
+
+@pytest.fixture
+def seeded_token_storage(monkeypatch):
+    """Pre-seed the cache with an in-memory store: the real-fastmcp tests
+    below must never touch a real keychain or the real token directory."""
+    from key_value.aio.stores.memory import MemoryStore
+
+    store = MemoryStore()
+    monkeypatch.setattr(client_toolsets, "_TOKEN_STORAGE", store)
+    return store
+
+
+def test_oauth_provider_gets_keyring_storage(
+    monkeypatch, project_root: Path, fresh_token_storage: None
+) -> None:
+    # A usable keyring backend → the provider gets a KeyringStore under
+    # the drcode-mcp service name (per-server separation is the adapter's
+    # job, the service name stays fixed).
+    pytest.importorskip("key_value.aio.stores.keyring")
+    from key_value.aio.stores.keyring import KeyringStore
+
+    monkeypatch.setattr(client_toolsets, "_keyring_backend_available", lambda: True)
+    _patch_stack(monkeypatch)
+    user_config({"servers": [OAUTH_RECORD], "roles": {"coding": ["idp-mcp"]}})
+    toolsets = mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    assert len(toolsets) == 1
+    provider = _FakeOAuth.last
+    assert provider is not None
+    assert isinstance(provider.token_storage, KeyringStore)
+    assert provider.token_storage._service_name == "drcode-mcp"
+
+
+def test_oauth_provider_falls_back_to_filetree_storage(
+    monkeypatch, project_root: Path, fresh_token_storage: None
+) -> None:
+    # No usable keyring backend (absent package, headless machine, locked
+    # keychain — the probe stub covers all of them) → the file-tree store
+    # under the SANDBOXED user config dir, mode 0700.
+    monkeypatch.setattr(client_toolsets, "_keyring_backend_available", lambda: False)
+    _patch_stack(monkeypatch)
+    user_config({"servers": [OAUTH_RECORD], "roles": {"coding": ["idp-mcp"]}})
+    mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    provider = _FakeOAuth.last
+    assert provider is not None
+    store = provider.token_storage
+    assert store is not None
+    assert type(store).__name__ == "FileTreeStore"
+    import drcode.config as config_module
+
+    tokens_dir = config_module._USER_CONFIG_DIR / "mcp-tokens"
+    assert Path(str(store._data_directory)) == tokens_dir
+    assert tokens_dir.is_dir()
+    assert stat.S_IMODE(tokens_dir.stat().st_mode) & 0o777 == 0o700
+
+
+def test_oauth_provider_memory_fallback_announces_and_run_continues(
+    monkeypatch, project_root: Path, fresh_token_storage: None
+) -> None:
+    # Both backends unusable: no usable keyring (stubbed probe), and the
+    # file-tree store fails at construction (a dead disk / unwritable
+    # dir, simulated by a raising stub) → MemoryStore + a warning on the
+    # notify sink (a service event at the callers), and the run still
+    # gets its toolset.
+    from key_value.aio.stores import filetree as filetree_module
+    from key_value.aio.stores.memory import MemoryStore
+
+    class _BrokenFileTreeStore:
+        def __init__(self, **_kw: object) -> None:
+            raise OSError("disk unavailable")
+
+    monkeypatch.setattr(client_toolsets, "_keyring_backend_available", lambda: False)
+    monkeypatch.setattr(filetree_module, "FileTreeStore", _BrokenFileTreeStore)
+    _patch_stack(monkeypatch)
+    user_config({"servers": [OAUTH_RECORD], "roles": {"coding": ["idp-mcp"]}})
+    events: list[str] = []
+    toolsets = mcp_toolsets_for(
+        AgentRole.CODING, project_root=project_root, notify=events.append
+    )
+    assert len(toolsets) == 1  # the run continues
+    provider = _FakeOAuth.last
+    assert provider is not None
+    assert isinstance(provider.token_storage, MemoryStore)
+    assert any("in-memory" in e and "mcp-tokens" in e for e in events)
+
+
+def test_non_oauth_record_gets_no_oauth_provider_at_all(
+    monkeypatch, project_root: Path
+) -> None:
+    # A plain http record goes through the static-headers path: no OAuth
+    # provider is built, so no token_storage kwarg exists anywhere.
+    _FakeOAuth.last = None  # a class attr, leaks across tests in a worker
+    _patch_stack(monkeypatch)
+    record = {
+        "id": "plain",
+        "transport": "http",
+        "url": "http://127.0.0.1:9000/mcp",
+        "headers": {"Authorization": "Bearer x"},
+    }
+    user_config({"servers": [record], "roles": {"coding": ["plain"]}})
+    toolsets = mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    assert len(toolsets) == 1
+    assert _FakeOAuth.last is None
+
+
+def test_oauth_token_storage_built_once_per_process(
+    monkeypatch, fresh_token_storage: None
+) -> None:
+    # The `_exact_redirect_oauth_cls` pattern: the backend chain (including
+    # its keychain probe) runs once, later assemblies reuse the store.
+    probes = []
+    monkeypatch.setattr(
+        client_toolsets,
+        "_keyring_backend_available",
+        lambda: probes.append(1) or False,
+    )
+    first = client_toolsets._oauth_token_storage(lambda _text: None)
+    second = client_toolsets._oauth_token_storage(lambda _text: None)
+    assert first is second
+    assert len(probes) == 1
+
+
 def test_non_oauth_http_record_unchanged_static_headers_path(
     project_root: Path,
 ) -> None:
@@ -824,7 +956,7 @@ def test_non_oauth_http_record_unchanged_static_headers_path(
 
 
 def test_oauth_build_with_real_fastmcp_constructs_without_network(
-    project_root: Path,
+    project_root: Path, seeded_token_storage: None
 ) -> None:
     # Construction-only integration: the real fastmcp OAuth provider and
     # Client accept the record's shape (the browser round-trip itself is
@@ -845,7 +977,9 @@ def test_oauth_build_with_real_fastmcp_constructs_without_network(
     assert auth.redirect_port == 19876
 
 
-def test_oauth_exact_redirect_with_real_fastmcp(project_root: Path) -> None:
+def test_oauth_exact_redirect_with_real_fastmcp(
+    project_root: Path, seeded_token_storage: None
+) -> None:
     # The full exact-redirect contract on the REAL fastmcp subclass: the
     # metadata (authorize request + token exchange) and the static client
     # info (pre-registered client) carry the configured URI verbatim, the
@@ -865,7 +999,9 @@ def test_oauth_exact_redirect_with_real_fastmcp(project_root: Path) -> None:
     assert auth.redirect_port == 19876
 
 
-def test_oauth_default_shape_with_real_fastmcp(project_root: Path) -> None:
+def test_oauth_default_shape_with_real_fastmcp(
+    project_root: Path, seeded_token_storage: None
+) -> None:
     # Without redirect_uri the real fastmcp default is untouched: the
     # plain OAuth class, localhost host, /callback path.
     pytest.importorskip("fastmcp")
@@ -889,7 +1025,9 @@ def test_oauth_default_shape_with_real_fastmcp(project_root: Path) -> None:
     assert auth._callback_host == "localhost"
 
 
-def test_build_oauth_provider_lazy_import_fallback() -> None:
+def test_build_oauth_provider_lazy_import_fallback(
+    seeded_token_storage: None,
+) -> None:
     # Without an injected class the provider factory imports fastmcp
     # itself (the lazy-seam pattern).
     pytest.importorskip("fastmcp")

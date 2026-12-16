@@ -55,6 +55,13 @@ dependencies = [
     # Pinned below 2: 2.0.0 (PyPI, major) is API-incompatible and breaks
     # drcode at startup; no code migration was done for it yet.
     "tree-sitter-language-pack>=1.25,<2",
+    # OAuth token persistence for external MCP servers (§9 addendum of
+    # docs/mcp-client-design.md, drcode.mcp.client_toolsets): fastmcp already
+    # pulls py-key-value-aio transitively; we declare the [keyring] extra
+    # explicitly so `KeyringStore` is importable (absent keychain still
+    # degrades to the file-tree fallback at runtime). 0.x package: verified
+    # at 0.5.0; capped at the next minor.
+    "py-key-value-aio[keyring]>=0.5,<0.6",
 ]
 
 [project.optional-dependencies]

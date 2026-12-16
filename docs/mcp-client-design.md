@@ -394,7 +394,7 @@ pydantic-ai 2.x — фаза 2 вместе с `DeferredLoadingToolset`).
   (в отличие от молчаливого отброса обычного джанка — тихо пропавший
   аутентифицированный сервер неотлаживаем; значений полей в тексте нет).
 - Вне скоупа остаётся: client-credentials flow, JWT/bearer-минтинг, TUI для
-  ввода OAuth-креденшелов, персистентность токенов между ранами.
+  ввода OAuth-креденшелов, шифрование filetree-фолбека токенов.
 - Дополнение (точный redirect): fastmcp 4.2.5 строит redirect как
   `http://<callback_host>:<port>/callback` — путь захардкожен. Записи с
   явным `redirect_uri` собираются субклассом `_ExactRedirectOAuth`
@@ -405,4 +405,21 @@ pydantic-ai 2.x — фаза 2 вместе с `DeferredLoadingToolset`).
   URI (fastmcp хардкодит `Route("/callback")`, параметра `callback_path`
   нет); bind-хост идёт через родной параметр `callback_host`. На апгрейде
   fastmcp — перепроверить реплику `callback_handler`.
+- Дополнение (персистентность токенов): провайдер получает
+  `token_storage` — стор py-key-value-aio по цепочке бэкендов
+  **OS keychain (`KeyringStore`, service `drcode-mcp`) → file tree
+  `~/.config/drcode/mcp-tokens/` (права 0700) → in-memory** (`MemoryStore`,
+  крайний случай). Кеширование включено автоматически для любой записи с
+  блоком `oauth` — нового поля конфига нет. Доступность keyring-бэкенда
+  проверяется синхронным probe-get при первой сборке (пакет `keyring`
+  может отсутствовать, ключница — быть заблокированной или headless);
+  недоступный диск или битый каталог деградируют дальше по цепочке с
+  service event, никакой шаг не роняет ран. Стор строится один раз на
+  процесс (паттерн `_ExactRedirectOAuth`); разделение по серверам делает
+  сам `TokenStorageAdapter` fastmcp (ключ — полный URL сервера).
+  Известный trade-off: filetree-фолбек хранит токены в JSON на диске
+  БЕЗ шифрования (права каталога 0700 — единственная защита); шифрование —
+  вне скоупа. Клиент-credentials/JWT-флоу и кейс с явным `issuer`
+  персистентность не спасает: fastmcp сознательно выкидывает refresh-token
+  при заданном issuer (см. `_initialize`).
 

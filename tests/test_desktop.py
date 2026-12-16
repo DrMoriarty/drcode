@@ -23,10 +23,13 @@ import pytest
 
 # The desktop shell's modules live in desktop/ and are written as plain
 # top-level modules (they are also loaded as scripts by PyInstaller), so
-# put that directory on sys.path for the import.
+# put that directory on sys.path for the import. APPEND, never prepend:
+# desktop/packaging.py would otherwise shadow the PyPI `packaging`
+# package (packaging.requirements) for the whole pytest process and
+# break collection of unrelated test modules.
 DESKTOP_DIR = Path(__file__).resolve().parent.parent / "desktop"
 if str(DESKTOP_DIR) not in sys.path:
-    sys.path.insert(0, str(DESKTOP_DIR))
+    sys.path.append(str(DESKTOP_DIR))
 
 import fonts  # type: ignore[import-not-found]
 import projects  # type: ignore[import-not-found]

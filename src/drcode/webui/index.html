@@ -14,6 +14,31 @@
     <span id="model-status"></span>
     <span id="conn" class="conn connecting">connecting…</span>
   </header>
+  <aside id="side">
+    <form id="task-form">
+      <textarea id="task-text" rows="3" placeholder="Describe a task…" aria-label="new task text"></textarea>
+      <div class="form-row">
+        <input id="task-title" placeholder="title (optional)" aria-label="new task title">
+        <select id="task-kind" aria-label="new task kind">
+          <option value="feature">feature</option>
+          <option value="bug">bug</option>
+          <option value="research">research</option>
+          <option value="idea">idea</option>
+          <option value="goal">goal</option>
+          <option value="milestone">milestone</option>
+        </select>
+      </div>
+      <button id="task-create" type="submit">Create task</button>
+    </form>
+    <ul id="tasks" aria-label="task list"></ul>
+    <form id="task-input-row">
+      <div id="task-input-form">
+        <input id="task-input-text" placeholder="send input to the selected task…"
+               aria-label="task input text">
+        <button id="task-input-send" type="submit">Send</button>
+      </div>
+    </form>
+  </aside>
   <main id="timeline" aria-live="polite"></main>
   <div id="toasts"></div>
 </div>

@@ -1,4 +1,4 @@
-/* drcode web client (wave W1) — read-only run-stream viewer.
+/* drcode web client (waves W1+W2) — run-stream viewer + task panel.
    Plain CSS, no toolchain: served verbatim by drcode/server/web.py. */
 
 :root {
@@ -27,10 +27,27 @@ html, body {
   height: 100%;
 }
 
+/* The W2 layout: task panel (aside) left, the stream (main) right. */
 #app {
+  display: grid;
+  grid-template-columns: 20rem 1fr;
+  grid-template-rows: auto 1fr;
+  height: 100vh;
+}
+
+#hdr { grid-column: 1 / -1; }
+
+#side {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+#timeline {
+  min-width: 0;
 }
 
 /* -- header ---------------------------------------------------------------- */
@@ -82,9 +99,7 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-}
-
-.block {
+}.block {
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--panel);
@@ -153,4 +168,149 @@ html, body {
   color: var(--muted);
   font-size: 0.75rem;
   margin-bottom: 0.15rem;
+}
+
+/* -- task panel (wave W2) ------------------------------------------------------ */
+
+#task-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+#task-form textarea,
+#task-form input,
+#task-form select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.3rem 0.5rem;
+  font: inherit;
+  resize: vertical;
+}
+
+.form-row {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.form-row input { flex: 1 1 auto; min-width: 0; }
+.form-row select { flex: 0 0 auto; }
+
+#task-create {
+  background: var(--accent);
+  color: #10131a;
+  border: none;
+  border-radius: 4px;
+  padding: 0.35rem 0.6rem;
+  font: inherit;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+#tasks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
+
+.task {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+
+.task:hover { background: rgba(90, 167, 232, 0.08); }
+.task.selected { background: rgba(90, 167, 232, 0.15); }
+
+.task-id { color: var(--muted); font-size: 0.8rem; }
+
+.task-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-status { font-size: 0.75rem; color: var(--muted); }
+.task.status-active .task-status { color: var(--accent); }
+.task.status-testing .task-status { color: var(--warning); }
+.task.status-completed .task-status { color: var(--assistant); }
+.task.status-clarification .task-status { color: var(--error); }
+
+.task.needs-input { border-left: 3px solid var(--error); }
+.task.pending-input { border-left: 3px solid var(--warning); }
+.task.hold { opacity: 0.6; }
+
+.badge {
+  font-size: 0.7rem;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--warning);
+  color: var(--warning);
+}
+
+.task.needs-input .badge { border-color: var(--error); color: var(--error); }
+
+.task-ops {
+  display: flex;
+  gap: 0.25rem;
+  flex-basis: 100%;
+}
+
+.task-op {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.45rem;
+  cursor: pointer;
+}
+
+.task-op:hover { color: var(--text); border-color: var(--accent); }
+.task-op.op-cancel:hover { color: var(--error); border-color: var(--error); }
+
+#task-input-row {
+  display: none;
+  border-top: 1px solid var(--border);
+  padding: 0.6rem;
+}
+
+#task-input-row.active { display: block; }
+
+#task-input-form { display: flex; gap: 0.4rem; }
+
+#task-input-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.3rem 0.5rem;
+  font: inherit;
+}
+
+#task-input-send {
+  flex: 0 0 auto;
+  background: var(--accent);
+  color: #10131a;
+  border: none;
+  border-radius: 4px;
+  padding: 0.3rem 0.6rem;
+  font: inherit;
+  font-weight: bold;
+  cursor: pointer;
 }

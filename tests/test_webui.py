@@ -1,27 +1,42 @@
-"""The bundled web client of `drcode serve` (wave W1): the ``webui``
-assets, the static route of ``server/web.py`` and the client's §3 frame
-rendering.
+"""The bundled web client of `drcode serve` (waves W1+W2): the ``webui``
+assets, the static route of ``server/web.py``, the client's §3 frame
+rendering and its W2 task-management surface.
 
-Two layers are verified:
+Four layers are verified:
 
 - **Static smoke** — the aiohttp app serves ``/``, ``/app.js`` and
   ``/style.css`` from the bundled ``drcode/webui`` directory with the
   right content types, under the UNIFORM guard (a request without the
   token is still a 401 — the client carries it in the query string) and
-  with ``Cache-Control: no-store``.
+  with ``Cache-Control: no-store``; the W2 page carries the task panel
+  (list, create form, input form) and ``app.js`` the control surface.
 
 - **Frame rendering, without a browser** — ``app.js`` is written so its
   frame reducer (``createState`` / ``applyFrame``) touches the DOM only
   through one adapter (``browserDom``) with a deliberately minimal
   element surface. The tests load the REAL file in node (``shutil.which``
   gate — the suite has no JS toolchain dependency, the static layer
-  above stands alone) over a ~40-line DOM shim implementing exactly that
+  above stands alone) over a ~50-line DOM shim implementing exactly that
   surface, feed it §3 protocol frames and assert on the rendered tree:
   the block lifecycle (``block_new``/``begin``/``append``/``thinking``/
   ``finish``), the one-frame tool-call block, the replay shape the
   server sends on connect, ``view_reset`` wiping the timeline and
   dropping stale-generation frames, and the notify/model_status/ticker
   side channels.
+
+- **Task panel, live (W2)** — the same reducer keeps the task list in
+  sync from the WS task events alone: ``task_created`` appends a row,
+  ``task_status`` moves its status (the queue progression after any
+  mutation is visible without a refetch), ``task_removed`` drops it and
+  clears the selection.
+
+- **Management scenarios, via REST-mocked server (W2)** — the control
+  layer (``restClient`` + ``loadTasks``/``createTask``/``sendInput``/
+  ``setHold``/``cancelTask``) is driven against a canned transport that
+  imitates the §5 endpoints (``test_server_web.py`` covers the real
+  ones): the requests hit the right method/path with the right body,
+  every response summary merges back into the panel, and a failed
+  mutation (400/409) degrades into an error toast — never an exception.
 """
 
 from __future__ import annotations
@@ -102,6 +117,41 @@ async def test_unknown_asset_is_404(client: TestClient) -> None:
     assert resp.status == 404
 
 
+async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
+    # The W2 page: task list, create form (text/title/kind), the input
+    # form of the selected task.
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        'id="tasks"',
+        'id="task-form"',
+        'id="task-text"',
+        'id="task-title"',
+        'id="task-kind"',
+        'id="task-input-text"',
+        'id="task-input-send"',
+    ):
+        assert marker in body, marker
+
+
+async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None:
+    resp = await client.get("/app.js", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        "restClient",
+        "loadTasks",
+        "createTask",
+        "sendInput",
+        "setHold",
+        "cancelTask",
+        "renderTasks",
+        "task_status",
+    ):
+        assert marker in body, marker
+
+
 # -- frame rendering (node + minimal DOM shim) --------------------------------------
 
 NODE_HARNESS = """\
@@ -113,7 +163,8 @@ global.window = global;
 
 // A minimal DOM: exactly the element surface drcode/webui/app.js uses
 // (createElement / appendChild / removeChild / className / textContent /
-// children / parentNode) — enough to assert on the rendered tree.
+// children / parentNode, plus free-form properties for the W2 `.action`
+// op stamps) — enough to assert on the rendered tree.
 class El {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
@@ -147,6 +198,8 @@ const els = {
   "model-status": new El("span"),
   taskline: new El("span"),
   toasts: new El("div"),
+  tasks: new El("ul"),
+  "task-input-row": new El("form"),
 };
 global.document = {
   getElementById: (id) => els[id] || null,
@@ -154,36 +207,86 @@ global.document = {
 };
 
 const app = require(process.argv[2]);
-const frames = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const spec = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const calls = [];
+
+// The body runs inside an async IIFE (NOT top-level await: that would
+// make Node ≥22 detect this file as ESM and break the CJS require of
+// app.js, which is CommonJS by construction — module.exports).
+(async () => {
 const st = app.createState(app.browserDom());
-for (const f of frames) { app.applyFrame(st, f); }
+// The scenario (frames, or the interleaved sequence) runs below.
+
+// The REST-mock transport: canned §5 responses per method + path regex,
+// every request recorded for the assertions.
+async function transport(method, path, body) {
+  calls.push({ method, path, body });
+  for (const r of (spec.routes || [])) {
+    if (r.method === method && new RegExp(r.pathRe).test(path)) {
+      return {
+        status: r.status === undefined ? 200 : r.status,
+        json: r.json === undefined ? null : r.json,
+      };
+    }
+  }
+  return { status: 404, json: { error: "no route" } };
+}
+const rest = app.restClient(transport);
+// REST control ops take (state, rest, …); the pure state ops of the
+// panel (selection, summary merge) take (state, …).
+const STATE_OPS = { selectTask: true, mergeTask: true };
+// The scenario: either frames-then-ops (the common shape) or one
+// interleaved `sequence` of {frame: …} / {op: …} steps.
+const seq = spec.sequence || [
+  ...(spec.frames || []).map((f) => ({ frame: f })),
+  ...(spec.ops || []).map((o) => ({ op: o })),
+];
+for (const step of seq) {
+  if (step.frame !== undefined) {
+    app.applyFrame(st, step.frame);
+  } else if (step.op !== undefined) {
+    const o = step.op;
+    if (STATE_OPS[o.op]) {
+      app[o.op](st, ...(o.args || []));
+    } else {
+      await app[o.op](st, rest, ...(o.args || []));
+    }
+  }
+}
 
 function dump(el) {
   return {
     tag: el.tagName,
     class: el.className,
     text: el.textContent,
+    action: el.action || null,
     children: el.children.map(dump),
   };
 }
 process.stdout.write(JSON.stringify({
   timeline: dump(els.timeline),
+  tasks: dump(els.tasks),
   conn: { text: els.conn.textContent, class: els.conn.className },
   modelStatus: {
     text: els["model-status"].textContent,
     class: els["model-status"].className,
   },
   taskline: els.taskline.textContent,
+  inputRowClass: els["task-input-row"].className,
   toasts: dump(els.toasts).children,
   state: {
     task: st.task,
     epoch: st.epoch,
+    selected: st.selected,
     blocks: st.blocks.map((b) => ({
       id: b.id, kind: b.kind, text: b.text,
       begun: b.begun, finished: b.finished, thinking: b.thinking,
     })),
+    tasks: st.tasks,
   },
+  calls: calls,
 }));
+})();
 """
 
 
@@ -191,16 +294,37 @@ def frame(event: str, **fields: Any) -> dict[str, Any]:
     return {"event": event, **fields}
 
 
-def run_webui(tmp_path: Path, frames: list[dict[str, Any]]) -> dict[str, Any]:
-    """Load the REAL app.js in node over the DOM shim, feed the frames,
-    dump the rendered tree + the reducer state as JSON."""
+def run_webui(
+    tmp_path: Path,
+    frames: list[dict[str, Any]] | None = None,
+    ops: list[dict[str, Any]] | None = None,
+    routes: list[dict[str, Any]] | None = None,
+    sequence: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Load the REAL app.js in node over the DOM shim, feed the WS
+    frames, run the control ops against the REST-mock transport, dump
+    the rendered tree + the reducer state + the recorded requests.
+    `sequence` interleaves {frame: …} / {op: …} steps in exact order."""
     assert NODE is not None
     harness = tmp_path / "harness.js"
     harness.write_text(NODE_HARNESS, encoding="utf-8")
-    frames_file = tmp_path / "frames.json"
-    frames_file.write_text(json.dumps(frames), encoding="utf-8")
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(
+        json.dumps(
+            {
+                "frames": frames or [],
+                "ops": ops or [],
+                "routes": routes or [],
+                # None → JSON null → falsy in JS: the harness then falls
+                # back to frames-then-ops (an empty list would win the
+                # `||` fallback and silently drop every op).
+                "sequence": sequence,
+            }
+        ),
+        encoding="utf-8",
+    )
     proc = subprocess.run(
-        [NODE, str(harness), str(WEBUI_DIR / "app.js"), str(frames_file)],
+        [NODE, str(harness), str(WEBUI_DIR / "app.js"), str(spec_file)],
         capture_output=True,
         text=True,
         timeout=30,
@@ -211,6 +335,48 @@ def run_webui(tmp_path: Path, frames: list[dict[str, Any]]) -> dict[str, Any]:
 
 def blocks_of(dom: dict[str, Any]) -> list[dict[str, Any]]:
     return dom["timeline"]["children"]
+
+
+def rows_of(dom: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rendered task-panel rows (the `#tasks` children)."""
+    return dom["tasks"]["children"]
+
+
+def task_summary_payload(
+    task_id: str, title: str = "A task", status: str = "queued", **over: Any
+) -> dict[str, Any]:
+    """A §5 `task_summary` payload as GET/POST /tasks returns it."""
+    payload: dict[str, Any] = {
+        "id": task_id,
+        "title": title,
+        "kind": "feature",
+        "status": status,
+        "hold": status == "hold",
+        "verification": None,
+        "unfinished": False,
+        "needs_human": False,
+        "cancelled": False,
+        "review_pending": False,
+        "github_issue": None,
+        "goal_id": None,
+        "depends_on": [],
+        "blocking_dependencies": [],
+        "queue_seq": 0,
+        "queue_head": False,
+        "created_at": None,
+        "updated_at": None,
+        "pending_input_count": 0,
+        "has_clarification": False,
+    }
+    payload.update(over)
+    return payload
+
+
+def route(
+    method: str, path_re: str, status: int = 200, json_: Any = None
+) -> dict[str, Any]:
+    """One canned §5 response of the REST-mock transport."""
+    return {"method": method, "pathRe": path_re, "status": status, "json": json_}
 
 
 requires_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
@@ -370,3 +536,373 @@ async def test_side_channel_frames_render(tmp_path: Path) -> None:
     title, message = toast["children"]
     assert title["text"] == "merge"
     assert message["text"] == "conflict ahead"
+
+
+# -- task panel, live (W2): the WS task events drive the list ------------------------
+
+
+@requires_node
+async def test_task_created_and_status_frames_drive_panel(tmp_path: Path) -> None:
+    # No REST at all: the WS task events alone build and advance the
+    # panel — the schedule_advance broadcasts the queue progression.
+    dom = run_webui(
+        tmp_path,
+        frames=[
+            frame("task_created", task="t1", title="Fix it", kind="bug", origin="rest"),
+            frame(
+                "task_created",
+                task="t2",
+                title="Research",
+                kind="research",
+                origin="rest",
+            ),
+        ],
+    )
+    first, second = rows_of(dom)
+    assert first["class"] == "task status-queued"
+    assert first["children"][0]["text"] == "#t1"
+    assert first["children"][1]["text"] == "Fix it"
+    assert first["children"][2]["text"] == "queued"
+    assert second["class"] == "task status-queued"
+    # Every row carries the select op stamp and the three action buttons.
+    assert first["action"] == {"op": "select", "task": "t1"}
+    ops = [c["action"] for c in first["children"][3]["children"]]
+    assert ops == [
+        {"op": "input", "task": "t1"},
+        {"op": "hold", "task": "t1"},
+        {"op": "cancel", "task": "t1"},
+    ]
+    assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2"]
+    # The status transition (a mutation elsewhere advanced the queue)…
+    dom = run_webui(
+        tmp_path,
+        frames=[
+            frame("task_created", task="t1", title="Fix it", kind="bug", origin="rest"),
+            frame(
+                "task_status", task="t1", status="active", old="queued", origin="server"
+            ),
+        ],
+    )
+    (row,) = rows_of(dom)
+    assert row["class"] == "task status-active"
+    assert row["children"][2]["text"] == "active"
+    # …including into hold (the hold flag follows the status).
+    dom = run_webui(
+        tmp_path,
+        frames=[
+            frame("task_created", task="t1", title="Fix it", kind="bug", origin="rest"),
+            frame("task_status", task="t1", status="hold", old="queued", origin="rest"),
+        ],
+    )
+    (row,) = rows_of(dom)
+    assert row["class"] == "task status-hold hold"
+    assert row["children"][2]["text"] == "hold"
+    assert row["children"][3]["children"][1]["action"] == {"op": "hold", "task": "t1"}
+    assert row["children"][3]["children"][1]["text"] == "resume"
+
+
+@requires_node
+async def test_task_event_badges_clarification_and_pending_input(
+    tmp_path: Path,
+) -> None:
+    # A clarification waiting for the user is THE W2 input scenario: the
+    # merged summary badges the row `needs input`.
+    merged = run_webui(
+        tmp_path,
+        ops=[
+            {
+                "op": "mergeTask",
+                "args": [
+                    task_summary_payload(
+                        "t1", status="clarification", has_clarification=True
+                    )
+                ],
+            },
+        ],
+    )
+    (row,) = rows_of(merged)
+    assert "needs-input" in row["class"]
+    (badge,) = [c for c in row["children"] if c["class"] == "badge"]
+    assert badge["text"] == "needs input"
+    # Pending (not-yet-consumed) input counts as the warning badge.
+    merged = run_webui(
+        tmp_path,
+        ops=[
+            {
+                "op": "mergeTask",
+                "args": [task_summary_payload("t2", pending_input_count=2)],
+            },
+        ],
+    )
+    (row,) = rows_of(merged)
+    assert "pending-input" in row["class"]
+    assert row["children"][3]["text"] == "2 queued"
+
+
+@requires_node
+async def test_task_removed_frame_drops_row_and_clears_selection(
+    tmp_path: Path,
+) -> None:
+    dom = run_webui(
+        tmp_path,
+        frames=[
+            frame("task_created", task="t1", title="Fix it", kind="bug", origin="rest"),
+        ],
+        ops=[{"op": "selectTask", "args": ["t1"]}],
+    )
+    assert dom["state"]["selected"] == "t1"
+    (row,) = rows_of(dom)
+    assert "selected" in row["class"]
+    # The interleaved sequence: select, THEN the removal arrives — the
+    # selection clears with the row.
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {
+                "frame": frame(
+                    "task_created", task="t1", title="Fix it", kind="bug", origin="rest"
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"frame": frame("task_removed", task="t1")},
+        ],
+    )
+    assert rows_of(dom) == []
+    assert dom["state"]["selected"] is None
+    assert dom["state"]["tasks"] == []
+
+
+# -- management scenarios via the REST-mocked server (W2) -----------------------------
+
+
+@requires_node
+async def test_load_tasks_populates_panel(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t2", "Research stream", status="hold"),
+                        task_summary_payload("t1", "Fix it", status="active"),
+                    ],
+                    "total": 2,
+                },
+            )
+        ],
+        ops=[{"op": "loadTasks", "args": []}],
+    )
+    held, active = rows_of(dom)
+    assert held["children"][0]["text"] == "#t2"
+    assert held["children"][1]["text"] == "Research stream"
+    assert "status-hold" in held["class"] and "hold" in held["class"].split()
+    assert active["children"][2]["text"] == "active"
+    assert [t["id"] for t in dom["state"]["tasks"]] == ["t2", "t1"]
+    (call,) = dom["calls"]
+    assert call == {"method": "GET", "path": "/tasks", "body": None}
+
+
+@requires_node
+async def test_create_task_posts_and_merges(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks$",
+                status=201,
+                json_={"task": task_summary_payload("t3", "Fresh one")},
+            )
+        ],
+        ops=[{"op": "createTask", "args": [{"text": "do the thing", "kind": "bug"}]}],
+    )
+    (call,) = dom["calls"]
+    assert call == {
+        "method": "POST",
+        "path": "/tasks",
+        "body": {"text": "do the thing", "kind": "bug"},
+    }
+    (row,) = rows_of(dom)
+    assert row["children"][0]["text"] == "#t3"
+    assert row["children"][1]["text"] == "Fresh one"
+    assert row["class"] == "task status-queued"
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast information"
+    assert toast["children"][0]["text"] == "task created"
+
+
+@requires_node
+async def test_create_task_validation_error_degrades_to_error_toast(
+    tmp_path: Path,
+) -> None:
+    # 400 from the server (empty text / bad kind): no task added, the
+    # server's message surfaces in an error toast — the panel survives.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST", r"^/tasks$", status=400, json_={"error": "unknown kind 'nope'"}
+            )
+        ],
+        ops=[{"op": "createTask", "args": [{"text": "do the thing", "kind": "nope"}]}],
+    )
+    assert dom["calls"][0]["method"] == "POST"
+    assert rows_of(dom) == []
+    assert dom["state"]["tasks"] == []
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "create failed"
+    assert toast["children"][1]["text"] == "unknown kind 'nope'"
+
+
+@requires_node
+async def test_send_input_targets_awaiting_clarification(tmp_path: Path) -> None:
+    # The §6 input scenario: the task sits in awaiting-clarification,
+    # the answer goes to POST /tasks/{id}/input and re-queues it (the
+    # returned summary merges back into the panel).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks/t7/input$",
+                json_={
+                    "task": task_summary_payload(
+                        "t7", "Fix it", status="queued", has_clarification=False
+                    )
+                },
+            )
+        ],
+        frames=[
+            frame("task_created", task="t7", title="Fix it", kind="bug", origin="rest"),
+        ],
+        ops=[{"op": "sendInput", "args": ["t7", "the answer is 42"]}],
+    )
+    (call,) = dom["calls"]
+    assert call == {
+        "method": "POST",
+        "path": "/tasks/t7/input",
+        "body": {"text": "the answer is 42"},
+    }
+    (row,) = rows_of(dom)
+    assert row["children"][2]["text"] == "queued"  # re-queued by the input
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast information"
+    assert toast["children"][0]["text"] == "input sent"
+
+
+@requires_node
+async def test_send_input_error_degrades_to_error_toast(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks/missing/input$",
+                status=404,
+                json_={"error": "unknown task id 'missing'"},
+            )
+        ],
+        ops=[{"op": "sendInput", "args": ["missing", "hello"]}],
+    )
+    assert rows_of(dom) == []
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][1]["text"] == "unknown task id 'missing'"
+
+
+@requires_node
+async def test_hold_resume_and_cancel_hit_their_endpoints(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks/t1/hold$",
+                json_={"task": task_summary_payload("t1", status="hold", hold=True)},
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/cancel$",
+                json_={
+                    "task": task_summary_payload(
+                        "t1", status="completed", cancelled=True
+                    )
+                },
+            ),
+        ],
+        frames=[
+            frame("task_created", task="t1", title="Fix it", kind="bug", origin="rest"),
+        ],
+        ops=[
+            {"op": "setHold", "args": ["t1", True]},
+            {"op": "setHold", "args": ["t1", False]},
+            {"op": "cancelTask", "args": ["t1"]},
+        ],
+    )
+    park, resume, cancel = dom["calls"]
+    assert park["path"] == "/tasks/t1/hold" and park["body"] == {"on": True}
+    assert resume["path"] == "/tasks/t1/hold" and resume["body"] == {"on": False}
+    assert cancel["method"] == "POST" and cancel["path"] == "/tasks/t1/cancel"
+    # After parking, the row's hold button becomes `resume` (re-park =
+    # resume by the same op stamp).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks/t1/hold$",
+                json_={"task": task_summary_payload("t1", status="hold", hold=True)},
+            ),
+        ],
+        frames=[
+            frame("task_created", task="t1", title="Fix it", kind="bug", origin="rest"),
+        ],
+        ops=[{"op": "setHold", "args": ["t1", True]}],
+    )
+    (row,) = rows_of(dom)
+    assert row["class"] == "task status-hold hold"
+    assert row["children"][3]["children"][1]["text"] == "resume"
+    # And the cancel merge completes the row.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks/t1/cancel$",
+                json_={
+                    "task": task_summary_payload(
+                        "t1", status="completed", cancelled=True
+                    )
+                },
+            ),
+        ],
+        frames=[
+            frame("task_created", task="t1", title="Fix it", kind="bug", origin="rest"),
+        ],
+        ops=[{"op": "cancelTask", "args": ["t1"]}],
+    )
+    (row,) = rows_of(dom)
+    assert row["class"] == "task status-completed"
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "task cancelled"
+
+
+@requires_node
+async def test_select_task_marks_row_selected(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        frames=[
+            frame("task_created", task="t1", title="One", kind="bug", origin="rest"),
+            frame("task_created", task="t2", title="Two", kind="bug", origin="rest"),
+        ],
+        ops=[{"op": "selectTask", "args": ["t2"]}],
+    )
+    first, second = rows_of(dom)
+    assert "selected" not in first["class"].split()
+    assert "selected" in second["class"].split()
+    assert dom["state"]["selected"] == "t2"
+    # The selected row opens the input form (the send row activates).
+    assert dom["inputRowClass"] == "active"

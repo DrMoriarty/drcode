@@ -1,29 +1,44 @@
-/* drcode web client (wave W1): a READ-ONLY viewer of one run's stream.
+/* drcode web client (waves W1+W2): the run-stream viewer plus the task
+ * management panel over the `drcode serve` transport.
  *
- * Connects to `/ws?token=…` of the `drcode serve` transport and renders
- * the §3 block protocol of docs/serve-design.md live:
+ * W1 — the `/ws?token=…` stream, rendered per the §3 block protocol of
+ * docs/serve-design.md:
  *
  *   block_new / block_begin / block_append / block_thinking /
  *   block_content / block_finish — one rendered block per stream block
  *   (kind: reasoning | assistant | tool_call), addressed task/epoch/block;
  *   view_reset   — the chat view switched generation: the timeline is
  *                  wiped and re-addressed by the new epoch;
- *   notify / model_status / task_status / task_created / task_removed —
- *                  toasts, the header indicator, the task ticker.
+ *   notify / model_status — toasts, the header indicator.
  *
- * Nothing is ever SENT over the socket: client → server messages are
- * reserved by the server and ignored, and this client creates no tasks
- * and sends no input — observation only (the control surface is wave W2).
+ * W2 — the task control surface (§6 core: list / create / input /
+ * hold / cancel; ~80% of the management scenarios). The task panel is
+ * kept live by TWO independent feeds converging on one reducer:
+ *
+ *   - the WS task events (task_created / task_status / task_removed)
+ *     patch the list in place — after a mutation the client sees the
+ *     queue advance without a refetch (the server's schedule_advance
+ *     broadcasts the transitions);
+ *   - the REST control layer (`restClient` over an injectable
+ *     transport) — POST /tasks, POST /tasks/{id}/input, hold, cancel —
+ *     merges every response summary back into the same list.
+ *
+ * Task ids NEVER travel over the socket: client → server messages are
+ * reserved by the server and ignored.
  *
  * Structure, kept loadable OUTSIDE a browser (the headless smoke tests
  * drive the exact same code through a minimal DOM shim):
  *
  *   createState(dom) / applyFrame(state, frame) — the frame reducer; it
  *     touches the DOM ONLY through the adapter passed to createState;
+ *   mergeTask / taskEvent / selectTask — the task-panel state ops;
+ *   restClient(transport) + loadTasks / createTask / sendInput /
+ *     setHold / cancelTask — the REST control layer, transport-injected
+ *     (browser wiring passes fetchTransport, the tests a canned mock);
  *   browserDom() — the real-DOM adapter;
- *   boot() / connect() — browser-only wiring (WebSocket + reconnect),
- *     gated on `window.__DR_NO_AUTOBOOT__` so a JS engine that merely
- *     require()s the file gets no side effects;
+ *   boot() / connect() — browser-only wiring (WebSocket + reconnect +
+ *     form handlers), gated on `window.__DR_NO_AUTOBOOT__` so a JS
+ *     engine that merely require()s the file gets no side effects;
  *   module.exports / window.DRWebUI — the testable surface.
  */
 
@@ -54,6 +69,10 @@
       epoch: null,
       blocks: [],
       byId: {},
+      // -- W2 task panel --
+      tasks: [],
+      tasksById: {},
+      selected: null,
     };
     dom.setConn("connecting");
     return state;
@@ -106,8 +125,7 @@
     if (ev === "notify") { state.dom.toast(frame); return state; }
     if (ev === "model_status") { state.dom.setModelStatus(frame); return state; }
     if (ev === "task_status" || ev === "task_created" || ev === "task_removed") {
-      state.dom.ticker(frame);
-      return state;
+      return taskEvent(state, frame);
     }
     // Block lifecycle frames are addressed task/epoch/block: frames of a
     // superseded generation (a view_reset the client has not yet seen) are
@@ -137,6 +155,219 @@
     }
   }
 
+  // -- task panel (wave W2): state ops ------------------------------------------
+
+  /* The list state lives in the SAME reducer state as the stream: two
+   * feeds (WS task events, REST summaries) converge on mergeTask and the
+   * adapter's renderTasks is the only renderer. */
+
+  function emptyTaskSummary(id) {
+    /* The shape a WS `task_created` frame can build without a refetch —
+     * every field the panel renders, defaulted like the server's
+     * task_summary. */
+    return {
+      id: id,
+      title: "",
+      kind: "feature",
+      status: "queued",
+      hold: false,
+      verification: null,
+      unfinished: false,
+      needs_human: false,
+      cancelled: false,
+      review_pending: false,
+      github_issue: null,
+      goal_id: null,
+      depends_on: [],
+      blocking_dependencies: [],
+      queue_seq: 0,
+      queue_head: false,
+      created_at: null,
+      updated_at: null,
+      pending_input_count: 0,
+      has_clarification: false,
+    };
+  }
+
+  function mergeTask(state, summary) {
+    /* Insert-or-replace by id, keeping the list order (server creation
+     * order; new tasks append). */
+    if (!summary || !summary.id) { return state; }
+    var existing = state.tasksById[summary.id];
+    if (existing) {
+      state.tasks[state.tasks.indexOf(existing)] = summary;
+    } else {
+      state.tasks.push(summary);
+    }
+    state.tasksById[summary.id] = summary;
+    state.dom.renderTasks(state);
+    return state;
+  }
+
+  function taskEvent(state, frame) {
+    /* The WS task-lifecycle events: the panel advances without any
+     * refetch (the server broadcasts the transitions its
+     * schedule_advance produced). Still feeds the header ticker. */
+    if (frame.event === "task_created") {
+      if (!state.tasksById[frame.task]) {
+        var summary = emptyTaskSummary(frame.task);
+        summary.title = frame.title || "";
+        summary.kind = frame.kind || "feature";
+        mergeTask(state, summary);
+      }
+    } else if (frame.event === "task_status") {
+      var task = state.tasksById[frame.task];
+      if (task) {
+        task.status = frame.status || task.status;
+        task.hold = task.status === "hold";
+      }
+    } else if (frame.event === "task_removed") {
+      var gone = state.tasksById[frame.task];
+      if (gone) {
+        state.tasks.splice(state.tasks.indexOf(gone), 1);
+        delete state.tasksById[frame.task];
+        if (state.selected === frame.task) { state.selected = null; }
+      }
+    }
+    state.dom.ticker(frame);
+    state.dom.renderTasks(state);
+    return state;
+  }
+
+  function selectTask(state, taskId) {
+    state.selected = taskId;
+    state.dom.renderTasks(state);
+    return state;
+  }
+
+  // -- task panel (wave W2): the REST control layer -------------------------------
+
+  /* One transport seam, injected: the browser passes fetchTransport
+   * (token header inside), the headless tests a canned mock of the same
+   * signature — `transport(method, path, body) -> {status, json}`.
+   * The control ops throw nothing outward: a failed mutation degrades
+   * into an error toast (the same discipline as the run itself — the
+   * panel stays usable after a 409/400). */
+
+  function RestError(status, message) {
+    this.name = "RestError";
+    this.status = status;
+    this.message = message || "HTTP " + status;
+  }
+
+  function restClient(transport) {
+    return async function (method, path, body) {
+      var res = await transport(method, path, body || null);
+      var json = res && res.json !== undefined ? res.json : null;
+      if (!res || res.status >= 400) {
+        throw new RestError(res ? res.status : 0, json && json.error);
+      }
+      return json;
+    };
+  }
+
+  function applyTaskList(state, tasks) {
+    state.tasks = tasks || [];
+    state.tasksById = {};
+    state.tasks.forEach(function (t) { state.tasksById[t.id] = t; });
+    state.dom.renderTasks(state);
+    return state.tasks;
+  }
+
+  async function loadTasks(state, rest) {
+    try {
+      var payload = await rest("GET", "/tasks", null);
+      return applyTaskList(state, payload && payload.tasks);
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "tasks",
+        message: e.message || String(e),
+      });
+      return null;
+    }
+  }
+
+  async function createTask(state, rest, fields) {
+    try {
+      var payload = await rest("POST", "/tasks", fields || {});
+      mergeTask(state, payload.task);
+      state.dom.toast({
+        title: "task created",
+        message: "#" + payload.task.id + " " + (payload.warning || ""),
+        severity: payload.warning ? "warning" : "information",
+      });
+      return payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "create failed",
+        message: e.message || String(e),
+      });
+      return null;
+    }
+  }
+
+  async function sendInput(state, rest, taskId, text) {
+    try {
+      var payload = await rest("POST", "/tasks/" + taskId + "/input", { text: text });
+      mergeTask(state, payload.task);
+      state.dom.toast({
+        title: "input sent",
+        message: "#" + taskId,
+        severity: "information",
+      });
+      return payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "input failed",
+        message: e.message || String(e),
+      });
+      return null;
+    }
+  }
+
+  async function setHold(state, rest, taskId, on) {
+    try {
+      var payload = await rest("POST", "/tasks/" + taskId + "/hold", { on: !!on });
+      mergeTask(state, payload.task);
+      state.dom.toast({
+        title: on ? "task parked" : "task resumed",
+        message: "#" + taskId,
+        severity: "information",
+      });
+      return payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: on ? "hold failed" : "resume failed",
+        message: e.message || String(e),
+      });
+      return null;
+    }
+  }
+
+  async function cancelTask(state, rest, taskId) {
+    try {
+      var payload = await rest("POST", "/tasks/" + taskId + "/cancel", null);
+      mergeTask(state, payload.task);
+      state.dom.toast({
+        title: "task cancelled",
+        message: "#" + taskId,
+        severity: "warning",
+      });
+      return payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "cancel failed",
+        message: e.message || String(e),
+      });
+      return null;
+    }
+  }
+
   // -- the real-DOM adapter ------------------------------------------------------
 
   /* The ONLY place that touches `document`. The element surface is kept
@@ -150,6 +381,8 @@
     var modelEl = document.getElementById("model-status");
     var taskEl = document.getElementById("taskline");
     var toastsEl = document.getElementById("toasts");
+    var tasksEl = document.getElementById("tasks");
+    var inputRowEl = document.getElementById("task-input-row");
     var handles = {};
 
     function el(tag, cls, text) {
@@ -170,6 +403,46 @@
         hd = handles[block.id] = { root: root, body: body };
       }
       return hd;
+    }
+
+    function opButton(label, op, taskId) {
+      var btn = el("button", "task-op op-" + op, label);
+      btn.action = { op: op, task: taskId };
+      return btn;
+    }
+
+    function renderTasks(state) {
+      if (!tasksEl) { return; }
+      while (tasksEl.children.length) {
+        tasksEl.removeChild(tasksEl.children[tasksEl.children.length - 1]);
+      }
+      state.tasks.forEach(function (t) {
+        var cls = "task status-" + (t.status || "?") +
+          (t.hold ? " hold" : "") +
+          (t.has_clarification ? " needs-input" : "") +
+          (t.pending_input_count ? " pending-input" : "") +
+          (t.blocking_dependencies && t.blocking_dependencies.length ? " blocked" : "") +
+          (t.id === state.selected ? " selected" : "");
+        var row = el("li", cls);
+        row.action = { op: "select", task: t.id };
+        row.appendChild(el("span", "task-id", "#" + t.id));
+        row.appendChild(el("span", "task-title", t.title || "(untitled)"));
+        row.appendChild(el("span", "task-status", t.hold ? "hold" : (t.status || "?")));
+        if (t.has_clarification) {
+          row.appendChild(el("span", "badge", "needs input"));
+        } else if (t.pending_input_count) {
+          row.appendChild(el("span", "badge", t.pending_input_count + " queued"));
+        }
+        var ops = el("div", "task-ops");
+        ops.appendChild(opButton("input", "input", t.id));
+        ops.appendChild(opButton(t.hold ? "resume" : "hold", "hold", t.id));
+        ops.appendChild(opButton("cancel", "cancel", t.id));
+        row.appendChild(ops);
+        tasksEl.appendChild(row);
+      });
+      if (inputRowEl) {
+        inputRowEl.className = state.selected ? "active" : "";
+      }
     }
 
     return {
@@ -215,6 +488,7 @@
           toastsEl.removeChild(toastsEl.children[0]);
         }
       },
+      renderTasks: renderTasks,
     };
   }
 
@@ -265,9 +539,88 @@
     setTimeout(function () { connect(state, token); }, 2000);
   }
 
+  // -- W2 browser wiring: the REST transport + form handlers ----------------------
+
+  function fetchTransport(token) {
+    return function (method, path, body) {
+      return window.fetch(path, {
+        method: method,
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      }).then(function (res) {
+        return res.text().then(function (raw) {
+          var json = null;
+          try { json = raw ? JSON.parse(raw) : null; } catch (e) { json = null; }
+          return { status: res.status, json: json };
+        });
+      });
+    };
+  }
+
+  function wireForms(state, rest) {
+    var createForm = document.getElementById("task-form");
+    if (createForm) {
+      createForm.addEventListener("submit", function (e) {
+        e.preventDefault();
+        var textEl = document.getElementById("task-text");
+        var titleEl = document.getElementById("task-title");
+        var kindEl = document.getElementById("task-kind");
+        var text = textEl ? textEl.value.trim() : "";
+        if (!text) { return; }
+        var fields = { text: text };
+        if (titleEl && titleEl.value.trim()) { fields.title = titleEl.value.trim(); }
+        if (kindEl && kindEl.value) { fields.kind = kindEl.value; }
+        createTask(state, rest, fields);
+        if (textEl) { textEl.value = ""; }
+        if (titleEl) { titleEl.value = ""; }
+      });
+    }
+    var tasksEl = document.getElementById("tasks");
+    if (tasksEl) {
+      tasksEl.addEventListener("click", function (e) {
+        var node = e.target;
+        while (node && node !== tasksEl && !node.action) { node = node.parentNode; }
+        if (!node || !node.action) { return; }
+        var a = node.action;
+        if (a.op === "select") {
+          selectTask(state, a.task);
+        } else if (a.op === "hold") {
+          var task = state.tasksById[a.task];
+          setHold(state, rest, a.task, !(task && task.hold));
+        } else if (a.op === "cancel") {
+          cancelTask(state, rest, a.task);
+        } else if (a.op === "input") {
+          selectTask(state, a.task);
+          var box = document.getElementById("task-input-text");
+          if (box) { box.focus(); }
+        }
+      });
+    }
+    var inputForm = document.getElementById("task-input-form");
+    if (inputForm) {
+      inputForm.addEventListener("submit", function (e) {
+        e.preventDefault();
+        if (!state.selected) { return; }
+        var box = document.getElementById("task-input-text");
+        var text = box ? box.value.trim() : "";
+        if (!text) { return; }
+        sendInput(state, rest, state.selected, text).then(function () {
+          if (box) { box.value = ""; }
+        });
+      });
+    }
+  }
+
   function boot() {
+    var token = window.__DR_TOKEN__ || tokenFromLocation();
     var state = createState(browserDom());
-    connect(state, window.__DR_TOKEN__ || tokenFromLocation());
+    connect(state, token);
+    var rest = restClient(fetchTransport(token));
+    wireForms(state, rest);
+    loadTasks(state, rest);
     return state;
   }
 
@@ -278,6 +631,16 @@
     applyFrame: applyFrame,
     browserDom: browserDom,
     boot: boot,
+    // W2 task panel
+    restClient: restClient,
+    loadTasks: loadTasks,
+    createTask: createTask,
+    sendInput: sendInput,
+    setHold: setHold,
+    cancelTask: cancelTask,
+    selectTask: selectTask,
+    mergeTask: mergeTask,
+    RestError: RestError,
   };
 
   if (typeof module !== "undefined" && module.exports) {

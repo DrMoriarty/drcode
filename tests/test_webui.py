@@ -63,6 +63,21 @@ Four layers are verified:
   re-targets the panel, and a ``block_finish`` / ``task_status`` WS
   frame of the open task triggers ONE deduped refetch — no timer
   polling.
+
+- **Todo panel (the selected task's checklist, read-only)** — the
+  ``Task.todos`` checklist over the EXISTING ``GET /tasks/{id}``
+  endpoint (the full payload already carries ``"todos"``): fetched on
+  selection (``selectTask`` fires it through the wiring's rest seam)
+  and cheaply refreshed by any block / ``task_status`` frame of the
+  selected task (a todo mutation is an agent ``todo_create`` /
+  ``todo_update`` tool call, i.e. it arrives as block/tool_call
+  frames) — one deduped refetch per burst, no timer polling. Rows
+  render done/undone (``.done`` struck-through-dim, the TUI sidebar
+  panel's discipline), a task with an empty checklist shows the
+  explicit empty state, a removed task clears the panel, a failed
+  fetch degrades into an error toast, and a slow response for a
+  superseded selection is discarded by the request ordinal. No
+  interactive toggle: the agent owns the list.
 """
 
 from __future__ import annotations
@@ -236,6 +251,33 @@ async def test_index_carries_the_activity_panel(client: TestClient) -> None:
         assert marker in body, marker
 
 
+async def test_index_carries_the_todo_panel(client: TestClient) -> None:
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        'id="todo-panel"',
+        'id="todo-head"',
+        'id="todo-title"',
+        'id="todo-list"',
+    ):
+        assert marker in body, marker
+
+
+async def test_app_js_carries_the_todo_surface(client: TestClient) -> None:
+    resp = await client.get("/app.js", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        "loadTodos",
+        "extractTodos",
+        "maybeRefreshTodos",
+        "renderTodos",
+        "/tasks/",
+    ):
+        assert marker in body, marker
+
+
 NODE_HARNESS = """\
 "use strict";
 const fs = require("fs");
@@ -327,6 +369,10 @@ const els = {
   "activity-list": new El("ul"),
   "activity-refresh": new El("button"),
   "activity-close": new El("button"),
+  // the todo panel (the selected task's read-only checklist)
+  "todo-panel": Object.assign(new El("div"), { hidden: true }),
+  "todo-title": new El("span"),
+  "todo-list": new El("ul"),
   // the task-list filters (search box + status/kind selects + reset)
   "task-filter-text": Object.assign(new El("input"), { value: "" }),
   "task-filter-status": Object.assign(new El("select"), { value: "" }),
@@ -492,6 +538,11 @@ process.stdout.write(JSON.stringify({
     title: els["activity-title"].textContent,
     list: dump(els["activity-list"]),
   },
+  todos: {
+    visible: !els["todo-panel"].hidden,
+    title: els["todo-title"].textContent,
+    list: dump(els["todo-list"]),
+  },
   confirm: {
     visible: !els["confirm-layer"].hidden,
     text: els["confirm-text"].textContent,
@@ -522,6 +573,8 @@ process.stdout.write(JSON.stringify({
     activityOpen: st.activityOpen || false,
     activityTask: st.activityTask || null,
     activityEntries: st.activityEntries || [],
+    todosTask: st.todosTask || null,
+    todos: st.todos || [],
   },
   calls: calls,
 }));
@@ -1689,6 +1742,11 @@ async def test_done_button_opens_confirm_without_post(tmp_path: Path) -> None:
                 json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
             ),
             route(
+                "GET",
+                r"^/tasks/t1$",
+                json_=task_detail_payload("t1", []),
+            ),
+            route(
                 "POST",
                 r"^/tasks/t1/done$",
                 json_={"task": task_summary_payload("t1", status="testing")},
@@ -1701,7 +1759,11 @@ async def test_done_button_opens_confirm_without_post(tmp_path: Path) -> None:
             {"click": "task-done"},
         ],
     )
-    assert [c["method"] for c in dom["calls"]] == ["GET"]
+    # loadTasks's list GET + the todo panel's detail GET; NO post yet.
+    assert [(c["method"], c["path"]) for c in dom["calls"]] == [
+        ("GET", "/tasks"),
+        ("GET", "/tasks/t1"),
+    ]
     assert dom["confirm"]["visible"] is True
     assert (
         dom["confirm"]["text"]
@@ -1721,6 +1783,11 @@ async def test_done_confirm_sends_post_and_merges(tmp_path: Path) -> None:
                 "GET",
                 r"^/tasks$",
                 json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                json_=task_detail_payload("t1", []),
             ),
             route(
                 "POST",
@@ -1744,6 +1811,7 @@ async def test_done_confirm_sends_post_and_merges(tmp_path: Path) -> None:
     assert done_calls == [{"method": "POST", "path": "/tasks/t1/done", "body": None}]
     assert dom["state"]["tasks"][0]["status"] == "testing"
     assert dom["confirm"]["visible"] is False
+    # the ONLY toast is the successful "task done" (the todo fetch is canned)
     (toast,) = dom["toasts"]
     assert toast["children"][0]["text"] == "task done"
 
@@ -2494,6 +2562,9 @@ async def test_activity_block_finish_frame_refreshes_open_panel_deduped(
                     ],
                 ),
             ),
+            # the todo panel's detail GET (its cheap refresh rides the
+            # same block_finish frames)
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
         ],
         sequence=[
             {"op": {"op": "mergeTask", "args": [task_summary_payload("t1")]}},
@@ -2506,7 +2577,10 @@ async def test_activity_block_finish_frame_refreshes_open_panel_deduped(
         ],
     )
     gets = [c for c in dom["calls"] if c["method"] == "GET"]
-    assert [c["path"] for c in gets] == ["/tasks/t1/messages", "/tasks/t1/messages"]
+    assert [c["path"] for c in gets if c["path"].endswith("/messages")] == [
+        "/tasks/t1/messages",
+        "/tasks/t1/messages",
+    ]
     assert dom["activity"]["visible"] is True
     texts = [e["children"][1]["text"] for e in activity_entries(dom)]
     assert "final answer" in texts
@@ -2542,7 +2616,11 @@ async def test_activity_panel_follows_selection_and_task_removal(
         ],
     )
     paths = [c["path"] for c in dom["calls"] if c["method"] == "GET"]
-    assert paths == ["/tasks/t1/messages", "/tasks/t2/messages"]
+    assert [p for p in paths if p.endswith("/messages")] == [
+        "/tasks/t1/messages",
+        "/tasks/t2/messages",
+    ]
+    assert "/tasks/t2" in paths  # the todo detail GET of the NEW selection
     assert dom["state"]["selected"] == "t2"
     assert dom["state"]["activityTask"] == "t2"
     assert dom["activity"]["title"] == "activity #t2"
@@ -2568,3 +2646,313 @@ async def test_activity_panel_follows_selection_and_task_removal(
     assert dom["state"]["activityOpen"] is False
     assert dom["state"]["activityTask"] is None
     assert dom["state"]["selected"] is None
+
+
+# -- todo panel (the selected task's checklist, read-only) ----------------------------
+
+
+def task_detail_payload(
+    task_id: str, todos: list[dict[str, Any] | str]
+) -> dict[str, Any]:
+    """A §5 `get_task` payload as GET /tasks/{id} returns it — only the
+    fields the todo panel consumes (the rest is ignored by the client).
+    `todos` accepts junk entries too: the client's extractTodos drops
+    them, and the tests feed them to prove it."""
+    return {"id": task_id, "todos": todos}
+
+
+def todo_rows(dom: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rendered todo rows (the `#todo-list` children)."""
+    return dom["todos"]["list"]["children"]
+
+
+@requires_node
+async def test_todo_panel_renders_checklist_of_selected_task(
+    tmp_path: Path,
+) -> None:
+    # Selecting a task fetches GET /tasks/{id} and renders its "todos"
+    # read-only: done rows struck through (.done + ✓), open ones normal
+    # (○); junk payload entries are dropped by extractTodos.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                json_=task_detail_payload(
+                    "t1",
+                    [
+                        {"text": "plan the change", "done": True},
+                        {"text": "write the code", "done": False},
+                        "junk",
+                        {},
+                        {"text": 42, "done": True},
+                    ],
+                ),
+            )
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    (call,) = [c for c in dom["calls"] if c["method"] == "GET"]
+    assert call["path"] == "/tasks/t1"
+    assert dom["todos"]["visible"] is True
+    assert dom["todos"]["title"] == "todos 1/2"
+    assert dom["state"]["todosTask"] == "t1"
+    assert dom["state"]["todos"] == [
+        {"text": "plan the change", "done": True},
+        {"text": "write the code", "done": False},
+    ]
+    first, second = todo_rows(dom)
+    assert first["class"] == "todo done"
+    assert [c["text"] for c in first["children"]] == ["✓", "plan the change"]
+    assert second["class"] == "todo"
+    assert [c["text"] for c in second["children"]] == ["○", "write the code"]
+
+
+@requires_node
+async def test_todo_panel_empty_state_for_task_without_todos(
+    tmp_path: Path,
+) -> None:
+    # A task with an empty checklist (e.g. a non-feature kind that never
+    # got todos) shows the explicit empty state, not a hidden panel.
+    dom = run_webui(
+        tmp_path,
+        routes=[route("GET", r"^/tasks/t2$", json_=task_detail_payload("t2", []))],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t2"]}},
+            {"wait": 0},
+        ],
+    )
+    assert dom["todos"]["visible"] is True
+    assert dom["todos"]["title"] == "todos 0/0"
+    (row,) = todo_rows(dom)
+    assert row["class"] == "todo todo-empty"
+    assert row["text"] == "(no todos)"
+
+
+@requires_node
+async def test_todo_panel_hidden_without_selection(tmp_path: Path) -> None:
+    # No selection — no panel (the empty page state).
+    dom = run_webui(tmp_path)
+    assert dom["todos"]["visible"] is False
+    assert todo_rows(dom) == []
+
+
+@requires_node
+async def test_todo_panel_refetches_on_block_frame_of_selected_task(
+    tmp_path: Path,
+) -> None:
+    # The cheap live update WITHOUT polling: a todo mutation is an agent
+    # tool call, so it arrives as block/tool_call frames — any block
+    # frame of the selected task refetches GET /tasks/{id} (deduped: a
+    # BURST of frames collapses into ONE in-flight request). A frame of
+    # ANOTHER task does not.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                nth=1,
+                json_=task_detail_payload(
+                    "t1", [{"text": "plan the change", "done": False}]
+                ),
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                nth=2,
+                json_=task_detail_payload(
+                    "t1",
+                    [
+                        {"text": "plan the change", "done": True},
+                        {"text": "write the code", "done": False},
+                    ],
+                ),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            # the todo_update tool call of the feature agent, as frames
+            {"frame": frame("view_reset", task="t1", epoch=1)},
+            {
+                "frame": frame(
+                    "block_new",
+                    task="t1",
+                    epoch=1,
+                    block="b1",
+                    kind="tool_call",
+                    text="todo_update(…)",
+                )
+            },
+            {"frame": frame("block_finish", task="t1", epoch=1, block="b1")},
+            {"wait": 1},
+        ],
+    )
+    gets = [c for c in dom["calls"] if c["method"] == "GET"]
+    assert [c["path"] for c in gets] == ["/tasks/t1", "/tasks/t1"]
+    assert dom["todos"]["title"] == "todos 1/2"
+    first, _second = todo_rows(dom)
+    assert first["class"] == "todo done"
+    assert dom["toasts"] == []
+
+    # A block frame of a DIFFERENT task triggers nothing: still two gets.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                json_=task_detail_payload(
+                    "t1", [{"text": "plan the change", "done": False}]
+                ),
+            )
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {
+                "frame": frame(
+                    "block_new", task="t9", epoch=1, block="b1", kind="tool_call"
+                )
+            },
+            {"wait": 0},
+        ],
+    )
+    gets = [c for c in dom["calls"] if c["method"] == "GET"]
+    assert [c["path"] for c in gets] == ["/tasks/t1"]
+
+
+@requires_node
+async def test_todo_panel_task_status_frame_refreshes(tmp_path: Path) -> None:
+    # A status transition of the selected task refetches the checklist
+    # too (the same deduped cheap update).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                nth=1,
+                json_=task_detail_payload(
+                    "t1", [{"text": "plan the change", "done": False}]
+                ),
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                nth=2,
+                json_=task_detail_payload(
+                    "t1", [{"text": "plan the change", "done": True}]
+                ),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"frame": frame("task_status", task="t1", status="active", old="queued")},
+            {"wait": 0},
+        ],
+    )
+    gets = [c for c in dom["calls"] if c["method"] == "GET"]
+    assert [c["path"] for c in gets] == ["/tasks/t1", "/tasks/t1"]
+    assert dom["todos"]["title"] == "todos 1/1"
+    (row,) = todo_rows(dom)
+    assert row["class"] == "todo done"
+
+
+@requires_node
+async def test_todo_panel_superseded_fetch_is_discarded(tmp_path: Path) -> None:
+    # A slow GET for the OLD selection lands after the selection moved
+    # on: the response is discarded (request ordinal), the panel shows
+    # the NEW task's checklist.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                delay_ms=40,
+                json_=task_detail_payload(
+                    "t1", [{"text": "stale checklist", "done": False}]
+                ),
+            ),
+            route(
+                "GET",
+                r"^/tasks/t2$",
+                json_=task_detail_payload(
+                    "t2", [{"text": "fresh checklist", "done": True}]
+                ),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"op": {"op": "selectTask", "args": ["t2"]}},
+            {"wait": 80},
+        ],
+    )
+    assert dom["state"]["todosTask"] == "t2"
+    assert dom["state"]["todos"] == [{"text": "fresh checklist", "done": True}]
+    assert dom["todos"]["title"] == "todos 1/1"
+    (row,) = todo_rows(dom)
+    assert row["children"][1]["text"] == "fresh checklist"
+
+
+@requires_node
+async def test_todo_panel_task_removal_clears_panel(tmp_path: Path) -> None:
+    # Removing the selected task clears the selection AND the todo panel.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                json_=task_detail_payload(
+                    "t1", [{"text": "plan the change", "done": False}]
+                ),
+            )
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t1")]}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"frame": frame("task_removed", task="t1")},
+        ],
+    )
+    assert dom["state"]["selected"] is None
+    assert dom["state"]["todosTask"] is None
+    assert dom["state"]["todos"] == []
+    assert dom["todos"]["visible"] is False
+
+
+@requires_node
+async def test_todo_panel_fetch_error_degrades_into_error_toast(
+    tmp_path: Path,
+) -> None:
+    # A failed GET never kills the panel: the error lands in the toast
+    # channel, the panel stays visible (showing the empty state).
+    dom = run_webui(
+        tmp_path,
+        routes=[route("GET", r"^/tasks/t1$", status=500, json_={"error": "boom"})],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    assert dom["todos"]["visible"] is True
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "todos failed"
+    assert toast["children"][1]["text"] == "boom"

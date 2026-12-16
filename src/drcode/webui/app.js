@@ -66,6 +66,17 @@
  *     the open panel follows the live WS cheaply: a block_finish /
  *     task_status frame of the selected task triggers one deduped
  *     refetch (opClaim), NO timer polling;
+ *   loadTodos / extractTodos / maybeRefreshTodos — the todo panel of
+ *     the selected task over the EXISTING GET /tasks/{id} endpoint
+ *     (the full payload already carries "todos"): read-only rendering
+ *     of Task.todos (text + done), always on while a task is selected
+ *     (an empty checklist renders an explicit empty-state row). Loaded
+ *     on selection and refreshed the cheap live way: any block frame
+ *     (todo_create / todo_update tool calls arrive as block/tool_call
+ *     frames) or task_status frame of the selected task triggers ONE
+ *     deduped refetch (opClaim + request ordinal), NO timer polling;
+ *     the done/undone toggle is deliberately absent — the agent owns
+ *     the list (same read-only discipline as the TUI sidebar panel);
  *
  * Hardening (the interaction-defect pass):
  *
@@ -129,6 +140,10 @@
       activityTask: null,
       activityEntries: [],
       activityReq: 0,
+      // -- todo panel (the selected task's checklist, read-only) --
+      todosTask: null,
+      todos: [],
+      todosReq: 0,
     };
     dom.setConn("connecting");
     return state;
@@ -195,7 +210,9 @@
     }
     switch (ev) {
       case "block_new":
-        return blockNew(state, frame);
+        var fresh = blockNew(state, frame);
+        maybeRefreshTodos(state, frame);
+        return fresh;
       case "block_begin":
         return mutate(state, frame.block, function (b) { b.begun = true; });
       case "block_append":
@@ -207,6 +224,7 @@
       case "block_finish":
         var finished = mutate(state, frame.block, function (b) { b.finished = true; });
         maybeRefreshActivity(state, frame);
+        maybeRefreshTodos(state, frame);
         return finished;
       default:
         return state; // unknown event — ignored, forward-compatible
@@ -331,11 +349,13 @@
         delete state.tasksById[frame.task];
         if (state.selected === frame.task) { state.selected = null; }
         if (state.activityTask === frame.task) { closeActivity(state); }
+        if (state.todosTask === frame.task) { clearTodos(state, frame.task); }
       }
     }
     state.dom.ticker(frame);
     state.dom.renderTasks(state);
     maybeRefreshActivity(state, frame);
+    maybeRefreshTodos(state, frame);
     return state;
   }
 
@@ -574,6 +594,91 @@
     return state;
   }
 
+  // -- todo panel (the selected task's checklist, read-only) ------------------------
+
+  /* The Task.todos checklist of the selected task, over the EXISTING
+   * GET /tasks/{id} endpoint — the full payload already carries
+   * "todos" ([{text, done}]), no new server surface. Read-only like
+   * the TUI sidebar panel (tui/sidebar_view.refresh_todo_panel): the
+   * agent owns the list (todo_create / todo_update are agent tools),
+   * the webui only renders it.
+   *
+   * The feed is fetched
+   *
+   *   - when a task is SELECTED (selectTask — the panel is always on
+   *     for a selection, an empty checklist shows the empty state),
+   *   - and — cheaply, live — on ANY block frame (a todo mutation is
+   *     a todo_create / todo_update tool call, i.e. it arrives as a
+   *     block/tool_call frame) or task_status frame of the selected
+   *     task (maybeRefreshTodos): one deduped refetch per burst
+   *     (opClaim + request ordinal), NO timer polling.
+   *
+   * A failed fetch degrades into an error toast (the same discipline
+   * as every other control op) — the panel keeps whatever it showed. */
+
+  function extractTodos(raw) {
+    /* The payload's "todos" → normalized [{text, done}] rows: text
+     * coerced to a string, done to a boolean, junk entries dropped —
+     * forward-compatible with server-side TodoItem changes. */
+    if (!Array.isArray(raw)) { return []; }
+    var out = [];
+    raw.forEach(function (item) {
+      if (!item || typeof item !== "object") { return; }
+      if (typeof item.text !== "string" || !item.text) { return; }
+      out.push({ text: item.text, done: !!item.done });
+    });
+    return out;
+  }
+
+  async function loadTodos(state, rest, taskId) {
+    /* GET /tasks/{id} → the checklist. The request ordinal
+     * (todosReq) discards a superseded response (a selection that
+     * moved on mid-flight); opClaim collapses overlapping refreshes
+     * (a WS frame burst, a re-selection) into ONE in-flight request. */
+    if (!taskId || !rest) { return null; }
+    if (!opClaim(state, "todos:" + taskId)) { return null; }
+    var req = state.todosReq = (state.todosReq || 0) + 1;
+    try {
+      var payload = await rest("GET", "/tasks/" + taskId, null);
+      if (state.todosReq !== req) { return null; } // superseded by a newer fetch
+      if (state.todosTask === taskId) {
+        state.todos = extractTodos(payload && payload.todos);
+        state.dom.renderTodos(state);
+      }
+      return state.todos;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "todos failed",
+        message: e.message || String(e),
+      });
+      return null;
+    } finally {
+      opRelease(state, "todos:" + taskId);
+    }
+  }
+
+  function maybeRefreshTodos(state, frame) {
+    /* The cheap live update: a block frame (the tool_call frames a
+     * todo mutation produces among them) or a status transition of
+     * the selected task refetches its checklist (deduped by opClaim;
+     * a no-op without the wiring's rest seam). */
+    if (!state.rest || !state.todosTask) { return state; }
+    if (frame.task !== state.selected) { return state; }
+    loadTodos(state, state.rest, state.selected);
+    return state;
+  }
+
+  function clearTodos(state, taskId) {
+    /* Drop the panel content (a removed task, or the selection moved
+     * on): the next selection refetches from scratch. */
+    if (taskId !== undefined && state.todosTask !== taskId) { return state; }
+    state.todosTask = null;
+    state.todos = [];
+    state.dom.renderTodos(state);
+    return state;
+  }
+
   function selectTask(state, taskId) {
     state.selected = taskId;
     state.dom.renderTasks(state);
@@ -585,6 +690,13 @@
       state.activityEntries = [];
       state.dom.renderActivity(state);
     }
+    // The todo panel is ALWAYS on for a selection: clear + render the
+    // empty state now, then (with the wiring's rest seam in place)
+    // fetch the new task's checklist.
+    state.todosTask = taskId;
+    state.todos = [];
+    state.dom.renderTodos(state);
+    if (state.rest && taskId) { loadTodos(state, state.rest, taskId); }
     return state;
   }
 
@@ -905,6 +1017,9 @@
     var activityPanelEl = document.getElementById("activity-panel");
     var activityTitleEl = document.getElementById("activity-title");
     var activityListEl = document.getElementById("activity-list");
+    var todoPanelEl = document.getElementById("todo-panel");
+    var todoTitleEl = document.getElementById("todo-title");
+    var todoListEl = document.getElementById("todo-list");
     var confirmReturnFocus = null;
     var handles = {};
 
@@ -1062,6 +1177,42 @@
       });
     }
 
+    function renderTodos(state) {
+      /* The selected task's checklist: visibility (hidden without a
+       * selection), the "todos N/N" counter header and one row per
+       * item — done items in the .done class (strike-through-dim,
+       * the TUI panel's rendering), open ones normal. An empty
+       * checklist renders the explicit empty-state row (e.g. a
+       * non-feature task that never got todos). Same minimal element
+       * surface as every other renderer here. */
+      if (!todoPanelEl) { return; }
+      var on = !!state.todosTask;
+      todoPanelEl.hidden = !on;
+      var todos = state.todos || [];
+      var done = 0;
+      todos.forEach(function (t) { if (t.done) { done += 1; } });
+      if (todoTitleEl) {
+        todoTitleEl.textContent = on
+          ? "todos " + done + "/" + todos.length
+          : "todos";
+      }
+      if (!todoListEl) { return; }
+      while (todoListEl.children.length) {
+        todoListEl.removeChild(todoListEl.children[todoListEl.children.length - 1]);
+      }
+      if (!on) { return; }
+      if (!todos.length) {
+        todoListEl.appendChild(el("li", "todo todo-empty", "(no todos)"));
+        return;
+      }
+      todos.forEach(function (item) {
+        var row = el("li", "todo" + (item.done ? " done" : ""));
+        row.appendChild(el("span", "todo-mark", item.done ? "✓" : "○"));
+        row.appendChild(el("span", "todo-text", item.text));
+        todoListEl.appendChild(row);
+      });
+    }
+
     return {
       clear: function () {
         handles = {};
@@ -1133,6 +1284,7 @@
       },
       renderTasks: renderTasks,
       renderActivity: renderActivity,
+      renderTodos: renderTodos,
     };
   }
 
@@ -1452,6 +1604,10 @@
     closeActivity: closeActivity,
     loadActivity: loadActivity,
     extractActivity: extractActivity,
+    // todo panel (the selected task's checklist, read-only)
+    loadTodos: loadTodos,
+    extractTodos: extractTodos,
+    maybeRefreshTodos: maybeRefreshTodos,
     selectTask: selectTask,
     mergeTask: mergeTask,
     // task-list filters (search + status/kind params + reset)

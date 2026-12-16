@@ -485,6 +485,81 @@ html, body {
 
 #task-dep-add-btn:hover { color: var(--text); border-color: var(--accent); }
 
+/* -- todo panel: the selected task's read-only checklist ------------------------- */
+
+/* Same show/hide discipline as #activity-panel: the `hidden` attribute
+   is the single switch, driven by renderTodos (on while a task is
+   selected; an empty checklist shows the empty state, not a hide). */
+#todo-panel[hidden] { display: none; }
+
+#todo-panel {
+  border-top: 1px solid var(--border);
+  padding: 0.6rem;
+}
+
+#todo-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.4rem;
+}
+
+#todo-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.78rem;
+}
+
+.todo {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  padding: 0.15rem 0;
+}
+
+.todo-mark {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.todo.done .todo-mark { color: var(--accent); }
+
+.todo-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* Done items render struck-through-dim — the portable equivalent of
+   the TUI panel's dim rendering (rich does not strike through reliably
+   across terminals; the web does). */
+.todo.done .todo-text {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.todo-empty {
+  display: block;
+  color: var(--muted);
+  font-style: italic;
+  font-size: 0.8rem;
+}
+
 /* -- activity panel: the selected task's dev-transcript feed --------------------- */
 
 /* Hidden by default; the `hidden` attribute is the single show/hide

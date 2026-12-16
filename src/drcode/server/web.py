@@ -65,6 +65,7 @@ from aiohttp import web
 from ..mcp.reads import ProjectView
 from ..mcp.reads import get_task as _get_task_json
 from ..models import Task, TaskEvent, TaskKind, TaskStatus
+from ..task_env import TaskEnvironment
 from ..task_manager import TaskManager
 from ..task_overlap import (
     build_overlap_event_text,
@@ -142,6 +143,11 @@ class WebContext:
     #: ``ServerHost.stream_hub``; `None` (tests over a bare manager)
     #: serves /ws with an empty, silent hub.
     stream_hub: StreamHub | None = None
+    #: The worktree-isolation environment (wave-W7 merge API) — normally
+    #: the live ``ServerAppState.task_env``; `None` (tests over a bare
+    #: manager) makes the merge read-only surface answer ``available:
+    #: false`` instead of touching git.
+    task_env: TaskEnvironment | None = None
 
 
 #: The application key under which the :class:`WebContext` is stored.
@@ -666,6 +672,12 @@ def make_app(ctx: WebContext) -> web.Application:
     app.router.add_post("/tasks/{task_id}/hold", set_hold)
     app.router.add_post("/tasks/{task_id}/done", mark_done)
     app.router.add_post("/tasks/{task_id}/cancel", cancel_task)
+    # The read-only merge surface (wave W7) — handlers live in
+    # merge_api.py; the lazy import keeps the merge_api → web import of
+    # the guards/context away from the module-load cycle.
+    from . import merge_api
+
+    merge_api.register_merge_routes(app)
     app.router.add_get("/ws", make_ws_handler(ctx.stream_hub or StreamHub()))
     if ctx.stream_hub is not None:
         # The task-status broadcast needs the live hub; without one

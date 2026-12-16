@@ -158,6 +158,8 @@ async def test_confirm_footer_is_right_aligned_column_with_no_focused() -> None:
         assert col.region.bottom == root.region.bottom - 1 - 1
         # Focus semantics unchanged: No holds the default focus.
         assert screen.focused is no_btn
+
+
 async def test_agents_md_footer_vertical_right_aligned() -> None:
     """The AGENTS.md dialog footer follows the #mc-btn-col standard:
     a vertical button column hugging the right edge, "No, not now" on top,

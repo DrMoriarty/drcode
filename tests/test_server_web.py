@@ -25,7 +25,13 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from drcode import merge_engine
-from drcode.models import TaskKind, TaskStatus
+from drcode.models import (
+    GoalStatus,
+    GoalType,
+    PrincipleStatus,
+    TaskKind,
+    TaskStatus,
+)
 from drcode.server import blocks
 from drcode.server.web import WebContext, WebHooks, make_app
 from drcode.settings import (
@@ -1710,3 +1716,332 @@ async def test_models_without_infrastructure_is_501(
             json={"slots": {"coding": None}},
         )
         assert resp.status == 501
+
+
+# -- the goals registry (S3: GET|POST /goals, PATCH /goals/{id}) ----------------------
+
+
+async def test_goal_lifecycle_create_edit_reparent_archive(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """The full lifecycle on tmp stores: create → edit → reparent →
+    archive — exactly the GoalScreen's N / E / M / A path over REST."""
+    # create: a parent, then a sub-goal with type + notes.
+    resp = await client.post(
+        "/goals", headers=auth_headers(), json={"title": "Web client"}
+    )
+    assert resp.status == 201
+    parent = await resp.json()
+    resp = await client.post(
+        "/goals",
+        headers=auth_headers(),
+        json={
+            "title": "  Settings surface  ",
+            "description": "REST for settings",
+            "notes": "detailed notes",
+            "type": "GOAL",
+            "parent_id": parent["id"],
+        },
+    )
+    assert resp.status == 201
+    child = await resp.json()
+    assert child["title"] == "Settings surface"
+    assert child["type"] == "goal"
+    assert child["notes"] == "detailed notes"
+    assert child["parent_id"] == parent["id"]
+    stored = manager.goals.get(child["id"])
+    assert stored.status is GoalStatus.ACTIVE
+    assert stored.description == "REST for settings"
+
+    # edit: description/notes/title/type through the store.
+    resp = await client.patch(
+        f"/goals/{child['id']}",
+        headers=auth_headers(),
+        json={"description": "updated", "type": "milestone"},
+    )
+    assert resp.status == 200
+    edited = await resp.json()
+    assert edited["description"] == "updated"
+    assert edited["type"] == "milestone"
+    assert manager.goals.get(child["id"]).type is GoalType.MILESTONE
+
+    # reparent: under a second top-level goal, then back to top-level.
+    resp = await client.post(
+        "/goals", headers=auth_headers(), json={"title": "Other root"}
+    )
+    other = await resp.json()
+    resp = await client.patch(
+        f"/goals/{child['id']}",
+        headers=auth_headers(),
+        json={"parent_id": other["id"]},
+    )
+    assert resp.status == 200
+    assert manager.goals.get(child["id"]).parent_id == other["id"]
+    resp = await client.patch(
+        f"/goals/{child['id']}",
+        headers=auth_headers(),
+        json={"parent_id": None},
+    )
+    assert resp.status == 200
+    assert manager.goals.get(child["id"]).parent_id is None
+
+    # archive: the only way out — there is no DELETE route at all.
+    resp = await client.patch(
+        f"/goals/{child['id']}",
+        headers=auth_headers(),
+        json={"status": "archived"},
+    )
+    assert resp.status == 200
+    assert manager.goals.get(child["id"]).status is GoalStatus.ARCHIVED
+    resp = await client.delete(f"/goals/{child['id']}", headers=auth_headers())
+    assert resp.status == 405
+    assert child["id"] in manager.goals
+
+
+async def test_get_goals_returns_display_tree(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """The listing mirrors top_level() + display_children(): display
+    order everywhere, children nested, every status present."""
+    first = manager.goals.create("first")
+    second = manager.goals.create("second")
+    nested = manager.goals.create("nested", parent_id=second.id)
+    manager.goals.create("archived-root", parent_id=None)
+    manager.goals.update(manager.goals.top_level()[-1].id, status=GoalStatus.ARCHIVED)
+    manager.goals.move(second.id, up=True)
+
+    resp = await client.get("/goals", headers=auth_headers())
+    assert resp.status == 200
+    payload = await resp.json()
+    ids = [g["id"] for g in payload["goals"]]
+    # move(second, up) put `second` ahead of `first`; the archived root
+    # is listed too (the client filters, the transport does not).
+    assert ids == [second.id, first.id, payload["goals"][2]["id"]]
+    assert payload["goals"][0]["children"] == [
+        {**manager.goals.get(nested.id).model_dump(mode="json"), "children": []}
+    ]
+    assert payload["goals"][2]["status"] == "archived"
+
+
+async def test_goal_move_nudges_sibling_order(
+    client: TestClient, manager: TaskManager
+) -> None:
+    a = manager.goals.create("a")
+    b = manager.goals.create("b")
+    resp = await client.patch(
+        f"/goals/{b.id}", headers=auth_headers(), json={"move": "up"}
+    )
+    assert resp.status == 200
+    top = [g.id for g in manager.goals.top_level()]
+    assert top == [b.id, a.id]
+    # Moving past the edge is a no-op, not an error.
+    resp = await client.patch(
+        f"/goals/{b.id}", headers=auth_headers(), json={"move": "up"}
+    )
+    assert resp.status == 200
+    assert [g.id for g in manager.goals.top_level()] == [b.id, a.id]
+
+
+async def test_goal_cycle_reparent_refused_400(
+    client: TestClient, manager: TaskManager
+) -> None:
+    parent = manager.goals.create("parent")
+    child = manager.goals.create("child", parent_id=parent.id)
+    resp = await client.patch(
+        f"/goals/{parent.id}",
+        headers=auth_headers(),
+        json={"parent_id": child.id},
+    )
+    assert resp.status == 400
+    assert "descendant" in (await resp.json())["error"]
+    assert manager.goals.get(parent.id).parent_id is None
+
+
+async def test_goal_validation_errors(client: TestClient, manager: TaskManager) -> None:
+    resp = await client.post("/goals", headers=auth_headers(), json={"title": "  "})
+    assert resp.status == 400
+    resp = await client.post(
+        "/goals", headers=auth_headers(), json={"title": "x", "type": "nope"}
+    )
+    assert resp.status == 400
+    resp = await client.post(
+        "/goals", headers=auth_headers(), json={"title": "x", "parent_id": "ghost"}
+    )
+    assert resp.status == 400
+    resp = await client.post(
+        "/goals", headers=auth_headers(), json={"title": "x", "typo": 1}
+    )
+    assert resp.status == 400
+    resp = await client.patch(
+        "/goals/ghost", headers=auth_headers(), json={"notes": "x"}
+    )
+    assert resp.status == 404
+    assert "unknown goal id" in (await resp.json())["error"]
+    goal = manager.goals.create("real")
+    resp = await client.patch(
+        f"/goals/{goal.id}", headers=auth_headers(), json={"status": "nope"}
+    )
+    assert resp.status == 400
+    resp = await client.patch(
+        f"/goals/{goal.id}", headers=auth_headers(), json={"move": "sideways"}
+    )
+    assert resp.status == 400
+    resp = await client.patch(
+        f"/goals/{goal.id}",
+        headers=auth_headers(),
+        json={"move": "up", "parent_id": None},
+    )
+    assert resp.status == 400
+    # Nothing above mutated the registry.
+    assert len(manager.goals.goals) == 1
+
+
+async def test_goal_mutations_broadcast_goals_changed(
+    client: TestClient, manager: TaskManager
+) -> None:
+    hub = blocks.StreamHub()
+    ctx = WebContext(
+        token="test-token", manager=manager, hooks=WebHooks(), stream_hub=hub
+    )
+    server = TestServer(make_app(ctx))
+    async with TestClient(server) as local:
+        ws = await local.ws_connect("/ws", params={"token": "test-token"})
+        try:
+            resp = await local.post(
+                "/goals", headers=auth_headers(), json={"title": "streamed"}
+            )
+            assert resp.status == 201
+            frame = await asyncio.wait_for(ws.receive_json(), timeout=5)
+            assert frame["event"] == "goals_changed"
+            assert frame["origin"] == "rest"
+            # The fresh tree rides along (one node so far).
+            assert [g["title"] for g in frame["goals"]] == ["streamed"]
+            # A refused mutation broadcasts nothing.
+            resp = await local.post(
+                "/goals", headers=auth_headers(), json={"title": "  "}
+            )
+            assert resp.status == 400
+        finally:
+            await ws.close()
+
+
+# -- the principles registry (S3: GET /principles, PATCH /principles/{id}) ------------
+
+
+async def test_principles_listing_includes_deprecated_by_default(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """The management listing shows retired principles too (a web
+    client must see one to restore it); the param narrows to the rules
+    in force."""
+    kept = manager.principles.create("kept")
+    retired = manager.principles.create("retired")
+    manager.principles.update_status(retired.id, PrincipleStatus.DEPRECATED)
+
+    resp = await client.get("/principles", headers=auth_headers())
+    assert resp.status == 200
+    payload = await resp.json()
+    # Creation order, deprecated included, full dumps.
+    assert [p["id"] for p in payload["principles"]] == [kept.id, retired.id]
+    assert payload["principles"][1]["status"] == "deprecated"
+    resp = await client.get(
+        "/principles",
+        headers=auth_headers(),
+        params={"include_deprecated": "false"},
+    )
+    payload = await resp.json()
+    assert [p["id"] for p in payload["principles"]] == [kept.id]
+
+
+async def test_principle_body_and_status_edit(
+    client: TestClient, manager: TaskManager, project_root: Path
+) -> None:
+    """The body edit goes through the tracked file, the status move
+    through the gitignored sidecar only — the same split the TUI's
+    principles screen performs (the save button / the status buttons)."""
+    principle = manager.principles.create("parametrize", body="old body")
+    resp = await client.patch(
+        f"/principles/{principle.id}",
+        headers=auth_headers(),
+        json={"body": "new body", "status": "ACCEPTED"},
+    )
+    assert resp.status == 200
+    payload = await resp.json()
+    assert payload["body"] == "new body"
+    assert payload["status"] == "accepted"
+    stored = manager.principles.get(principle.id)
+    assert stored.body == "new body"
+    assert stored.status is PrincipleStatus.ACCEPTED
+    # The tracked main file carries the content, the sidecar the status.
+    main = json.loads(
+        (project_root / ".drcode" / "architecture" / f"{principle.id}.json").read_text()
+    )
+    assert main["body"] == "new body"
+    assert "status" not in main
+    sidecar = json.loads(
+        (
+            project_root / ".drcode" / "architecture" / f"{principle.id}.state.json"
+        ).read_text()
+    )
+    assert sidecar["status"] == "accepted"
+    # A title edit works too.
+    resp = await client.patch(
+        f"/principles/{principle.id}",
+        headers=auth_headers(),
+        json={"title": "renamed"},
+    )
+    assert resp.status == 200
+    assert manager.principles.get(principle.id).title == "renamed"
+
+
+async def test_principle_validation_errors(
+    client: TestClient, manager: TaskManager
+) -> None:
+    principle = manager.principles.create("real")
+    resp = await client.patch(
+        "/principles/ghost", headers=auth_headers(), json={"body": "x"}
+    )
+    assert resp.status == 404
+    assert "unknown principle id" in (await resp.json())["error"]
+    resp = await client.patch(
+        f"/principles/{principle.id}",
+        headers=auth_headers(),
+        json={"status": "deleted"},
+    )
+    assert resp.status == 400
+    assert "expected one of" in (await resp.json())["error"]
+    resp = await client.patch(
+        f"/principles/{principle.id}", headers=auth_headers(), json={"typo": 1}
+    )
+    assert resp.status == 400
+    resp = await client.patch(
+        f"/principles/{principle.id}", headers=auth_headers(), json={"body": 42}
+    )
+    assert resp.status == 400
+    assert manager.principles.get(principle.id).body == ""
+
+
+async def test_principle_mutation_broadcasts_principles_changed(
+    client: TestClient, manager: TaskManager
+) -> None:
+    hub = blocks.StreamHub()
+    ctx = WebContext(
+        token="test-token", manager=manager, hooks=WebHooks(), stream_hub=hub
+    )
+    server = TestServer(make_app(ctx))
+    async with TestClient(server) as local:
+        ws = await local.ws_connect("/ws", params={"token": "test-token"})
+        try:
+            resp = await local.patch(
+                f"/principles/{manager.principles.create('p').id}",
+                headers=auth_headers(),
+                json={"status": "accepted"},
+            )
+            assert resp.status == 200
+            frame = await asyncio.wait_for(ws.receive_json(), timeout=5)
+        finally:
+            await ws.close()
+    assert frame["event"] == "principles_changed"
+    assert frame["origin"] == "rest"
+    # The fresh listing rides along.
+    assert [p["status"] for p in frame["principles"]] == ["accepted"]

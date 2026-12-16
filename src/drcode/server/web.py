@@ -39,13 +39,23 @@ Endpoint map (§5):
                             :mod:`drcode.server.settings_api`): the
                             full masked dump / a partial in-place
                             update through the atomic settings store
-`GET|PUT /settings/models`  the project MODEL settings surface (S2,
+`GET|PUT /settings/models` the project MODEL settings surface (S2,
                             also :mod:`drcode.server.settings_api`):
                             the per-role slots of
                             `.drcode/drcode.json` (catalog ref /
                             "custom" / null) plus the per-role
                             override fields, applied through the
                             same function the TUI dialog applies
+`GET|POST /goals`           the goals registry (S3): the display tree
+                            (`top_level()` + `display_children()`) /
+                            a create (the web capture analog)
+`PATCH /goals/{id}`         edit (title/description/notes/type),
+                            archive via `status`, reparent
+                            (`parent_id`) / reorder (`move`) —
+                            deliberately NO delete
+`GET /principles`           the architecture-principles listing
+                            (`PrincipleStore.listing`)
+`PATCH /principles/{id}`    body/title edit + a lifecycle status move
 `/ws?token=…`               the live WS stream (epic E3,
                             :mod:`drcode.server.stream_ws`): §3 block
                             frames + view_reset + task-status events,
@@ -280,9 +290,11 @@ def _json_errors(
 
 def _unknown_task_message(e: KeyError) -> str:
     # `manager.get` raises bare KeyError(id); reads.get_task's message is
-    # already phrased — use whatever is the more helpful of the two.
+    # already phrased — and so are the registry surfaces' ("unknown goal
+    # id …", "unknown principle id …"): use any already-phrased message
+    # verbatim, wrap only the bare ids.
     text = str(e.args[0]) if e.args else ""
-    if "unknown task id" in text:
+    if "unknown task id" in text or text.startswith("unknown "):
         return text
     return f"unknown task id {text!r}" if text else "unknown task id"
 
@@ -750,6 +762,9 @@ def make_app(ctx: WebContext) -> web.Application:
     from . import settings_api
 
     settings_api.register_settings_routes(app)
+    # The goals & principles registry surface (S3) — same module; the
+    # stores need no wiring (manager.goals / manager.principles).
+    settings_api.register_registry_routes(app)
     app.router.add_get("/ws", make_ws_handler(ctx.stream_hub or StreamHub()))
     if ctx.stream_hub is not None:
         # The task-status broadcast needs the live hub; without one

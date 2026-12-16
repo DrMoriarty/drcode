@@ -56,10 +56,17 @@ successful PATCH broadcasts a ``settings_changed`` WS frame with the
 fresh masked dump, so a second web client follows the edits without
 polling the read surface.
 
-Fields out of scope here (S2/S3): the goals and the architecture-
-principles registry — the REST surface of those lands with their own
-tasks; ``principles_mode`` and ``skills_enabled`` themselves are
-ordinary ProjectSettings fields and are covered here.
+The goals & principles registry (S3) lives on its own sub-surface of
+this module too (:func:`register_registry_routes`): ``GET|POST /goals``
++ ``PATCH /goals/{id}`` and ``GET /principles`` + ``PATCH
+/{id}``. Unlike the settings half, no wiring is needed: the live
+stores are the ``TaskManager``'s own (``manager.goals`` /
+``manager.principles`` — the very instances the TUI and the research
+agent read), so every handler reaches them through the context's
+manager and a bare ``WebContext`` serves the surface as is.
+
+``principles_mode`` and ``skills_enabled`` themselves are ordinary
+ProjectSettings fields and are covered by the /settings PATCH above.
 
 The project MODEL settings (S2) live on their own sub-surface,
 ``GET|PUT /settings/models`` (:func:`get_model_settings` /
@@ -97,6 +104,9 @@ from typing import Any
 from aiohttp import web
 from pydantic import ValidationError
 
+from ..goals import Goal, GoalStore
+from ..models import GoalType, Principle, PrincipleStatus
+from ..principles import PrincipleStore
 from ..providers import (
     REASONING_EFFORT_LEVELS,
     REASONING_EFFORT_OFF,
@@ -113,11 +123,17 @@ from .web import CTX_KEY, ShellUnavailable, WebContext, _json_body, _json_errors
 
 __all__ = [
     "dump_model_settings",
+    "get_goals",
     "get_model_settings",
+    "get_principles",
     "get_settings",
     "mask_settings",
+    "patch_goal",
+    "patch_principle",
     "patch_settings",
+    "post_goals",
     "put_model_settings",
+    "register_registry_routes",
     "register_settings_routes",
 ]
 
@@ -507,3 +523,292 @@ def register_settings_routes(app: web.Application) -> None:
     # the drcode.json slots + the per-role override fields.
     app.router.add_get("/settings/models", get_model_settings)
     app.router.add_put("/settings/models", put_model_settings)
+
+
+# -- the goals & principles registry (S3: /goals, /principles) ------------------------
+
+#: The body keys ``POST /goals`` accepts; anything else is a 400 (the
+#: same typo-refusal discipline as the /settings PATCH).
+GOAL_CREATE_KEYS: frozenset[str] = frozenset(
+    {"title", "description", "notes", "type", "parent_id"}
+)
+#: The body keys ``PATCH /goals/{id}`` accepts. Deletion is deliberately
+#: absent — a goal is never deleted, only archived (the GoalScreen's A).
+GOAL_PATCH_KEYS: frozenset[str] = frozenset(
+    {"title", "description", "notes", "type", "status", "parent_id", "move"}
+)
+#: The body keys ``PATCH /principles/{id}`` accepts — content only plus
+#: the lifecycle status; creation stays with the agent/TUI (a status is
+#: a user decision transcribed verbatim, never a web form).
+PRINCIPLE_PATCH_KEYS: frozenset[str] = frozenset({"title", "body", "status"})
+
+
+def _broadcast_changed(ctx: WebContext, event: str, payload: dict[str, Any]) -> None:
+    """The WS change frame of the registry surface — the
+    ``settings_changed`` precedent: the fresh projection rides along so
+    a second web client re-renders without a follow-up GET. A shell
+    without a hub (tests over a bare context) skips silently."""
+    if ctx.stream_hub is not None:
+        ctx.stream_hub.broadcast_frame(
+            {"event": event, "origin": ctx.origin, **payload}
+        )
+
+
+def _require_goal(store: GoalStore, goal_id: str) -> Goal:
+    """The goal by id, with a KeyError message phrased for the transport
+    (``_json_errors`` maps KeyError → 404 and passes an already-phrased
+    message through verbatim)."""
+    try:
+        return store.get(goal_id)
+    except KeyError:
+        raise KeyError(f"unknown goal id {goal_id!r}") from None
+
+
+def _require_principle(store: PrincipleStore, principle_id: str) -> Principle:
+    try:
+        return store.get(principle_id)
+    except KeyError:
+        raise KeyError(f"unknown principle id {principle_id!r}") from None
+
+
+def _require_str(body: dict[str, Any], key: str, *, required: bool = False) -> str:
+    """An optional (or required) plain-string body field."""
+    if key not in body:
+        if required:
+            raise ValueError(f"{key} is required (a non-empty string)")
+        return ""
+    value = body[key]
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be a string")  # noqa: TRY004 - 400 transport mapping
+    return value
+
+
+def _parse_goal_type(value: Any) -> GoalType:
+    """The ``type`` body value → GoalType, case-insensitively (the same
+    matching GoalStore._validated_enum applies on the update path)."""
+    if isinstance(value, GoalType):
+        return value
+    if isinstance(value, str):
+        try:
+            return GoalType(value.strip().lower())
+        except ValueError:
+            pass
+    allowed = ", ".join(member.value for member in GoalType)
+    raise ValueError(f"unknown goal type {value!r}; expected one of: {allowed}")
+
+
+def _parse_principle_status(value: Any) -> PrincipleStatus:
+    """The ``status`` body value → PrincipleStatus, case-insensitively.
+    The whole four-value lifecycle is accepted — the statuses ARE the
+    lifecycle (proposed/accepted/under_review/deprecated); a web client
+    moves a principle only between them, there is nothing outside."""
+    if isinstance(value, PrincipleStatus):
+        return value
+    if isinstance(value, str):
+        try:
+            return PrincipleStatus(value.strip().lower())
+        except ValueError:
+            pass
+    allowed = ", ".join(member.value for member in PrincipleStatus)
+    raise ValueError(f"unknown principle status {value!r}; expected one of: {allowed}")
+
+
+def _principle_dump(principle: Principle) -> dict[str, Any]:
+    return principle.model_dump(mode="json")
+
+
+def _goal_dump(goal: Goal) -> dict[str, Any]:
+    """One goal's flat JSON projection (the create/edit answer)."""
+    return goal.model_dump(mode="json")
+
+
+def goals_tree(store: GoalStore) -> list[dict[str, Any]]:
+    """The goals registry as the display tree the GoalScreen renders
+    (``top_level()`` + recursive ``display_children()``, display order
+    everywhere, every status included — the client filters). Each node
+    carries its ``children`` nested; a defensively-visited set keeps a
+    hand-crafted parent_id cycle from looping the walk (the same guard
+    GoalStore.flattened carries)."""
+    seen: set[str] = set()
+
+    def dump_with_children(goal: Goal) -> dict[str, Any]:
+        seen.add(goal.id)
+        dump = _goal_dump(goal)
+        dump["children"] = [
+            dump_with_children(child)
+            for child in store.display_children(goal.id)
+            if child.id not in seen
+        ]
+        return dump
+
+    return [dump_with_children(goal) for goal in store.top_level()]
+
+
+@_json_errors
+async def get_goals(request: web.Request) -> web.Response:
+    """GET /goals — the display tree of the whole registry (every
+    status; deprecated-free principles are the /principles concern)."""
+    ctx: WebContext = request.app[CTX_KEY]
+    return web.json_response({"goals": goals_tree(ctx.manager.goals)})
+
+
+@_json_errors
+async def post_goals(request: web.Request) -> web.Response:
+    """POST /goals — the web analog of ``create_goal_from_capture``
+    (tui/actions_goals.py): title (+ optional description/notes/type/
+    parent) → ``GoalStore.create``, the type applied right after so a
+    captured item starts its lifecycle exactly like a TUI capture. The
+    type is validated BEFORE the create so a bad value cannot leave a
+    half-created goal behind. 201 with the flat goal dump."""
+    ctx: WebContext = request.app[CTX_KEY]
+    body = await _json_body(request)
+    unknown = sorted(set(body) - GOAL_CREATE_KEYS)
+    if unknown:
+        raise ValueError(
+            "unknown goal field(s): "
+            + ", ".join(unknown)
+            + f"; known fields are: {', '.join(sorted(GOAL_CREATE_KEYS))}"
+        )
+    title = _require_str(body, "title", required=True)
+    if not title.strip():
+        # The store would tolerate a blank title ("Untitled goal"); the
+        # capture surface refuses it, exactly like POST /tasks refuses
+        # an empty text — a blank form submit is a client mistake, not
+        # an untitled roadmap item.
+        raise ValueError("goal title is required (a non-empty string)")
+    description = _require_str(body, "description")
+    notes = _require_str(body, "notes")
+    goal_type = _parse_goal_type(body["type"]) if "type" in body else None
+    parent_id = body.get("parent_id")
+    if parent_id is not None and not isinstance(parent_id, str):
+        raise ValueError("parent_id must be a goal id string or null")
+    store = ctx.manager.goals
+    goal = store.create(
+        title, description=description, notes=notes, parent_id=parent_id
+    )
+    if goal_type is not None:
+        store.update(goal.id, type=goal_type)
+        goal = store.get(goal.id)
+    _broadcast_changed(ctx, "goals_changed", {"goals": goals_tree(store)})
+    return web.json_response(_goal_dump(goal), status=201)
+
+
+@_json_errors
+async def patch_goal(request: web.Request) -> web.Response:
+    """PATCH /goals/{id} — the edit surface (no delete: archiving IS the
+    way out, the GoalScreen's A). Body groups: the plain fields
+    (title/description/notes/type/status) go through ``GoalStore.update``
+    (its enum/acyclicity validation → 400 on junk), an explicit
+    ``parent_id`` is a reparent (``GoalStore.reparent`` — the goal lands
+    at the end of the new sibling group, ``null`` = top-level),
+    ``"move": "up"|"down"`` is the Ctrl+Up/Down nudge
+    (``GoalStore.move``). ``move`` and ``parent_id`` are mutually
+    exclusive — one edit, one intent."""
+    ctx: WebContext = request.app[CTX_KEY]
+    goal_id = request.match_info["goal_id"]
+    store = ctx.manager.goals
+    goal = _require_goal(store, goal_id)
+    body = await _json_body(request)
+    unknown = sorted(set(body) - GOAL_PATCH_KEYS)
+    if unknown:
+        raise ValueError(
+            "unknown goal field(s): "
+            + ", ".join(unknown)
+            + f"; known fields are: {', '.join(sorted(GOAL_PATCH_KEYS))}"
+        )
+    if "move" in body and "parent_id" in body:
+        raise ValueError(
+            "move and parent_id are mutually exclusive — "
+            "reparent with parent_id, reorder siblings with move"
+        )
+    move = body.get("move")
+    if move is not None and move not in ("up", "down"):
+        raise ValueError('move must be "up" or "down"')
+    parent_id = body.get("parent_id")
+    if parent_id is not None and not isinstance(parent_id, str):
+        raise ValueError("parent_id must be a goal id string or null")
+    changed = False
+    plain = {
+        key: body[key]
+        for key in ("title", "description", "notes", "type", "status")
+        if key in body
+    }
+    if plain:
+        store.update(goal_id, **plain)
+        changed = True
+    if "parent_id" in body:
+        store.reparent(goal_id, parent_id)
+        changed = True
+    if move is not None:
+        store.move(goal_id, up=move == "up")
+        changed = True
+    if changed:
+        _broadcast_changed(ctx, "goals_changed", {"goals": goals_tree(store)})
+        goal = store.get(goal_id)
+    return web.json_response(_goal_dump(goal))
+
+
+@_json_errors
+async def get_principles(request: web.Request) -> web.Response:
+    """GET /principles — the registry listing in creation order. Unlike
+    the agent-facing ``PrincipleStore.listing`` default (rules in force
+    only) the MANAGEMENT surface includes the deprecated ones by
+    default — a web client must be able to see a retired principle to
+    restore it; ``?include_deprecated=false`` narrows to the rules in
+    force."""
+    ctx: WebContext = request.app[CTX_KEY]
+    include_deprecated = request.query.get(
+        "include_deprecated", ""
+    ).strip().lower() not in ("false", "0", "no")
+    listing = ctx.manager.principles.listing(include_deprecated=include_deprecated)
+    return web.json_response({"principles": [_principle_dump(p) for p in listing]})
+
+
+@_json_errors
+async def patch_principle(request: web.Request) -> web.Response:
+    """PATCH /principles/{id} — the content edit (title/body through
+    ``PrincipleStore.update``) plus the lifecycle status move (through
+    ``update_status`` — the volatile sidecar path, the tracked file
+    stays untouched). There is deliberately NO delete and NO create
+    here: retiring is the deprecated status, creation is a user
+    decision transcribed by the agent/TUI."""
+    ctx: WebContext = request.app[CTX_KEY]
+    principle_id = request.match_info["principle_id"]
+    store = ctx.manager.principles
+    principle = _require_principle(store, principle_id)
+    body = await _json_body(request)
+    unknown = sorted(set(body) - PRINCIPLE_PATCH_KEYS)
+    if unknown:
+        raise ValueError(
+            "unknown principle field(s): "
+            + ", ".join(unknown)
+            + f"; known fields are: {', '.join(sorted(PRINCIPLE_PATCH_KEYS))}"
+        )
+    content = {key: body[key] for key in ("title", "body") if key in body}
+    status = _parse_principle_status(body["status"]) if "status" in body else None
+    if content:
+        store.update(principle_id, **content)
+    if status is not None:
+        store.update_status(principle_id, status)
+    if content or status is not None:
+        _broadcast_changed(
+            ctx,
+            "principles_changed",
+            {
+                "principles": [
+                    _principle_dump(p) for p in store.listing(include_deprecated=True)
+                ]
+            },
+        )
+        principle = store.get(principle_id)
+    return web.json_response(_principle_dump(principle))
+
+
+def register_registry_routes(app: web.Application) -> None:
+    """The /goals + /principles surface (S3). Called from
+    ``web.make_app`` next to :func:`register_settings_routes`."""
+    app.router.add_get("/goals", get_goals)
+    app.router.add_post("/goals", post_goals)
+    app.router.add_patch("/goals/{goal_id}", patch_goal)
+    app.router.add_get("/principles", get_principles)
+    app.router.add_patch("/principles/{principle_id}", patch_principle)

@@ -130,6 +130,32 @@ async def test_dialog_has_general_and_skills_tabs_general_is_default(
         dialog.query_one("#ts-title", Static)
 
 
+async def test_footer_button_column_in_runtime_dialog(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """The runtime dialog shares the base footer: a vertical button
+    column on the right (Cancel above Apply, Apply the lowest row) with
+    the esc-note staying in the footer outside the column."""
+    from textual.containers import Horizontal, Vertical
+
+    async with app.run_test() as pilot:
+        await pilot.press("escape")  # skip the first-start setup dialog
+        await pilot.pause()
+        dialog = await open_runtime_dialog(app, pilot)
+        col = dialog.query_one("#ts-buttons", Vertical)
+        assert [b.id for b in col.query(Button)] == ["ts-cancel", "ts-apply"]
+        footer = dialog.query_one("#ts-footer", Horizontal)
+        assert col.parent is footer
+        assert dialog.query_one("#ts-esc-note").parent is footer
+        apply_btn = dialog.query_one("#ts-apply", Button)
+        cancel_btn = dialog.query_one("#ts-cancel", Button)
+        assert apply_btn.region.y == cancel_btn.region.y + 2
+        assert (
+            apply_btn.region.y + apply_btn.region.height
+            == dialog.query_one("#ts-dialog").content_region.bottom
+        )
+
+
 async def test_general_tab_keeps_every_old_widget_and_section(
     app: DrCodeApp, project_root: Path
 ) -> None:

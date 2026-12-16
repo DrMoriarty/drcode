@@ -13,6 +13,9 @@
  *                                       states or numstat rows)
  *   GET  /tasks/{id}/merge/files/{p}  — one file: content + hunks and/or
  *                                       the per-file unified diff
+ *   PUT  /tasks/{id}/merge/files/{p}  — the manual-edit save: {content}
+ *                                       replaces the file, staged when
+ *                                       marker-free (markers → refusal)
  *   POST /tasks/{id}/merge/prepare    — deploy/re-triage the merge
  *   POST /tasks/{id}/merge/resolve    — one decision: {path, choice,
  *                                       hunks:[i]} or {path, choice,
@@ -46,6 +49,10 @@
  *   initMergeState(state)            — the screen's state slice
  *   openMerge / closeMerge           — the routing (state.view = "merge")
  *   loadMerge / loadMergeFile        — the read surface
+ *   startEdit / cancelEdit /         — the manual-edit mode (the web
+ *   saveMergeFile                      counterpart of the TUI's external
+ *                                      editor): a textarea over the file
+ *                                      content, saved through the PUT
  *   resolveHunks / prepareMerge /    — the mutation surface (each a
  *   runChecks / commitMerge /          thin wrapper over mergeMutation
  *   abortMerge / ffMerge / runResolver + a loadMerge refresh)
@@ -115,6 +122,7 @@
       files: [],         // the GET …/merge/files rows
       filesSource: null, // "worktree" | "numstat"
       file: null,        // the open file-detail payload (path/content/hunks/diff)
+      editing: false,    // the file-detail editor mode (textarea over content)
       checks: null,      // the last POST …/merge/checks payload
       loadReq: 0,        // superseded-response ordinals
       fileReq: 0,
@@ -132,6 +140,7 @@
     state.merge.files = [];
     state.merge.filesSource = null;
     state.merge.file = null;
+    state.merge.editing = false;
     state.merge.checks = null;
     state.dom.renderMerge(state);
     return loadMerge(state, rest, taskId);
@@ -197,8 +206,75 @@
 
   function closeFile(state) {
     state.merge.file = null;
+    state.merge.editing = false;
     state.dom.renderMerge(state);
     return state;
+  }
+
+  // -- the manual-edit mode (the web external editor) --------------------------------
+
+  /* The TUI opens $VISUAL/$EDITOR on the worktree file (screen.py:1369);
+   * over HTTP that becomes a textarea seeded from the GET content and
+   * saved through the PUT — which stages the file when the new text is
+   * marker-free and REFUSES (400, nothing written) when markers remain.
+   * The editor state is one boolean on the screen slice: the textarea
+   * keeps the user's typing between renders (the renderer never
+   * clobbers `.value` while editing). */
+
+  function worktreeMode(snap) {
+    var mode = snap ? snap.mode : null;
+    return mode === "conflict" || mode === "unmerged";
+  }
+
+  function editableFile(state) {
+    var file = state.merge.file;
+    return !!file
+      && worktreeMode(state.merge.snap)
+      && file.content !== null && file.content !== undefined;
+  }
+
+  function startEdit(state) {
+    if (state.merge.editing || !editableFile(state)) { return state; }
+    var editor = document.getElementById("merge-file-editor");
+    if (editor) { editor.value = state.merge.file.content; }
+    state.merge.editing = true;
+    state.dom.renderMerge(state);
+    return state;
+  }
+
+  function cancelEdit(state) {
+    if (!state.merge.editing) { return state; }
+    state.merge.editing = false;
+    state.dom.renderMerge(state);
+    return state;
+  }
+
+  async function saveMergeFile(state, rest, taskId, path) {
+    /* One PUT with the textarea's content; on success the editor closes
+     * and the file detail + the file list refetch (the list is where
+     * the file's resolved/unmerged badge moves). A refusal (markers
+     * left, 400) degrades into an error toast, the editor stays open
+     * with the user's text intact. */
+    if (!taskId || !path || !rest) { return null; }
+    var editor = document.getElementById("merge-file-editor");
+    var content = editor ? editor.value : null;
+    if (content === null) { return null; }
+    var key = "merge-save:" + taskId + ":" + path;
+    if (!opClaim(state, key)) { return null; }
+    try {
+      var res = await rest("PUT", mergeFilePath(taskId, path), { content: content });
+      state.merge.editing = false;
+      toast(state, "information", "file saved",
+        (res && res.message) || path);
+      await loadMergeFile(state, rest, taskId, path);
+      await loadMerge(state, rest, taskId);
+      return res;
+    } catch (e) {
+      toast(state, "error", "save failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, key);
+    }
   }
 
   // -- the mutation surface -------------------------------------------------------------
@@ -405,6 +481,9 @@
     var filesEl = document.getElementById("merge-files");
     var fileViewEl = document.getElementById("merge-file-view");
     var filePathEl = document.getElementById("merge-file-path");
+    var editBtnEl = document.getElementById("merge-file-edit");
+    var editorEl = document.getElementById("merge-file-editor");
+    var editOpsEl = document.getElementById("merge-file-edit-ops");
     var hunksEl = document.getElementById("merge-hunks");
     var actionIds = ["merge-prepare", "merge-checks", "merge-commit",
       "merge-abort", "merge-ff", "merge-resolver"];
@@ -527,6 +606,19 @@
       fileViewEl.hidden = !file;
       if (!file) { return; }
       if (filePathEl) { filePathEl.textContent = file.path || ""; }
+      // The manual-edit mode: the edit button only for a worktree-mode
+      // file with readable content, the editor + its ops only while
+      // editing (the textarea's live value is never clobbered then).
+      var editing = !!state.merge.editing;
+      if (editBtnEl) { editBtnEl.hidden = !editableFile(state) || editing; }
+      if (editorEl) {
+        editorEl.hidden = !editing;
+        if (!editing) {
+          editorEl.value = file.content === null || file.content === undefined
+            ? "" : file.content;
+        }
+      }
+      if (editOpsEl) { editOpsEl.hidden = !editing; }
       while (hunksEl.children.length) {
         hunksEl.removeChild(hunksEl.children[hunksEl.children.length - 1]);
       }
@@ -632,6 +724,16 @@
     staticBtn("merge-ff", function (t) { gate("merge-ff", t); });
     staticBtn("merge-resolver", function (t) { runResolver(state, rest, t); });
     staticBtn("merge-file-close", function () { closeFile(state); });
+    // The manual-edit mode: edit/cancel are pure client-side state, the
+    // save PUTs the textarea's content (the server stages/refuses).
+    staticBtn("merge-file-edit", function () { startEdit(state); });
+    staticBtn("merge-file-cancel", function () { cancelEdit(state); });
+    staticBtn("merge-file-save", function () {
+      var file = state.merge.file;
+      if (file && file.path) {
+        saveMergeFile(state, rest, state.mergeTask, file.path);
+      }
+    });
   }
 
   // -- exports -------------------------------------------------------------------------
@@ -643,6 +745,9 @@
     loadMerge: loadMerge,
     loadMergeFile: loadMergeFile,
     closeFile: closeFile,
+    startEdit: startEdit,
+    cancelEdit: cancelEdit,
+    saveMergeFile: saveMergeFile,
     resolveHunks: resolveHunks,
     prepareMerge: prepareMerge,
     runChecks: runChecks,

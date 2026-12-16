@@ -85,7 +85,13 @@ Four layers are verified:
   from the two reads, a file row opens the hunk detail (ours/base/
   theirs sections, one choice button per hunk → ``POST …/merge/
   resolve`` with ``hunks:[i]``, whole-file ``side: true`` buttons for
-  the markerless kinds), the checks funnel runs from the ``checks``
+  the markerless kinds), the manual-edit mode of the file detail (M4,
+  the web counterpart of the TUI's external editor: an edit button
+  opens a textarea seeded from the GET content, save PUTs it to
+  ``PUT …/merge/files/{path}`` — the server stages marker-free content
+  and refuses markers with a 400, which leaves the editor open with
+  the user's text intact — cancel discards, and a save refreshes the
+  file detail and the file list), the checks funnel runs from the ``checks``
   button and renders its stages, the ff/staged numstat modes show the
   per-file unified diff, and an unavailable merge (``mode: null``)
   greys every action out. The screen lives by the ``merge_state`` WS
@@ -317,6 +323,10 @@ async def test_merge_js_served(client: TestClient) -> None:
         "runResolver",
         "applyMergeFrame",
         "mergeActions",
+        "saveMergeFile",
+        "startEdit",
+        "cancelEdit",
+        'rest("PUT"',
         "/merge/files",
         "/merge/resolve",
         "/merge/checks",
@@ -355,6 +365,11 @@ async def test_index_carries_the_merge_screen(client: TestClient) -> None:
         'id="merge-file-view"',
         'id="merge-file-path"',
         'id="merge-file-close"',
+        'id="merge-file-edit"',
+        'id="merge-file-editor"',
+        'id="merge-file-edit-ops"',
+        'id="merge-file-save"',
+        'id="merge-file-cancel"',
         'id="merge-hunks"',
         # the boot shim loads merge.js BEFORE app.js (app.js resolves the
         # screen through window.DRMerge at evaluation time)
@@ -497,6 +512,17 @@ const els = {
   "merge-file-view": Object.assign(new El("div"), { hidden: true }),
   "merge-file-path": new El("span"),
   "merge-file-close": new El("button"),
+  // the manual-edit mode (M4): the edit toggle in the file head, the
+  // textarea over the content and its save/cancel ops (all start
+  // hidden, like the served page)
+  "merge-file-edit": Object.assign(new El("button"), { hidden: true }),
+  "merge-file-editor": Object.assign(new El("textarea"), {
+    hidden: true,
+    value: "",
+  }),
+  "merge-file-edit-ops": Object.assign(new El("div"), { hidden: true }),
+  "merge-file-save": new El("button"),
+  "merge-file-cancel": new El("button"),
   "merge-hunks": new El("ul"),
   "merge-refresh": new El("button"),
   "merge-close": new El("button"),
@@ -712,6 +738,13 @@ process.stdout.write(JSON.stringify({
     fileView: {
       visible: !els["merge-file-view"].hidden,
       path: els["merge-file-path"].textContent,
+      // the manual-edit mode (M4): the editor + its toggle/ops states
+      edit: { visible: !els["merge-file-edit"].hidden },
+      editor: {
+        visible: !els["merge-file-editor"].hidden,
+        value: els["merge-file-editor"].value,
+      },
+      editOps: { visible: !els["merge-file-edit-ops"].hidden },
       hunks: dump(els["merge-hunks"]),
     },
   },
@@ -3635,3 +3668,125 @@ async def test_merge_load_failure_degrades_into_error_toast(tmp_path: Path) -> N
     (toast,) = dom["toasts"]
     assert toast["class"] == "toast error"
     assert toast["children"][0]["text"] == "merge failed"
+
+
+@requires_node
+async def test_merge_file_edit_mode_renders_editor_and_cancels(tmp_path: Path) -> None:
+    # The M4 manual-edit mode: the edit button (worktree mode, readable
+    # content) opens the textarea seeded with the GET content; cancel
+    # closes it again — neither sends any request.
+    dom = run_webui(
+        tmp_path,
+        routes=MERGE_ROUTES,
+        sequence=open_merge_seq(
+            {"op": {"op": "loadMergeFile", "args": ["t1", "shared.txt"]}},
+            {"click": "merge-file-edit"},
+            {"click": "merge-file-cancel"},
+        ),
+    )
+    fv = dom["merge"]["fileView"]
+    # Before the edit click the editor was closed; afterwards — open and
+    # seeded from the GET payload; after the cancel — closed again.
+    assert fv["editor"]["visible"] is False
+    assert fv["edit"]["visible"] is True
+    assert fv["editOps"]["visible"] is False
+    dom2 = run_webui(
+        tmp_path,
+        routes=MERGE_ROUTES,
+        sequence=open_merge_seq(
+            {"op": {"op": "loadMergeFile", "args": ["t1", "shared.txt"]}},
+            {"click": "merge-file-edit"},
+        ),
+    )
+    fv2 = dom2["merge"]["fileView"]
+    assert fv2["edit"]["visible"] is False  # the toggle flips off
+    assert fv2["editor"]["visible"] is True
+    assert fv2["editor"]["value"] == merge_file_payload()["content"]
+    assert fv2["editOps"]["visible"] is True
+    # No request beyond the three reads (snapshot + list + file).
+    assert [c["method"] for c in dom2["calls"]] == ["GET", "GET", "GET"]
+
+
+@requires_node
+async def test_merge_file_edit_save_puts_content_and_refreshes(tmp_path: Path) -> None:
+    # Saving PUTs the textarea's content verbatim, closes the editor and
+    # refetches the file detail AND the file list (where the file's
+    # resolved/unmerged badge moves).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            *MERGE_ROUTES,
+            route(
+                "PUT",
+                r"^/tasks/t1/merge/files/shared\.txt$",
+                json_={
+                    "task": "t1",
+                    "path": "shared.txt",
+                    "saved": True,
+                    "staged": True,
+                    "message": "resolved and staged",
+                },
+            ),
+        ],
+        sequence=open_merge_seq(
+            {"op": {"op": "loadMergeFile", "args": ["t1", "shared.txt"]}},
+            {"click": "merge-file-edit"},
+            {
+                "set": {
+                    "id": "merge-file-editor",
+                    "value": "line1\nmerged by hand\nline3\n",
+                }
+            },
+            {"click": "merge-file-save"},
+        ),
+    )
+    puts = [c for c in dom["calls"] if c["method"] == "PUT"]
+    assert puts == [
+        {
+            "method": "PUT",
+            "path": "/tasks/t1/merge/files/shared.txt",
+            "body": {"content": "line1\nmerged by hand\nline3\n"},
+        }
+    ]
+    fv = dom["merge"]["fileView"]
+    assert fv["editor"]["visible"] is False
+    assert fv["edit"]["visible"] is True  # back to the read-only detail
+    gets = [c["path"] for c in dom["calls"] if c["method"] == "GET"]
+    assert gets.count("/tasks/t1/merge/files/shared.txt") == 2
+    assert gets.count("/tasks/t1/merge/files") == 2
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "file saved"
+
+
+@requires_node
+async def test_merge_file_edit_save_refusal_keeps_editor_open(tmp_path: Path) -> None:
+    # The server's marker refusal (400) degrades into an error toast —
+    # the editor stays open with the user's text intact, nothing closes.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            *MERGE_ROUTES,
+            route(
+                "PUT",
+                r"^/tasks/t1/merge/files/shared\.txt$",
+                status=400,
+                json_={
+                    "error": "the submitted content still contains 1 conflict "
+                    "hunk(s) — nothing was written and the file stays unstaged"
+                },
+            ),
+        ],
+        sequence=open_merge_seq(
+            {"op": {"op": "loadMergeFile", "args": ["t1", "shared.txt"]}},
+            {"click": "merge-file-edit"},
+            {"set": {"id": "merge-file-editor", "value": "still <<<<<<< markers"}},
+            {"click": "merge-file-save"},
+        ),
+    )
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "save failed"
+    assert "conflict hunk" in toast["children"][1]["text"]
+    fv = dom["merge"]["fileView"]
+    assert fv["editor"]["visible"] is True
+    assert fv["editor"]["value"] == "still <<<<<<< markers"

@@ -118,7 +118,14 @@
     <div id="merge-file-view" hidden aria-label="merge file detail">
       <div id="merge-file-head">
         <span id="merge-file-path"></span>
+        <button id="merge-file-edit" type="button" hidden>edit</button>
         <button id="merge-file-close" type="button" aria-label="close file detail">×</button>
+      </div>
+      <textarea id="merge-file-editor" rows="16" spellcheck="false"
+                hidden aria-label="edit file content"></textarea>
+      <div id="merge-file-edit-ops" hidden>
+        <button id="merge-file-save" type="button">save</button>
+        <button id="merge-file-cancel" type="button">cancel</button>
       </div>
       <ul id="merge-hunks"></ul>
     </div>

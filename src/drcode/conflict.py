@@ -366,6 +366,16 @@ class ConflictWorktree:
     def read_file(self, path: str) -> str | None:
         return self._read(path)
 
+    def write_file(self, path: str, text: str) -> tuple[bool, str]:
+        """The manual-edit write (the web client's editor PUT): replace
+        the working-tree content and stage the file ONLY when the new
+        text is marker-free — the same `_write_and_stage` rule the hunk
+        decisions follow, so a partially resolved file can never sneak
+        into the merge commit. The caller decides whether to refuse
+        marker-carrying content BEFORE writing (the REST surface does);
+        this method itself just writes and reports."""
+        return self._write_and_stage(path, text)
+
     # -- hunk operations ------------------------------------------------------------
 
     def apply_hunk(self, path: str, hunk: Hunk, choice: str) -> tuple[bool, str]:

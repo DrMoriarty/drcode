@@ -30,6 +30,18 @@ Read endpoints:
                                      parsed hunks (`conflict.parse_hunks`)
                                      and/or the per-file unified diff
                                      (screen.py's `_fetch_file_diff`)
+`PUT /tasks/{id}/merge/files/{path}` the manual-edit write (the web
+                                     counterpart of the TUI's external
+                                     editor / `git mergetool`,
+                                     screen.py:1369–1397): body
+                                     ``{"content": ...}`` replaces the
+                                     working-tree file and stages it when
+                                     marker-free (``ConflictWorktree.
+                                     write_file`` — the `_write_and_stage`
+                                     rule); content that still carries
+                                     conflict markers is REFUSED (400,
+                                     nothing written, the file stays
+                                     unstaged/unmerged)
 ===================================  ======================================
 
 Mutation endpoints (all under the per-task single-flight lock —
@@ -138,6 +150,7 @@ __all__ = [
     "post_merge_prepare",
     "post_merge_resolve",
     "post_merge_resolver",
+    "put_merge_file",
     "register_merge_routes",
 ]
 
@@ -705,6 +718,57 @@ def _resolve_op(
 
 
 @_json_errors
+async def put_merge_file(request: web.Request) -> web.Response:
+    """PUT /tasks/{id}/merge/files/{path} — the manual-edit write (the
+    web counterpart of the TUI's external editor / ``git mergetool``,
+    ``tui/merge/screen.py``:1369–1397, which has no shape over HTTP):
+    body ``{"content": ...}`` replaces the working-tree file in the
+    merge worktree and stages it when the new text is marker-free
+    (``ConflictWorktree.write_file`` — the `_write_and_stage` rule).
+    Content that still carries conflict markers is REFUSED with a 400
+    naming the hunk count: nothing is written, the file stays unstaged
+    (and unmerged, i.e. in the file list) — a partially resolved file
+    can never sneak into the merge commit. Gated like every worktree
+    mutation: no worktree → 404, no parked merge → 409, a parallel
+    mutation → 409 :class:`MergeBusy`."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    _require_env(ctx, task)
+    body = await _json_body(request)
+    content = body.get("content")
+    if not isinstance(content, str):
+        raise ValueError(  # noqa: TRY004 - ValueError → the 400 mapping
+            'the body must carry the new file content as a string: {"content": "..."}'
+        )
+    rel = _safe_rel_path(request.match_info["path"])
+    lock = ctx.merge_locks.setdefault(task_id, asyncio.Lock())
+    if lock.locked():
+        raise MergeBusy(f"a merge mutation for task #{task_id} is already running")
+    async with lock:
+        result = await asyncio.to_thread(_write_op, ctx, task, rel, content)
+    await _broadcast_merge_state(ctx, task_id)
+    return web.json_response({"task": task_id, "path": rel, **result})
+
+
+def _write_op(ctx: WebContext, task: Task, rel: str, content: str) -> dict[str, Any]:
+    """The sync manual-edit body (blocking file IO + git —
+    thread-offloaded). The marker refusal happens BEFORE the write, so
+    a refused request has no side effect at all."""
+    wt = _require_worktree(ctx, task)
+    _require_in_progress(wt, task)
+    hunks = parse_hunks(content)
+    if hunks:
+        raise ValueError(
+            f"the submitted content still contains {len(hunks)} conflict "
+            "hunk(s) — remove the <<<<<<< / ======= / >>>>>>> markers first; "
+            "nothing was written and the file stays unstaged"
+        )
+    ok, message = wt.write_file(rel, content)
+    return {"saved": ok, "staged": ok, "message": message}
+
+
+@_json_errors
 async def post_merge_checks(request: web.Request) -> web.Response:
     """POST /tasks/{id}/merge/checks — run the verification funnel
     (compile → ruff → pyright → test suite, in that order: tree
@@ -993,6 +1057,7 @@ def register_merge_routes(app: web.Application) -> None:
     app.router.add_get("/tasks/{task_id}/merge", get_merge_state)
     app.router.add_get("/tasks/{task_id}/merge/files", get_merge_files)
     app.router.add_get("/tasks/{task_id}/merge/files/{path:.+}", get_merge_file)
+    app.router.add_put("/tasks/{task_id}/merge/files/{path:.+}", put_merge_file)
     app.router.add_get("/tasks/{task_id}/merge/checks", get_merge_checks)
     app.router.add_post("/tasks/{task_id}/merge/prepare", post_merge_prepare)
     app.router.add_post("/tasks/{task_id}/merge/resolve", post_merge_resolve)

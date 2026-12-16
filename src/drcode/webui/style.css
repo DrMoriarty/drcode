@@ -926,5 +926,56 @@ html, body {
 
 .merge-diff .merge-section-text { color: var(--muted); }
 
+#merge-file-edit {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.5rem;
+  cursor: pointer;
+}
+#merge-file-edit:hover { color: var(--text); border-color: var(--accent); }
+
+#merge-file-editor {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: ui-monospace, monospace;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  padding: 0.3rem 0.4rem;
+  resize: vertical;
+  white-space: pre;
+}
+#merge-file-editor:focus { border-color: var(--accent); outline: none; }
+
+#merge-file-edit-ops {
+  display: flex;
+  gap: 0.35rem;
+  margin: 0.4rem 0 0.6rem;
+}
+#merge-file-edit-ops button {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.5rem;
+  cursor: pointer;
+}
+#merge-file-edit-ops button:hover { border-color: var(--accent); }
+#merge-file-cancel:hover { border-color: var(--error); }
+
+#merge-file-view[hidden],
+#merge-file-edit[hidden],
+#merge-file-editor[hidden],
+#merge-file-edit-ops[hidden] { display: none; }
+
 
 #confirm-ok:hover { filter: brightness(1.15); }

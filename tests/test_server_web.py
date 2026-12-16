@@ -995,3 +995,122 @@ async def test_merge_resolver_endpoint_guard(
         status, body = await _post_merge(client, task.id, "resolver")
     assert status == 409
     assert "not available in this server shell" in body["error"]
+
+
+# -- the manual-edit write (M4: PUT over the file content) ----------------------------
+
+
+async def _put_merge_file(
+    client: TestClient, task_id: str, path: str, body: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
+    resp = await client.put(
+        f"/tasks/{task_id}/merge/files/{path}",
+        headers=auth_headers(),
+        json=body,
+    )
+    return resp.status, await resp.json()
+
+
+async def test_merge_file_put_stages_marker_free_content(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The manual edit: PUT of marker-free content replaces the
+    working-tree file, stages it (the `_write_and_stage` rule) — the
+    file leaves the unmerged list and its badge flips to resolved."""
+    task_id, env, worktree = git_env
+    _diverge(task_id, env.project_root, worktree)
+    resolved = "line1\nmerged by hand\nline3\n"
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, body = await _put_merge_file(
+            client, task_id, "shared.txt", {"content": resolved}
+        )
+        assert status == 200
+        assert body["saved"] is True
+        assert body["staged"] is True
+        files = await client.get(
+            f"/tasks/{task_id}/merge/files", headers=auth_headers()
+        )
+        files_body: dict[str, Any] = await files.json()
+    assert body["path"] == "shared.txt"
+    assert (worktree / "shared.txt").read_text(encoding="utf-8") == resolved
+    staged = _git(worktree, "diff", "--cached", "--name-only").stdout.split()
+    assert staged == ["shared.txt"]
+    # Hand-rolled merge (no triage report): the staged file leaves the
+    # unmerged list entirely — the row disappears (the "drop the row"
+    # semantics the unmerged screen applies).
+    assert files_body["files"] == []
+
+
+async def test_merge_file_put_refuses_conflict_markers(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    """Content still carrying conflict markers is refused with a 400
+    naming the hunk count: nothing is written (the working-tree file
+    keeps its conflict state), the file stays unmerged/unstaged."""
+    task_id, env, worktree = git_env
+    _diverge(task_id, env.project_root, worktree)
+    before = (worktree / "shared.txt").read_text(encoding="utf-8")
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, body = await _put_merge_file(
+            client,
+            task_id,
+            "shared.txt",
+            {"content": "<<<<<<< HEAD\ntask line\n=======\nmain line\n>>>>>>> main\n"},
+        )
+        assert status == 400
+        assert "conflict hunk" in body["error"]
+        assert "nothing was written" in body["error"]
+        files = await client.get(
+            f"/tasks/{task_id}/merge/files", headers=auth_headers()
+        )
+        files_body: dict[str, Any] = await files.json()
+    assert (worktree / "shared.txt").read_text(encoding="utf-8") == before
+    # The unmerged index entries are intact (the file never left the
+    # conflict state).
+    assert "shared.txt" in _git(worktree, "ls-files", "-u").stdout
+    row = files_body["files"][0]
+    assert row["unmerged"] is True
+    assert row["resolved"] is False
+
+
+async def test_merge_file_put_validation_and_gates(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The body must carry string content; path escapes are refused; the
+    worktree mutations need a parked merge (409) and a known task (404)."""
+    task_id, env, worktree = git_env
+    _diverge(task_id, env.project_root, worktree)
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        status, body = await _put_merge_file(client, task_id, "shared.txt", {})
+        assert status == 400
+        assert "content" in body["error"]
+        status, _body = await _put_merge_file(
+            client, task_id, "shared.txt", {"content": 42}
+        )
+        assert status == 400
+        # Path escapes are refused at the shape level (an HTTP `..`
+        # segment is normalized away by the URL stack before the route
+        # ever sees it — the same direct-call check the W7 read test
+        # makes).
+        from drcode.server.merge_api import _safe_rel_path
+
+        with pytest.raises(ValueError, match="invalid file path"):
+            _safe_rel_path("../escape.txt")
+        status, body = await _put_merge_file(
+            client, "nonexistent", "shared.txt", {"content": "x"}
+        )
+        assert status == 404
+        # The parked merge rolled back → the worktree mutation gate 409s.
+        status, _body = await _post_merge(client, task_id, "abort")
+        assert status == 200
+        status, body = await _put_merge_file(
+            client, task_id, "shared.txt", {"content": "line1\nline2\nline3\n"}
+        )
+        assert status == 409
+        assert "no merge is in progress" in body["error"]

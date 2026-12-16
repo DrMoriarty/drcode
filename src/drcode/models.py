@@ -576,6 +576,19 @@ class Task(_NaiveDatetimeNormalization):
     # compacts a large history). None for tasks never run and for old task
     # files (no migration; the first run after the upgrade just stamps).
     last_model_key: str | None = None
+    # The model key that factually STARTED this task's LAST tester round —
+    # stamped on every tester run start (see
+    # core/pipeline_compaction.stamp_run_model_key). Persisted with the
+    # task so the context dialog (Task context layout) can show the model
+    # the testing transcript was ACTUALLY produced with, not the model
+    # currently selected for the role. None for tasks never tested and for
+    # old task files (no migration; the next tester round stamps).
+    last_tester_model_key: str | None = None
+    # The model key that factually STARTED this task's LAST conflict-
+    # resolver round — stamped on every resolver run start (see
+    # core/pipeline_compaction.stamp_run_model_key). Same contract as
+    # `last_tester_model_key` above.
+    last_resolver_model_key: str | None = None
     # Service events (tester/agent failures, skips) with timestamps. Human
     # only: never serialized into the model context on resume.
     events: list[TaskEvent] = Field(default_factory=list)

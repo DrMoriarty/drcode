@@ -712,6 +712,7 @@ def build_report(
     goals_component: tuple[str, str] | None = None,
     skills_component: tuple[str, str] | None = None,
     exact_tokens: int | None = None,
+    model_key: str | None = None,
 ) -> CtxReport:
     """Assemble the report of one transcript: exact + estimated figures,
     the three sections and the heaviest tool results.
@@ -728,7 +729,14 @@ def build_report(
     its own "system prompt" line, counted into the section sum and the
     estimate total; None when the run carries no skills block (line
     absent, like goals) — development and tester only, never the
-    resolver."""
+    resolver.
+    `model_key` is the model the transcript was FACTUALLY produced with
+    (the task's persisted per-agent run key — see models.py
+    `last_model_key` / `last_tester_model_key` / `last_resolver_model_key`);
+    `config` keeps feeding the estimates (window, thresholds), but the
+    report's `model` line shows only the saved run key — empty (rendered
+    "—") for old tasks and runs without one, never the currently selected
+    config model."""
     stats = analyze_transcript(messages)
     if exact_tokens is None:
         exact_tokens = last_context_tokens(messages)
@@ -808,7 +816,7 @@ def build_report(
     threshold = min(max(config.compaction_threshold, 1), 100)
     return CtxReport(
         title=title,
-        model=config.model,
+        model=model_key or "",
         max_context_tokens=config.max_context_tokens,
         threshold_pct=threshold,
         max_output_tokens=config.max_tokens,
@@ -847,6 +855,9 @@ def task_reports(
     linked_goal: Goal | None = None,
     dev_skills_component: tuple[str, str] | None = None,
     tester_skills_component: tuple[str, str] | None = None,
+    dev_model_key: str | None = None,
+    tester_model_key: str | None = None,
+    resolver_model_key: str | None = None,
 ) -> tuple[CtxReport | None, CtxReport | None, CtxReport | None, RunUsage, int]:
     """The per-agent transcript reports of one task plus its whole-task
     cumulative exact usage.
@@ -877,7 +888,15 @@ def task_reports(
     run_bash network description differs there). `*_live_tokens`
     carry the live in-run
     readings of the respective agents where one is running (they win over
-    the persisted transcript, like the dev counter does).
+    the persisted transcript, like the dev counter does). `*_model_key`
+    are the task's PERSISTED per-agent run keys (`task.last_model_key` /
+    `last_tester_model_key` / `last_resolver_model_key` — the model each
+    agent's run factually started on, stamped at run start): they become
+    the reports' `model` line ("model (at run)" in the dialog) so a later
+    model change never rewrites what an old task's detail window shows;
+    None (old tasks, runs without a stamp) renders as "—", and the
+    currently resolved config model never appears there — the configs
+    keep feeding only the estimates.
     """
     dev: CtxReport | None = None
     if task.messages:
@@ -904,6 +923,7 @@ def task_reports(
             ),
             skills_component=dev_skills_component,
             exact_tokens=live_tokens,
+            model_key=dev_model_key,
         )
     tester: CtxReport | None = None
     round_messages = task.tester_messages[-1] if task.tester_messages else []
@@ -926,6 +946,7 @@ def task_reports(
             ),
             skills_component=tester_skills_component,
             exact_tokens=tester_live_tokens,
+            model_key=tester_model_key,
         )
     resolver: CtxReport | None = None
     resolver_messages = task.resolver_messages[-1] if task.resolver_messages else []
@@ -943,6 +964,7 @@ def task_reports(
                 local_network_allow=local_network_allow,
             ),
             exact_tokens=resolver_live_tokens,
+            model_key=resolver_model_key,
         )
     usage, requests = cumulative_usage(
         [task.messages, *task.tester_messages, *task.resolver_messages]

@@ -714,6 +714,15 @@ class TaskStatusLayer(DrCodeState):
                 self.resolved_config(AgentRole.RESOLVER),
                 role.value.upper(),
                 self.project_root,
+                # The "model" line of each report shows the model the
+                # transcript was FACTUALLY produced with — the task's
+                # persisted per-agent run keys (stamped at run start,
+                # models.py), not the currently selected config model
+                # (the configs above keep feeding only the estimates).
+                # None (old tasks) renders as "—".
+                dev_model_key=task.last_model_key,
+                tester_model_key=task.last_tester_model_key,
+                resolver_model_key=task.last_resolver_model_key,
                 live_tokens=self._live_ctx_tokens.get(task.id),
                 tester_live_tokens=self._live_ctx_tester.get(task.id),
                 resolver_live_tokens=self._live_ctx_resolver.get(task.id),

@@ -161,6 +161,18 @@ RESUME_COMPACTION_MIN_IDLE_SECONDS = 300.0
 # summary there would only lose detail (and burn a call).
 MODEL_SWITCH_COMPACTION_MIN_TOKENS = RESUME_COMPACTION_MIN_TOKENS
 
+# The Task field each agent's run-start model key is stamped into
+# (`stamp_run_model_key`): the dev roles share `last_model_key` (stamped
+# inside `_prepare_model_switch_transcript`, which also does the transcript
+# housekeeping), the tester and resolver get their own fields. A role
+# missing here (COMPACTION — it never owns a task transcript) is not stamped.
+_RUN_MODEL_KEY_FIELDS: dict[AgentRole, str] = {
+    AgentRole.CODING: "last_model_key",
+    AgentRole.RESEARCH: "last_model_key",
+    AgentRole.TESTER: "last_tester_model_key",
+    AgentRole.RESOLVER: "last_resolver_model_key",
+}
+
 # The hysteresis of the "spare the summarizer" branch of the threshold gate
 # (_maybe_compact): the forced pre-compaction eviction may cancel the
 # summarizer only when the credit-corrected post-eviction fill dropped at
@@ -2345,6 +2357,37 @@ class PipelineCompactionLayer(CoreState):
             )
             if not compacted and self.viewed_id == task.id:
                 self.view_task(task.id)
+
+    def stamp_run_model_key(self, task: Task, role: AgentRole) -> None:
+        """Persist the factual model key THIS run starts on, per agent —
+        the dialog counterpart of the dev-only stamp inside
+        `_prepare_model_switch_transcript`.
+
+        The dev transcript's key is `task.last_model_key` (already stamped
+        above on the dev run path); the tester and resolver transcripts are
+        separate contexts served by their own runs, so their keys live in
+        `task.last_tester_model_key` / `task.last_resolver_model_key` (see
+        models.py). The context dialog shows these per-agent keys ("model
+        (at run)") so a later model change never rewrites what an OLD
+        task's detail window reports. No transcript housekeeping here —
+        the tester/resolver rounds are rebuilt from scratch every round,
+        there is no cross-model resume to clean. Never fatal: a stamp
+        failure degrades to a service event."""
+        field = _RUN_MODEL_KEY_FIELDS.get(role)
+        if field is None:
+            return
+        key = self.resolved_model_key(role)
+        if not key or getattr(task, field) == key:
+            return
+        setattr(task, field, key)
+        try:
+            self.manager.storage.save(task)
+        except (OSError, TypeError, ValueError) as e:
+            self._show_event(
+                task,
+                f"Run model stamp failed ({type(e).__name__}: {e}) — "
+                "the run itself is unaffected.",
+            )
 
     def _archive_transcript_replacement(
         self,

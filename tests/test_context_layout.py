@@ -484,7 +484,10 @@ def test_task_reports_resolver_report_and_cumulative(project_root: Path) -> None
     assert dev is not None and tester is not None
     assert resolver is not None
     assert resolver.title == "Resolver (conflict resolution, round 1)"
-    assert resolver.model == Config().model
+    # The model line comes from the task's PERSISTED run key, not the
+    # config: an old task without a stamp renders "—", never the
+    # currently selected config model.
+    assert resolver.model == ""
     assert resolver.max_context_tokens == Config().max_context_tokens
     # The resolver toolset (its own section of the report) lists set_resolution.
     assert any(
@@ -503,6 +506,63 @@ def test_task_reports_resolver_report_and_cumulative(project_root: Path) -> None
     )
     assert resolver2 is None
     assert usage2.input_tokens == 2000 and requests2 == 2
+
+
+def test_task_reports_model_lines_come_from_saved_run_keys(
+    project_root: Path,
+) -> None:
+    """Each report's model line shows the model the transcript was
+    FACTUALLY produced with — the task's persisted per-agent run keys —
+    even when they differ from the currently resolved config models; a
+    task without saved keys (old files) renders an EMPTY model ("—" in
+    the dialog), never the config model."""
+    from drcode.models import Task
+
+    task = Task(title="a task")
+    task.messages = _transcript()
+    task.tester_messages = [_transcript()]
+    task.resolver_messages = [_transcript()]
+    # Keys saved at the runs' starts — deliberately different from
+    # anything the current config would resolve to.
+    task.last_model_key = "prov/dev-old[1]"
+    task.last_tester_model_key = "prov/tester-old[1]"
+    task.last_resolver_model_key = "prov/resolver-old[1]"
+    dev, tester, resolver, _usage, _requests = task_reports(
+        task,
+        Config(),
+        Config(),
+        Config(),
+        "CODING",
+        project_root,
+        dev_model_key=task.last_model_key,
+        tester_model_key=task.last_tester_model_key,
+        resolver_model_key=task.last_resolver_model_key,
+    )
+    assert dev is not None and tester is not None and resolver is not None
+    assert dev.model == "prov/dev-old[1]"
+    assert tester.model == "prov/tester-old[1]"
+    assert resolver.model == "prov/resolver-old[1]"
+    # The estimates still measure against the current configs (the model
+    # line is display-only).
+    assert dev.max_context_tokens == Config().max_context_tokens
+
+    # A task with no saved keys: empty model on every report.
+    bare = Task(title="old task")
+    bare.messages = _transcript()
+    bare.tester_messages = [_transcript()]
+    bare.resolver_messages = [_transcript()]
+    dev2, tester2, resolver2, _usage2, _requests2 = task_reports(
+        bare,
+        Config(),
+        Config(),
+        Config(),
+        "CODING",
+        project_root,
+    )
+    assert dev2 is not None and tester2 is not None and resolver2 is not None
+    assert dev2.model == ""
+    assert tester2.model == ""
+    assert resolver2.model == ""
 
 
 # -- dialog wiring ---------------------------------------------------------------

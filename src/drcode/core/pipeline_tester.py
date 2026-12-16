@@ -396,6 +396,9 @@ class PipelineTesterLayer(CoreState):
             # Idempotent: _advance() registered the run before starting the
             # worker so two _advance() calls in one tick cannot double-start
             # the tester.
+            # Persist the factual model key this round starts on (dialog
+            # "model (at run)"); never fatal.
+            self.stamp_run_model_key(task, AgentRole.TESTER)
             self._current_tool[task_id] = None
             self._tps_samples.pop(task_id, None)
             self._touch_activity(task_id, bookkeeping=True)

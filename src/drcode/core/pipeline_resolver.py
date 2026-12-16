@@ -461,6 +461,9 @@ class PipelineResolverLayer(CoreState):
         try:
             self._current_tool[task_id] = None
             self._touch_activity(task_id, bookkeeping=True)
+            # Persist the factual model key this round starts on (dialog
+            # "model (at run)"); never fatal.
+            self.stamp_run_model_key(task, AgentRole.RESOLVER)
             # A trigger that raced a merge: the audit re-stamp / startup
             # scan acted on a batched mergedness snapshot, and between
             # that snapshot and this round the hook (or a hand) merged

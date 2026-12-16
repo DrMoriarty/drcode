@@ -400,21 +400,33 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
         margin-top: 1;
         color: $text-muted;
     }
+    /* The footer: the grey esc hint on the left (1fr pushes the button
+       column to the right edge) and the actions in a VERTICAL column —
+       the same shape as the catalog's #mc-btn-col. Cancel sits above
+       the primary Apply; the one blank line pushes Apply to the bottom
+       of the column (= the bottom edge of the docked footer). */
     #pms-buttons {
         dock: bottom;
         height: auto;
         margin-top: 1;
     }
-    #pms-apply {
+    #pms-btn-col {
         width: auto;
-        margin-right: 1;
+        height: auto;
+        margin-left: 1;
     }
-    #pms-cancel {
-        width: auto;
+    /* Equal-width buttons (Apply/Cancel are both short — 16 cells keeps
+       them visually identical to the catalog column). */
+    #pms-btn-col Button {
+        min-width: 0;
+        width: 16;
+    }
+    #pms-btn-col #pms-apply {
+        margin-top: 1;
     }
     #pms-esc-note {
         width: 1fr;
-        content-align: right middle;
+        height: auto;
         color: $text-disabled;
     }
     """
@@ -709,9 +721,10 @@ class ProjectModelSettingsDialog(ModalScreen[ProjectModelSettingsResult | None])
                     )
             yield Static(THINKING_HINT, id="pms-thinking-hint")
             with Horizontal(id="pms-buttons"):
-                yield Button("Apply", variant="primary", id="pms-apply")
-                yield Button("Cancel", id="pms-cancel")
                 yield Static("esc — discard all changes", id="pms-esc-note")
+                with Vertical(id="pms-btn-col"):
+                    yield Button("Cancel", id="pms-cancel")
+                    yield Button("Apply", variant="primary", id="pms-apply")
 
     def _draft_max_tokens(self, role: AgentRole) -> int | None:
         """The effective max_tokens preview of the role's DRAFT selection

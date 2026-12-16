@@ -4170,6 +4170,61 @@ async def test_project_model_dialog_esc_discards_compaction_extras(
         assert settings.compaction_split_giant_prompt is False
 
 
+async def test_project_model_dialog_footer_button_column(
+    app: DrCodeApp, project_root: Path
+) -> None:
+    """The footer actions follow the standard shape (the catalog's
+    #mc-btn-col): a vertical column at the RIGHT edge of the bottom-docked
+    footer — Cancel above the primary Apply, Apply the bottom-most button
+    flush with the footer's bottom; the esc hint stays in the footer (to
+    the left of the column) and Cancel still discards without
+    persisting."""
+    from textual.containers import Horizontal, Vertical
+    from textual.widgets import Button, Static
+
+    from drcode.settings import ProjectSettingsStore
+    from drcode.tui.project_model_settings_dialog import ProjectModelSettingsDialog
+
+    _write_user_catalog()
+
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        app.action_open_project_model_settings()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, ProjectModelSettingsDialog)
+
+        footer = dialog.query_one("#pms-buttons", Horizontal)
+        assert footer.styles.dock == "bottom"
+        # The esc hint lives in the footer itself, NOT inside the column.
+        dialog.query_one("#pms-esc-note", Static)
+        column = dialog.query_one("#pms-btn-col", Vertical)
+        assert [button.id for button in column.query(Button)] == [
+            "pms-cancel",
+            "pms-apply",
+        ]
+        cancel_btn = dialog.query_one("#pms-cancel", Button)
+        apply_btn = dialog.query_one("#pms-apply", Button)
+        # Apply sits BELOW Cancel (Cancel on top of the column)...
+        assert apply_btn.region.y > cancel_btn.region.y
+        # ...both equal-sized (the fixed 16-cell width, as in the
+        # catalog's column) and the column's bottom edge is flush with
+        # the docked footer's bottom.
+        assert apply_btn.region.width == cancel_btn.region.width == 16
+        assert apply_btn.region.height == cancel_btn.region.height
+        assert (
+            footer.region.y + footer.region.height
+            == apply_btn.region.y + apply_btn.region.height
+        )
+
+        # Cancel discards: the dialog closes, nothing is persisted.
+        cancel_btn.press()
+        await pilot.pause()
+        assert not isinstance(app.screen, ProjectModelSettingsDialog)
+        assert ProjectSettingsStore(project_root).load().role_max_tokens == {}
+
+
 async def test_project_model_dialog_preview_follows_draft_model_effort(
     app: DrCodeApp, project_root: Path
 ) -> None:

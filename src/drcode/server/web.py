@@ -35,6 +35,10 @@ Endpoint map (§5):
                             (`Task.messages` — serialized ModelMessage
                             dicts; the live-run counterpart is the /ws
                             channel's replay)
+`GET|PATCH /settings`       the project settings surface (S1,
+                            :mod:`drcode.server.settings_api`): the
+                            full masked dump / a partial in-place
+                            update through the atomic settings store
 `/ws?token=…`               the live WS stream (epic E3,
                             :mod:`drcode.server.stream_ws`): §3 block
                             frames + view_reset + task-status events,
@@ -71,6 +75,7 @@ from aiohttp import web
 from ..mcp.reads import ProjectView
 from ..mcp.reads import get_task as _get_task_json
 from ..models import Task, TaskEvent, TaskKind, TaskStatus
+from ..settings import ProjectSettings, ProjectSettingsStore
 from ..task_env import TaskEnvironment
 from ..task_manager import TaskManager
 from ..task_overlap import (
@@ -167,6 +172,17 @@ class WebContext:
     #: (tests over a bare manager) makes the resolver endpoint refuse
     #: with "not available in this shell".
     resolver: Callable[[str], str | None] | None = None
+    #: The LIVE project settings object (S1) — the very instance the
+    #: pipeline holds (``ServerAppState.settings``, shared with the
+    #: ``TaskEnvironment`` and the ``Notifier``): the /settings PATCH
+    #: mutates it IN PLACE. `None` (tests over a bare manager) makes
+    #: both /settings endpoints refuse with 501.
+    settings: ProjectSettings | None = None
+    #: The atomic store behind the live settings
+    #: (``<project>/.drcode/settings.json``) — the persistence half of
+    #: the /settings PATCH. `None` together with `settings` = the 501
+    #: refusal above.
+    settings_store: ProjectSettingsStore | None = None
 
 
 #: The application key under which the :class:`WebContext` is stored.
@@ -189,6 +205,14 @@ class MergeBusy(Exception):
     the single-flight gate of the merge surface (the screen's ``_busy``
     flag analog, ``tui/merge/screen.py``): a git mutation must not race
     a second one in the same worktree. Transport-mapped to 409."""
+
+
+class ShellUnavailable(Exception):
+    """The endpoint's backing infrastructure is not wired in this server
+    shell (tests over a bare ``WebContext``, a shell without the settings
+    store): the surface exists, the backing state does not.
+    Transport-mapped to 501 — the client learns the surface is not
+    served here, not that it made a mistake."""
 
 
 # -- guards --------------------------------------------------------------------
@@ -239,6 +263,8 @@ def _json_errors(
             return web.json_response({"error": str(e)}, status=409)
         except MergeBusy as e:
             return web.json_response({"error": str(e)}, status=409)
+        except ShellUnavailable as e:
+            return web.json_response({"error": str(e)}, status=501)
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
 
@@ -711,6 +737,12 @@ def make_app(ctx: WebContext) -> web.Application:
     from . import merge_api
 
     merge_api.register_merge_routes(app)
+    # The project-settings surface (S1) — handlers live in
+    # settings_api.py; the lazy import keeps the settings_api → web
+    # import of the guards/context away from the module-load cycle.
+    from . import settings_api
+
+    settings_api.register_settings_routes(app)
     app.router.add_get("/ws", make_ws_handler(ctx.stream_hub or StreamHub()))
     if ctx.stream_hub is not None:
         # The task-status broadcast needs the live hub; without one

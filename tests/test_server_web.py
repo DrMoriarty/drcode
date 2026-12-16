@@ -12,6 +12,8 @@ what).
 
 from __future__ import annotations
 
+import asyncio
+import json
 import subprocess
 import threading
 from collections.abc import AsyncGenerator
@@ -24,8 +26,14 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from drcode import merge_engine
 from drcode.models import TaskKind, TaskStatus
+from drcode.server import blocks
 from drcode.server.web import WebContext, WebHooks, make_app
-from drcode.settings import ProjectSettings, TaskIsolation
+from drcode.settings import (
+    GitPolicy,
+    ProjectSettings,
+    ProjectSettingsStore,
+    TaskIsolation,
+)
 from drcode.task_env import TaskEnvironment
 from drcode.task_manager import TaskManager
 
@@ -1114,3 +1122,239 @@ async def test_merge_file_put_validation_and_gates(
         )
         assert status == 409
         assert "no merge is in progress" in body["error"]
+
+
+# -- the project-settings surface (S1: GET/PATCH /settings) ---------------------------
+
+
+def settings_ctx_with(
+    manager: TaskManager,
+    hooks: WebHooks,
+    project_root: Path,
+    **extra: Any,
+) -> WebContext:
+    """A WebContext wired the way ``run_serve`` wires the settings
+    infrastructure: the live settings object + the atomic store over the
+    project root."""
+    store = ProjectSettingsStore(project_root)
+    return WebContext(
+        token="test-token",
+        manager=manager,
+        hooks=hooks,
+        settings=store.load(),
+        settings_store=store,
+        **extra,
+    )
+
+
+@asynccontextmanager
+async def settings_client(ctx: WebContext) -> AsyncGenerator[TestClient, None]:
+    server = TestServer(make_app(ctx))
+    client = TestClient(server)
+    await client.start_server()
+    yield client
+    await client.close()
+
+
+def seed_settings(project_root: Path, **fields: Any) -> ProjectSettings:
+    """Write the given fields into the project's settings.json (the
+    hand-edited-file path the store's load() reads)."""
+    store = ProjectSettingsStore(project_root)
+    settings = store.load()
+    for key, value in fields.items():
+        setattr(settings, key, value)
+    store.save(settings)
+    return settings
+
+
+async def test_get_settings_masks_both_secrets(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    seed_settings(project_root, github_token="gh-secret", voice_api_key="voice-secret")
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        resp = await client.get("/settings", headers=auth_headers())
+        assert resp.status == 200
+        payload = await resp.json()
+    assert payload["github_token"] == "***"
+    assert payload["voice_api_key"] == "***"
+    # The rest of the dump is untouched and complete (spot checks across
+    # the dialog groups the surface covers).
+    assert payload["task_isolation"] == "off"
+    assert payload["github_enabled"] is False
+    assert payload["notifications_enabled"] is False
+    assert "git_policy" in payload and "tester" in payload["git_policy"]
+
+
+async def test_get_settings_empty_secret_stays_empty(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        payload = await (await client.get("/settings", headers=auth_headers())).json()
+    assert payload["github_token"] == ""
+    assert payload["voice_api_key"] == ""
+
+
+async def test_patch_single_field_preserves_the_others(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    seed_settings(
+        project_root,
+        task_isolation=TaskIsolation.WORKTREE,
+        parallel_tasks=2,
+        github_repo="owner/repo",
+    )
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        resp = await client.patch(
+            "/settings",
+            headers=auth_headers(),
+            json={"parallel_tasks": 3},
+        )
+        assert resp.status == 200
+        payload = await resp.json()
+        # The patched field applied…
+        assert payload["parallel_tasks"] == 3
+        # …every other field kept its stored value.
+        assert payload["task_isolation"] == "worktree"
+        assert payload["github_repo"] == "owner/repo"
+    # And the file itself carries the merge, not a fresh defaults dump.
+    on_disk = json.loads((project_root / ".drcode" / "settings.json").read_text())
+    assert on_disk["parallel_tasks"] == 3
+    assert on_disk["task_isolation"] == "worktree"
+
+
+async def test_patch_secret_round_trip(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    """The GET→PATCH echo contract: the mask sentinel is ignored (does
+    not clobber the secret), an explicit value is written, an explicit
+    empty string clears it."""
+    seed_settings(project_root, github_token="gh-secret")
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        # The masked echo rides along a real edit — the secret survives.
+        resp = await client.patch(
+            "/settings",
+            headers=auth_headers(),
+            json={"github_token": "***", "github_enabled": True},
+        )
+        assert resp.status == 200
+        assert (await resp.json())["github_token"] == "***"
+        on_disk = json.loads((project_root / ".drcode" / "settings.json").read_text())
+        assert on_disk["github_token"] == "gh-secret"
+        assert on_disk["github_enabled"] is True
+        # An explicit new value IS written.
+        resp = await client.patch(
+            "/settings", headers=auth_headers(), json={"github_token": "new-tok"}
+        )
+        assert resp.status == 200
+        on_disk = json.loads((project_root / ".drcode" / "settings.json").read_text())
+        assert on_disk["github_token"] == "new-tok"
+        # An explicit empty string is a deliberate clear, also written.
+        resp = await client.patch(
+            "/settings", headers=auth_headers(), json={"github_token": ""}
+        )
+        assert resp.status == 200
+        on_disk = json.loads((project_root / ".drcode" / "settings.json").read_text())
+        assert on_disk["github_token"] == ""
+
+
+async def test_patch_updates_the_live_object_in_place(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    """The pipeline holds the very instance the PATCH mutates (the
+    TaskEnvironment discipline of copy_task_settings), including a
+    partial nested git_policy merge."""
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    live = ctx.settings
+    assert live is not None
+    seed_settings(project_root, max_dev_rounds=3, github_repo="owner/repo")
+    # Re-load the live object over the seeded file (the run_serve order:
+    # the store is read once at startup).
+    store = ProjectSettingsStore(project_root)
+    ctx.settings = store.load()
+    live = ctx.settings
+    async with settings_client(ctx) as client:
+        resp = await client.patch(
+            "/settings",
+            headers=auth_headers(),
+            json={"git_policy": {"tester": "push"}, "max_dev_rounds": 5},
+        )
+        assert resp.status == 200
+    assert ctx.settings is live  # the pipeline's reference still holds
+    assert live.max_dev_rounds == 5
+    assert live.github_repo == "owner/repo"  # untouched by the patch
+    assert live.git_policy.tester is GitPolicy.PUSH
+    assert live.git_policy.research is GitPolicy.LOCAL  # partial, not reset
+
+
+async def test_patch_unknown_field_is_400(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        resp = await client.patch(
+            "/settings", headers=auth_headers(), json={"paralel_tasks": 3}
+        )
+        assert resp.status == 400
+        body = await resp.json()
+        assert "paralel_tasks" in body["error"]
+    # Nothing was written.
+    assert not (project_root / ".drcode" / "settings.json").exists()
+
+
+async def test_patch_invalid_value_is_400_and_writes_nothing(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    seed_settings(project_root, github_repo="owner/repo")
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        resp = await client.patch(
+            "/settings", headers=auth_headers(), json={"task_isolation": "nope"}
+        )
+        assert resp.status == 400
+        assert "task_isolation" in (await resp.json())["error"]
+    on_disk = json.loads((project_root / ".drcode" / "settings.json").read_text())
+    assert on_disk["github_repo"] == "owner/repo"
+
+
+async def test_patch_broadcasts_settings_changed(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    hub = blocks.StreamHub()
+    ctx = settings_ctx_with(manager, hooks, project_root, stream_hub=hub)
+    async with settings_client(ctx) as client:
+        ws = await client.ws_connect("/ws", params={"token": "test-token"})
+        try:
+            resp = await client.patch(
+                "/settings",
+                headers=auth_headers(),
+                json={"notifications_enabled": True},
+            )
+            assert resp.status == 200
+            frame = await asyncio.wait_for(ws.receive_json(), timeout=5)
+        finally:
+            await ws.close()
+    assert frame["event"] == "settings_changed"
+    assert frame["origin"] == "rest"
+    # The frame carries the fresh masked dump — a second client
+    # re-renders without a follow-up GET.
+    assert frame["settings"]["notifications_enabled"] is True
+
+
+async def test_settings_without_infrastructure_is_501(
+    manager: TaskManager, hooks: WebHooks
+) -> None:
+    """A bare WebContext (no settings store wired) refuses the surface
+    instead of pretending it works."""
+    async with settings_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks)
+    ) as client:
+        resp = await client.get("/settings", headers=auth_headers())
+        assert resp.status == 501
+        resp = await client.patch(
+            "/settings", headers=auth_headers(), json={"keep_awake": False}
+        )
+        assert resp.status == 501

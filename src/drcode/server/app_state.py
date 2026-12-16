@@ -705,6 +705,8 @@ async def run_serve(project_root: Path) -> None:
         stream_hub=state.server_host.stream_hub,
         task_env=state.task_env,
         resolver=on_resolver,
+        settings=state.settings,
+        settings_store=state.settings_store,
         hooks=WebHooks(
             advance=lambda: on_loop(state._advance),
             restart_run=lambda task_id: on_loop_task(state.run_agent, task_id),

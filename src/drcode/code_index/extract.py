@@ -584,6 +584,7 @@ class SymbolExtractor:
             raw.append((node, name, kind))
             name_by_node[node.id] = (node.start_point[0], name)
         symbols: list[Symbol] = []
+        by_key: dict[tuple[str, str, int], Symbol] = {}
         for node, name, kind in raw:
             scope_parts: list[str] = []
             parent = getattr(node, "parent", None)
@@ -600,17 +601,31 @@ class SymbolExtractor:
             signature = (first_line[0].strip() if first_line else "")[
                 :SIGNATURE_MAX_CHARS
             ]
-            symbols.append(
-                Symbol(
-                    name=name,
-                    kind=kind,
-                    scope=".".join(reversed(scope_parts)),
-                    signature=signature,
-                    line=node.start_point[0] + 1,
-                    end_line=node.end_point[0] + 1,
-                    doc=_doc_of(node, src),
-                )
+            symbol = Symbol(
+                name=name,
+                kind=kind,
+                scope=".".join(reversed(scope_parts)),
+                signature=signature,
+                line=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                doc=_doc_of(node, src),
             )
+            # One definition must yield one symbol: some packs' tags
+            # queries capture the same construct twice (python ≥1.29 tags
+            # a plain method BOTH as `definition.method` and, via the
+            # generic pattern, as `definition.function` — the very same
+            # def node). Dedup per (name, scope, end_line) — two real
+            # definitions never share it; when both spellings survive,
+            # the generic `function` capture is kept (the recorded
+            # contract, and its node is the def itself, not a decorator
+            # wrapper).
+            key = (symbol.name, symbol.scope, symbol.end_line)
+            existing = by_key.get(key)
+            if existing is None or (
+                existing.kind == "method" and symbol.kind == "function"
+            ):
+                by_key[key] = symbol
+        symbols = list(by_key.values())
         return symbols
 
     def _from_kind_table(

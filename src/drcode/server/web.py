@@ -39,6 +39,13 @@ Endpoint map (§5):
                             :mod:`drcode.server.settings_api`): the
                             full masked dump / a partial in-place
                             update through the atomic settings store
+`GET|PUT /settings/models`  the project MODEL settings surface (S2,
+                            also :mod:`drcode.server.settings_api`):
+                            the per-role slots of
+                            `.drcode/drcode.json` (catalog ref /
+                            "custom" / null) plus the per-role
+                            override fields, applied through the
+                            same function the TUI dialog applies
 `/ws?token=…`               the live WS stream (epic E3,
                             :mod:`drcode.server.stream_ws`): §3 block
                             frames + view_reset + task-status events,

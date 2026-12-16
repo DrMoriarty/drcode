@@ -21,6 +21,7 @@ from ..providers import (
     CustomModelEntry,
     ModelRef,
     UserModelsStore,
+    apply_project_model_settings,
     load_project_custom_models,
     load_project_model_slots,
     set_project_custom_active,
@@ -118,20 +119,22 @@ class ModelSelectionLayer(DrCodeState):
             return  # ESC / Cancel — nothing persisted.
         model_keys_before = self._snapshot_model_keys()
         try:
-            # New/changed free-form custom models first: set_project_custom_
-            # model stores the entry AND activates it ("custom" slot).
-            for role, entry in result.customs.items():
-                set_project_custom_model(self.project_root, role, entry)
-            current_slots = load_project_model_slots(self.project_root)
-            for role, slot in result.slots.items():
-                if role in result.customs or slot == current_slots.get(role):
-                    continue  # already activated / untouched
-                if isinstance(slot, ModelRef):
-                    set_project_model(self.project_root, role, slot)
-                elif slot == "custom":
-                    set_project_custom_active(self.project_root, role)
-                else:
-                    set_project_model(self.project_root, role, None)
+            # The persistence half lives in providers.apply_project_
+            # model_settings (shared with the server's PUT /settings/
+            # models): customs stored+activated, the differing slots
+            # written, the per-role overrides merged against the STORED
+            # settings file and saved only when something changed.
+            apply_project_model_settings(
+                self.project_root,
+                self.settings,
+                self.settings_store,
+                slots=result.slots,
+                customs=result.customs,
+                role_max_tokens=result.role_max_tokens,
+                role_request_timeout=result.role_request_timeout,
+                role_reasoning_effort=result.role_reasoning_effort,
+                split_giant_prompt=result.split_giant_prompt,
+            )
         except OSError as e:
             self.notify(
                 f"Could not write the project config: {e}",
@@ -140,45 +143,6 @@ class ModelSelectionLayer(DrCodeState):
                 timeout=8,
             )
             return
-        # The per-role max_tokens overrides live in the project settings
-        # (merged against the STORED file, not just the live object — the
-        # live one may predate an external edit). The dialog edits EVERY
-        # role's max_tokens, so all keys are re-derived from the result;
-        # the request timeout is edited for the COMPACTION role only — its
-        # key alone is re-derived, hand-set timeouts of other roles (no UI
-        # for them here) must survive an Apply untouched.
-        stored = self.settings_store.load()
-        stored_tokens = dict(stored.role_max_tokens)
-        merged_tokens = dict(stored_tokens)
-        for role in AgentRole:
-            merged_tokens.pop(role.value, None)
-        for role, value in result.role_max_tokens.items():
-            merged_tokens[role.value] = value
-        stored_timeouts = dict(stored.role_request_timeout)
-        merged_timeouts = dict(stored_timeouts)
-        merged_timeouts.pop(AgentRole.COMPACTION.value, None)
-        for role, value in result.role_request_timeout.items():
-            merged_timeouts[role.value] = value
-        # The reasoning-effort overrides: the dialog edits EVERY role's
-        # effort field, so all keys are re-derived from the result (an
-        # emptied field drops the key = inherit, never an empty string).
-        stored_efforts = dict(stored.role_reasoning_effort)
-        merged_efforts = dict(stored_efforts)
-        for role in AgentRole:
-            merged_efforts.pop(role.value, None)
-        for role, value in result.role_reasoning_effort.items():
-            merged_efforts[role.value] = value
-        self.settings.role_max_tokens = merged_tokens
-        self.settings.role_request_timeout = merged_timeouts
-        self.settings.role_reasoning_effort = merged_efforts
-        self.settings.compaction_split_giant_prompt = result.split_giant_prompt
-        if (
-            merged_tokens != stored_tokens
-            or merged_timeouts != stored_timeouts
-            or merged_efforts != stored_efforts
-            or result.split_giant_prompt != stored.compaction_split_giant_prompt
-        ):
-            self.settings_store.save(self.settings)
         self.invalidate_resolved_configs()
         self._emit_manual_model_change_events(model_keys_before)
         self.refresh_connection()

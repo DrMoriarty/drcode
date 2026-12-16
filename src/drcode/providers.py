@@ -101,6 +101,7 @@ import os
 import shutil
 import ssl
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
@@ -117,7 +118,7 @@ from .config import (
     env_max_tokens_set,
 )
 from .gitignore import ensure_drcode_gitignored
-from .settings import ProjectSettingsStore
+from .settings import ProjectSettings, ProjectSettingsStore
 from .version import APP_VERSION
 
 # User-level catalog file, next to the user-level drcode.json. The
@@ -725,6 +726,111 @@ def set_project_custom_model(
     customs[role.value] = json.loads(entry.model_dump_json())
     data["custom_models"] = customs
     return _write_project_json(project_root, data)
+
+
+def apply_project_model_settings(
+    project_root: Path,
+    settings: ProjectSettings,
+    settings_store: ProjectSettingsStore,
+    *,
+    slots: Mapping[AgentRole, ModelRef | str | None] | None = None,
+    customs: Mapping[AgentRole, CustomModelEntry] | None = None,
+    role_max_tokens: Mapping[AgentRole, int] | None = None,
+    role_request_timeout: Mapping[AgentRole, int] | None = None,
+    role_reasoning_effort: Mapping[AgentRole, str] | None = None,
+    split_giant_prompt: bool | None = None,
+) -> None:
+    """Apply a "Project model settings" draft: the per-role model slots
+    and the per-role settings overrides, in the exact shape (and order)
+    the project-model-settings dialog applies them on Apply.
+
+    This is the UI-neutral half of
+    ``tui.actions_models.ModelSelectionLayer._project_model_settings_done``
+    (the TUI method keeps only its own side effects — snapshots,
+    invalidation, notifications); the server's ``PUT /settings/models``
+    is the second caller. Every argument is OPTIONAL — ``None`` means
+    "leave that group untouched" (the dialog always passes all of them;
+    a REST client may send a subset) — so the caller never needs to know
+    which of the two stores each group lives in:
+
+    - `customs`: each entry is stored AND activated
+      (:func:`set_project_custom_model` — the slot flips to "custom");
+    - `slots`: applied for every role NOT covered by `customs` and only
+      when the slot actually differs from the persisted one — a `ModelRef`
+      via :func:`set_project_model`, the ``"custom"`` string via
+      :func:`set_project_custom_active`, ``None`` clears the slot (back
+      to the user-level default). A saved custom model survives a clear
+      and can be re-activated later;
+    - `role_max_tokens` / `role_reasoning_effort`: RE-DERIVED maps — the
+      caller is expected to send EVERY role's override (as the dialog
+      does), so the stored keys of all roles are replaced by the given
+      ones (an absent role drops its key = inherit again);
+    - `role_request_timeout`: the same re-derivation for the COMPACTION
+      role only — its key alone is re-derived, hand-set timeouts of the
+      other roles (no UI anywhere) survive an apply untouched;
+    - `split_giant_prompt`: the ``compaction_split_giant_prompt`` flag.
+
+    The settings maps are merged against the STORED file (not just the
+    live object — it may predate an external edit), assigned onto the
+    LIVE `settings` instance in place (the pipeline / TaskEnvironment
+    hold the same object) and persisted only when something actually
+    changed. The project drcode.json writes go first: an OSError from
+    them (unwritable project config) propagates BEFORE any settings
+    state is touched, so the caller can refuse the whole apply atomically.
+    """
+    if customs:
+        for role, entry in customs.items():
+            set_project_custom_model(project_root, role, entry)
+    if slots:
+        current_slots = load_project_model_slots(project_root)
+        for role, slot in slots.items():
+            if role in (customs or {}) or slot == current_slots.get(role):
+                continue  # already activated / untouched
+            if isinstance(slot, ModelRef):
+                set_project_model(project_root, role, slot)
+            elif slot == "custom":
+                set_project_custom_active(project_root, role)
+            else:
+                set_project_model(project_root, role, None)
+    stored = settings_store.load()
+    merged_tokens = dict(stored.role_max_tokens)
+    merged_timeouts = dict(stored.role_request_timeout)
+    merged_efforts = dict(stored.role_reasoning_effort)
+    if role_max_tokens is not None:
+        # The dialog edits EVERY role's max_tokens, so all keys are
+        # re-derived from the given map.
+        for role in AgentRole:
+            merged_tokens.pop(role.value, None)
+        merged_tokens.update(
+            {role.value: value for role, value in role_max_tokens.items()}
+        )
+    if role_request_timeout is not None:
+        merged_timeouts.pop(AgentRole.COMPACTION.value, None)
+        merged_timeouts.update(
+            {role.value: value for role, value in role_request_timeout.items()}
+        )
+    if role_reasoning_effort is not None:
+        for role in AgentRole:
+            merged_efforts.pop(role.value, None)
+        merged_efforts.update(
+            {role.value: value for role, value in role_reasoning_effort.items()}
+        )
+    settings.role_max_tokens = merged_tokens
+    settings.role_request_timeout = merged_timeouts
+    settings.role_reasoning_effort = merged_efforts
+    split_changed = (
+        split_giant_prompt is not None
+        and split_giant_prompt != stored.compaction_split_giant_prompt
+    )
+    if split_giant_prompt is not None:
+        settings.compaction_split_giant_prompt = split_giant_prompt
+    if (
+        merged_tokens != stored.role_max_tokens
+        or merged_timeouts != stored.role_request_timeout
+        or merged_efforts != stored.role_reasoning_effort
+        or split_changed
+    ):
+        settings_store.save(settings)
 
 
 # -- user-level catalog store -------------------------------------------------

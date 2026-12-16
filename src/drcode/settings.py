@@ -1752,6 +1752,12 @@ class ProjectSettingsStore:
     def __init__(self, project_root: Path) -> None:
         self.path = project_root / ".drcode" / "settings.json"
 
+    @property
+    def project_root(self) -> Path:
+        """The project root the store was built over (``path``'s
+        grandparent — the store owns ``<root>/.drcode/settings.json``)."""
+        return self.path.parent.parent
+
     def load(self) -> ProjectSettings:
         """Load the project settings; a missing/corrupted file (bad JSON,
         binary content, a ValidationError) degrades to the DEFAULTS —

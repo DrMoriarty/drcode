@@ -1358,3 +1358,355 @@ async def test_settings_without_infrastructure_is_501(
             "/settings", headers=auth_headers(), json={"keep_awake": False}
         )
         assert resp.status == 501
+
+
+# -- the project model settings (S2: GET|PUT /settings/models) ------------------------
+
+
+def project_config(project_root: Path) -> dict[str, Any]:
+    """The raw `.drcode/drcode.json` (the file the model slots live in)."""
+    path = project_root / ".drcode" / "drcode.json"
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text())
+
+
+async def test_models_get_initial_state_is_all_unset(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        resp = await client.get("/settings/models", headers=auth_headers())
+        assert resp.status == 200
+        payload = await resp.json()
+    # Every role present, every slot null (= user default), no customs,
+    # no overrides — the full tri-state projection.
+    assert set(payload["slots"]) == {
+        "coding",
+        "research",
+        "tester",
+        "compaction",
+        "resolver",
+        "subagent",
+    }
+    assert all(slot is None for slot in payload["slots"].values())
+    assert payload["customs"] == {}
+    assert payload["role_max_tokens"] == {}
+    assert payload["role_request_timeout"] == {}
+    assert payload["role_reasoning_effort"] == {}
+    assert payload["split_giant_prompt"] is False
+
+
+async def test_models_put_round_trip_slot_custom_custom_active(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    """The tri-state cycle of one role through PUT: a named catalog
+    slot → a custom model (stored AND activated) → back to a named
+    slot → re-activation of the saved custom model — each step landing
+    in `.drcode/drcode.json` exactly as the TUI dialog's Apply would."""
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        # 1. A named catalog slot.
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={"slots": {"coding": {"provider": "acme", "model": "big-1"}}},
+        )
+        assert resp.status == 200
+        assert (await resp.json())["slots"]["coding"] == {
+            "provider": "acme",
+            "model": "big-1",
+        }
+        assert project_config(project_root)["models"] == {"coding": "acme/big-1"}
+        # 2. A custom model: the entry is stored and the slot flips to
+        # "custom" in one apply (the set_project_custom_model semantics).
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={
+                "customs": {
+                    "coding": {
+                        "model": "local-7b",
+                        "base_url": "http://localhost:8080/v1",
+                        "api_key": "sk-real-secret",
+                        "max_context_tokens": 131072,
+                    }
+                }
+            },
+        )
+        assert resp.status == 200
+        assert (await resp.json())["slots"]["coding"] == "custom"
+        disk = project_config(project_root)
+        assert disk["models"]["coding"] == "custom"
+        assert disk["custom_models"]["coding"]["model"] == "local-7b"
+        # 3. Back to a named slot — the custom entry survives untouched.
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={"slots": {"coding": "acme/small-2"}},
+        )
+        assert resp.status == 200
+        disk = project_config(project_root)
+        assert disk["models"]["coding"] == "acme/small-2"
+        assert disk["custom_models"]["coding"]["model"] == "local-7b"
+        # 4. Custom-active: only the slot flips back ("custom"), no
+        # re-entry of the connection details.
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={"slots": {"coding": "custom"}},
+        )
+        assert resp.status == 200
+        disk = project_config(project_root)
+        assert disk["models"]["coding"] == "custom"
+        assert disk["custom_models"]["coding"]["model"] == "local-7b"
+
+
+async def test_models_put_clear_slot_restores_user_default(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={"slots": {"tester": {"provider": "acme", "model": "t-1"}}},
+        )
+        assert resp.status == 200
+        assert project_config(project_root)["models"]["tester"] == "acme/t-1"
+        # null clears the project override…
+        resp = await client.put(
+            "/settings/models", headers=auth_headers(), json={"slots": {"tester": None}}
+        )
+        assert resp.status == 200
+        # …and the "no non-null slots → drop the key" invariant holds.
+        assert "models" not in project_config(project_root)
+
+
+async def test_models_put_role_fields_survive_a_slot_only_put(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    """The override fields are ordinary ProjectSettings fields: a PUT
+    that does not carry them (a slot-only edit) must leave them alone;
+    a PUT that DOES carry a map replaces it wholesale (the dialog's
+    re-derivation semantics — a role missing from the map drops its
+    override = inherit again)."""
+    seed_settings(
+        project_root,
+        role_max_tokens={"tester": 16384, "coding": 8192},
+        role_reasoning_effort={"coding": "high"},
+        compaction_split_giant_prompt=True,
+    )
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={"slots": {"coding": {"provider": "acme", "model": "big-1"}}},
+        )
+        assert resp.status == 200
+        payload = await resp.json()
+        assert payload["role_max_tokens"] == {"tester": 16384, "coding": 8192}
+        assert payload["role_reasoning_effort"] == {"coding": "high"}
+        assert payload["split_giant_prompt"] is True
+        on_disk = json.loads((project_root / ".drcode" / "settings.json").read_text())
+        assert on_disk["role_max_tokens"] == {"tester": 16384, "coding": 8192}
+        # A map present in the body REPLACES the stored one wholesale.
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={"role_max_tokens": {"tester": 32768}},
+        )
+        assert resp.status == 200
+        payload = await resp.json()
+        assert payload["role_max_tokens"] == {"tester": 32768}
+        assert payload["role_request_timeout"] == {}
+        on_disk = json.loads((project_root / ".drcode" / "settings.json").read_text())
+        assert on_disk["role_max_tokens"] == {"tester": 32768}
+        assert on_disk["compaction_split_giant_prompt"] is True
+
+
+async def test_models_put_role_fields_apply_live_and_round_trip(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    """The full role-field PUT: tokens, compaction timeout, efforts and
+    the split flag land in the LIVE settings object and persist; the
+    GET dump echoes them back."""
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    live = ctx.settings
+    assert live is not None
+    async with settings_client(ctx) as client:
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={
+                "role_max_tokens": {"tester": 16384},
+                "role_request_timeout": {"compaction": 900},
+                "role_reasoning_effort": {"coding": "off", "tester": "low"},
+                "split_giant_prompt": True,
+            },
+        )
+        assert resp.status == 200
+        payload = await resp.json()
+        assert payload["role_max_tokens"] == {"tester": 16384}
+        assert payload["role_request_timeout"] == {"compaction": 900}
+        assert payload["role_reasoning_effort"] == {"coding": "off", "tester": "low"}
+        assert payload["split_giant_prompt"] is True
+    assert live.role_max_tokens == {"tester": 16384}
+    assert live.role_request_timeout == {"compaction": 900}
+    assert live.role_reasoning_effort == {"coding": "off", "tester": "low"}
+    assert live.compaction_split_giant_prompt is True
+    on_disk = json.loads((project_root / ".drcode" / "settings.json").read_text())
+    assert on_disk["role_request_timeout"] == {"compaction": 900}
+
+
+async def test_models_custom_api_key_mask_round_trip(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    """The custom entry's api_key follows the settings-secret sentinel
+    discipline: masked on GET, the mask ignored on PUT, an explicit
+    value written, an explicit empty string a clear."""
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={
+                "customs": {
+                    "tester": {
+                        "model": "local-t",
+                        "base_url": "http://localhost:8080/v1",
+                        "api_key": "sk-stored",
+                    }
+                }
+            },
+        )
+        assert resp.status == 200
+        assert (await resp.json())["customs"]["tester"]["api_key"] == "***"
+        # The masked echo does not clobber the key…
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={
+                "customs": {
+                    "tester": {
+                        "model": "local-t2",
+                        "base_url": "http://localhost:8080/v1",
+                        "api_key": "***",
+                    }
+                }
+            },
+        )
+        assert resp.status == 200
+        on_disk = project_config(project_root)
+        assert on_disk["custom_models"]["tester"]["api_key"] == "sk-stored"
+        assert on_disk["custom_models"]["tester"]["model"] == "local-t2"
+        # …an explicit new value IS written, an empty string IS a clear.
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={
+                "customs": {
+                    "tester": {
+                        "model": "local-t2",
+                        "base_url": "http://localhost:8080/v1",
+                        "api_key": "sk-new",
+                    }
+                }
+            },
+        )
+        assert resp.status == 200
+        assert (
+            project_config(project_root)["custom_models"]["tester"]["api_key"]
+            == "sk-new"
+        )
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={
+                "customs": {
+                    "tester": {
+                        "model": "local-t2",
+                        "base_url": "http://localhost:8080/v1",
+                        "api_key": "",
+                    }
+                }
+            },
+        )
+        assert resp.status == 200
+        assert project_config(project_root)["custom_models"]["tester"]["api_key"] == ""
+
+
+async def test_models_put_invalid_body_is_400_and_writes_nothing(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    bad_bodies: list[dict[str, Any]] = [
+        {"unknown_key": True},
+        {"slots": {"not-a-role": "acme/m"}},
+        {"slots": {"coding": "no-slash"}},
+        {"slots": {"coding": {"provider": "", "model": "m"}}},
+        {"slots": {"coding": 42}},
+        {"customs": {"coding": {"model": "m"}}},  # base_url missing
+        {"role_max_tokens": {"coding": 0}},
+        {"role_max_tokens": {"coding": True}},
+        {"role_max_tokens": {"coding": "16384"}},
+        {"role_request_timeout": {"tester": 900}},  # compaction only
+        {"role_reasoning_effort": {"coding": "maximum"}},
+        {"split_giant_prompt": "yes"},
+    ]
+    async with settings_client(ctx) as client:
+        for body in bad_bodies:
+            resp = await client.put(
+                "/settings/models", headers=auth_headers(), json=body
+            )
+            assert resp.status == 400, body
+    # Nothing was written by any of the refused bodies.
+    assert not (project_root / ".drcode" / "drcode.json").exists()
+    assert not (project_root / ".drcode" / "settings.json").exists()
+
+
+async def test_models_put_broadcasts_settings_changed(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    hub = blocks.StreamHub()
+    ctx = settings_ctx_with(manager, hooks, project_root, stream_hub=hub)
+    async with settings_client(ctx) as client:
+        ws = await client.ws_connect("/ws", params={"token": "test-token"})
+        try:
+            resp = await client.put(
+                "/settings/models",
+                headers=auth_headers(),
+                json={
+                    "slots": {"coding": {"provider": "acme", "model": "big-1"}},
+                    "role_max_tokens": {"tester": 16384},
+                },
+            )
+            assert resp.status == 200
+            frame = await asyncio.wait_for(ws.receive_json(), timeout=5)
+        finally:
+            await ws.close()
+    assert frame["event"] == "settings_changed"
+    assert frame["origin"] == "rest"
+    # Both projections ride along: the masked settings dump (the role
+    # override fields live there) and the models projection (the slots).
+    assert frame["settings"]["role_max_tokens"] == {"tester": 16384}
+    assert frame["models"]["slots"]["coding"] == {"provider": "acme", "model": "big-1"}
+
+
+async def test_models_without_infrastructure_is_501(
+    manager: TaskManager, hooks: WebHooks
+) -> None:
+    """A bare WebContext (no settings store wired) refuses the models
+    surface like the /settings one."""
+    async with settings_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks)
+    ) as client:
+        resp = await client.get("/settings/models", headers=auth_headers())
+        assert resp.status == 501
+        resp = await client.put(
+            "/settings/models",
+            headers=auth_headers(),
+            json={"slots": {"coding": None}},
+        )
+        assert resp.status == 501

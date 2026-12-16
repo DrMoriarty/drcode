@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from textual.widgets import Input, RadioButton, RadioSet, Select, Static
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Button, Input, RadioButton, RadioSet, Select, Static
 
 from drcode.agent import ModelFetchError
 from drcode.providers import (
@@ -332,6 +333,51 @@ async def test_wizard_escape_saves_nothing(project_root: Path) -> None:
         await pilot.pause()
     assert not _user_catalog_path().exists()
     assert not (project_root / ".drcode" / "drcode.json").exists()
+
+
+# -- button layout standard ----------------------------------------------------
+#
+# Both action rows follow the #mc-btn-col standard from
+# model_setup_app.py: a vertical button column aligned to the right,
+# one blank row between the buttons, the primary button at the bottom.
+
+
+async def test_wizard_button_columns_layout(project_root: Path) -> None:
+    app = DrCodeApp(project_root)
+    async with app.run_test(size=(100, 46)) as pilot:
+        await pilot.pause()
+        wizard = app.screen
+        assert isinstance(wizard, FirstSetupWizard)
+        dialog = wizard.query_one("#wiz-dialog")
+
+        # The provider-step actions: a vertical column, "Continue
+        # without check" above the primary Check, one blank row between
+        # them, right-aligned inside the dialog.
+        assert isinstance(wizard.query_one("#wiz-actions"), Vertical)
+        skip = wizard.query_one("#ws-skip", Button)
+        check = wizard.query_one("#ws-check", Button)
+        assert check.variant == "primary"
+        assert skip.region.x == check.region.x
+        assert check.region.y == skip.region.y + skip.region.height + 1
+        assert check.region.right > dialog.region.right // 2
+
+        # The nav row: the hint on the left, the Back/Next column on the
+        # right; Next (primary) is the bottom button and sits at the
+        # dialog's bottom edge (within one row — border/padding
+        # accounting).
+        assert isinstance(wizard.query_one("#wiz-nav"), Horizontal)
+        assert isinstance(wizard.query_one("#wiz-btn-col"), Vertical)
+        back = wizard.query_one("#wiz-back", Button)
+        nxt = wizard.query_one("#wiz-next", Button)
+        wizard._show_step("provider", back_target="quick")
+        await pilot.pause()
+        assert back.visible
+        assert nxt.variant == "primary"
+        assert back.region.x == nxt.region.x
+        assert nxt.region.y == back.region.y + back.region.height + 1
+        assert abs(nxt.region.bottom - dialog.content_region.bottom) <= 1
+        # The hint stays on the left of the column.
+        assert wizard.query_one("#wiz-hint", Static).region.x < back.region.x
 
 
 # -- persistence contract ------------------------------------------------------

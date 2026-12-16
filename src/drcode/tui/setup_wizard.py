@@ -255,18 +255,32 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
         color: $text-muted;
     }
     #wiz-status.error { color: $error; }
+    /* The nav row: the grey esc-hint stretches on the left, the
+       Back/Next column sits on the right — the #mc-btn-col standard
+       from model_setup_app.py (vertical column, right-aligned, one
+       blank row between the buttons, the primary at the bottom). */
     #wiz-nav {
         height: auto;
         margin-top: 1;
     }
-    #wiz-back { width: auto; display: none; }
+    #wiz-back { display: none; }
     #wiz-back.visible { display: block; }
-    #wiz-next { width: auto; }
+    #wiz-btn-col {
+        width: auto;
+        height: auto;
+        margin-left: 1;
+    }
+    /* Equal-width buttons: an explicit 16-cell width matches the
+       "Apply" label. `1fr` does NOT work here — inside the auto-width
+       column it resolves against the row's width and absorbs it (see
+       the #mc-btn-col comment in model_setup_app.py). */
+    #wiz-btn-col Button { min-width: 0; width: 16; }
+    #wiz-btn-col #wiz-next { margin-top: 1; }
     #wiz-hint {
         width: 1fr;
-        padding: 1 0 0 1;
+        height: auto;
+        padding: 1 1 0 1;
         color: $text-disabled;
-        text-align: right;
     }
     #wiz-quick-models { height: auto; max-height: 10; margin-bottom: 1; }
     .wiz-role-row { height: auto; margin-bottom: 0; }
@@ -279,8 +293,17 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
         overflow-y: auto;
         color: $text;
     }
-    #wiz-actions { height: auto; margin-top: 1; }
-    #wiz-actions Button { margin-right: 1; }
+    /* The provider-step action column — same standard as #wiz-nav:
+       right-aligned vertical stack, "Continue without check" above the
+       primary Check. The explicit 24-cell width matches the wider
+       "Continue without check" label (22 chars + 2 padding). */
+    #wiz-actions {
+        height: auto;
+        margin-top: 1;
+        align-horizontal: right;
+    }
+    #wiz-actions Button { min-width: 0; width: 24; }
+    #wiz-actions #ws-check { margin-top: 1; }
     """
 
     def __init__(self, project_root: Path) -> None:
@@ -343,13 +366,16 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
                             classes="wiz-label wiz-opt",
                         )
                         yield Input(str(0), id="ws-parallel")
-                    with Horizontal(id="wiz-actions"):
-                        yield Button("Check", variant="primary", id="ws-check")
+                    # The action column (the #mc-btn-col standard): a
+                    # vertical stack on the right, the primary Check at
+                    # the bottom.
+                    with Vertical(id="wiz-actions"):
                         yield Button(
                             "Continue without check",
                             variant="default",
                             id="ws-skip",
                         )
+                        yield Button("Check", variant="primary", id="ws-check")
                 with Vertical(classes="wiz-step", id="wiz-step-mode"):
                     yield Static(
                         "The model list was fetched from the endpoint. Pick how "
@@ -417,12 +443,16 @@ class FirstSetupWizard(ModalScreen[FirstSetupResult | None]):
                     yield Static("", id="wiz-summary")
             yield Static("", id="wiz-status")
             with Horizontal(id="wiz-nav"):
-                yield Button("Back", id="wiz-back")
-                yield Button("Next", variant="primary", id="wiz-next")
                 yield Static(
                     "esc — work without a model (ask again next start)",
                     id="wiz-hint",
                 )
+                # The nav column (the #mc-btn-col standard): Back above,
+                # the primary Next/Apply at the bottom, pinned to the
+                # dialog's bottom edge.
+                with Vertical(id="wiz-btn-col"):
+                    yield Button("Back", id="wiz-back")
+                    yield Button("Next", variant="primary", id="wiz-next")
 
     def on_mount(self) -> None:
         self._show_step(_STEPS_PROVIDER)

@@ -78,7 +78,7 @@ def _report_lines(report: CtxReport, width: int = _DEFAULT_WIDTH) -> list[str]:
     out: list[str] = [
         (
             f"[bold $accent]{literal(report.title)}[/]"
-            f" [dim]model: {literal(report.model) or '—'}[/]"
+            f" [dim]model (at run): {literal(report.model) or '—'}[/]"
         )
     ]
     if report.exact_tokens is not None:

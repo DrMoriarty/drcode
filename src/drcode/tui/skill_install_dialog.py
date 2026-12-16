@@ -103,8 +103,6 @@ class SkillInstallDialog(ModalScreen[bool]):
     #si-title { text-style: bold; margin-bottom: 1; }
     #si-url { margin-bottom: 1; }
     #si-scope { width: 1fr; margin-bottom: 1; }
-    #si-row-plan { height: auto; margin-bottom: 1; }
-    #si-row-plan Button { width: auto; margin-right: 1; }
     #si-progress { display: none; height: auto; margin-bottom: 1; }
     #si-progress #si-spinner { width: auto; height: 1; margin-right: 1; }
     #si-progress #si-elapsed { width: 1fr; color: $text-muted; }
@@ -123,8 +121,20 @@ class SkillInstallDialog(ModalScreen[bool]):
         height: auto;
         margin-bottom: 1;
     }
-    #si-buttons { height: auto; }
-    #si-buttons Button { width: auto; margin-right: 1; }
+    /* The single action column in the footer, right-aligned (mirrors
+       #mc-btn-col): one blank line between the rows, the primary Install
+       at the very bottom. */
+    #si-buttons {
+        height: auto;
+        align-horizontal: right;
+    }
+    /* Equal-width buttons: an explicit 12-cell width matches the wider
+       "Fetch plan" label (10 chars + 2 padding). `1fr` does NOT work
+       here — inside the column it resolves against the dialog's width,
+       stretching every button across the whole row. */
+    #si-buttons Button { min-width: 0; width: 12; }
+    #si-buttons #si-close,
+    #si-buttons #si-install { margin-top: 1; }
     """
 
     def __init__(self, project_root: Path) -> None:
@@ -146,19 +156,24 @@ class SkillInstallDialog(ModalScreen[bool]):
             yield Select(
                 SCOPE_OPTIONS, value="project", allow_blank=False, id="si-scope"
             )
-            with Horizontal(id="si-row-plan"):
-                yield Button("Fetch plan", id="si-plan", variant="default")
             with Horizontal(id="si-progress"):
                 yield LoadingIndicator(id="si-spinner")
                 yield Static("", id="si-elapsed")
             yield Static("", id="si-message")
             yield Static("", id="si-plan-body")
             yield Checkbox("Replace existing folders", id="si-replace")
-            with Horizontal(id="si-buttons"):
+            # The single action column (mirrors #mc-btn-col in the model
+            # catalog dialog): every button of the dialog lives here,
+            # right-aligned, one blank line apart — the primary Install
+            # is the bottom-most button, pinned to the dialog's bottom
+            # edge (the column is the last child of the auto-height
+            # dialog). Order top→down: Fetch plan → Close → Install.
+            with Vertical(id="si-buttons"):
+                yield Button("Fetch plan", id="si-plan", variant="default")
+                yield Button("Close", id="si-close")
                 yield Button(
                     "Install", variant="primary", id="si-install", disabled=True
                 )
-                yield Button("Close", id="si-close")
 
     def action_cancel(self) -> None:
         self._stop_progress()

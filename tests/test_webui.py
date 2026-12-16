@@ -40,6 +40,16 @@ Four layers are verified:
   ones): the requests hit the right method/path with the right body,
   every response summary merges back into the panel, and a failed
   mutation (400/409) degrades into an error toast — never an exception.
+
+- **Confirm dialog (destructive lifecycle ops)** — cancel and mark done
+  abort the task's active run on the server, so their buttons go through
+  a modal confirm (``askConfirm``/``confirmResolve`` over the
+  ``#confirm-layer`` skeleton of ``index.html``): opening the dialog
+  sends NOTHING, only an explicit confirm issues the deferred POST, and
+  Escape (a document keydown wired by ``wireForms``) plus the cancel
+  button close it without any request. The same node harness drives the
+  real wiring — clicks and keys are dispatched against the listeners
+  the exported ``wireForms`` attaches.
 """
 
 from __future__ import annotations
@@ -141,6 +151,11 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-deps-list"',
         'id="task-dep-add"',
         'id="task-dep-add-btn"',
+        # the confirm-dialog layer over the destructive lifecycle ops
+        'id="confirm-layer"',
+        'id="confirm-text"',
+        'id="confirm-ok"',
+        'id="confirm-cancel"',
     ):
         assert marker in body, marker
 
@@ -161,6 +176,9 @@ async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None
         "setDeps",
         "addDep",
         "removeDep",
+        "askConfirm",
+        "confirmResolve",
+        "wireForms",
         "renderTasks",
         "task_status",
     ):
@@ -179,7 +197,9 @@ global.window = global;
 // A minimal DOM: exactly the element surface drcode/webui/app.js uses
 // (createElement / appendChild / removeChild / className / textContent /
 // children / parentNode, plus free-form properties for the W2 `.action`
-// op stamps) — enough to assert on the rendered tree.
+// op stamps) — enough to assert on the rendered tree. Event listeners
+// (addEventListener + a manual dispatch) exist ONLY for the confirm
+// dialog wiring the harness attaches through the exported wireForms.
 class El {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
@@ -187,6 +207,7 @@ class El {
     this.parentNode = null;
     this._cls = "";
     this._text = "";
+    this._listeners = {};
   }
   get className() { return this._cls; }
   set className(v) { this._cls = String(v); }
@@ -204,6 +225,15 @@ class El {
     c.parentNode = null;
     return c;
   }
+  addEventListener(type, fn) {
+    (this._listeners[type] = this._listeners[type] || []).push(fn);
+  }
+  fire(type, ev) {
+    ev = ev || {};
+    ev.target = ev.target || this;
+    ev.preventDefault = ev.preventDefault || (() => {});
+    (this._listeners[type] || []).forEach((fn) => fn(ev));
+  }
 }
 
 const els = {
@@ -218,10 +248,22 @@ const els = {
   "task-deps": new El("div"),
   "task-deps-list": new El("ul"),
   "task-dep-add": new El("select"),
+  "task-done": new El("button"),
+  // the confirm-dialog layer (index.html skeleton; the static `hidden`
+  // attribute starts it closed, exactly like the served page)
+  "confirm-layer": Object.assign(new El("div"), { hidden: true }),
+  "confirm-text": new El("p"),
+  "confirm-ok": new El("button"),
+  "confirm-cancel": new El("button"),
 };
+
+const docListeners = {};
 global.document = {
   getElementById: (id) => els[id] || null,
   createElement: (tag) => new El(tag),
+  addEventListener: (type, fn) => {
+    (docListeners[type] = docListeners[type] || []).push(fn);
+  },
 };
 
 const app = require(process.argv[2]);
@@ -250,6 +292,9 @@ async function transport(method, path, body) {
   return { status: 404, json: { error: "no route" } };
 }
 const rest = app.restClient(transport);
+// Every wired handler may kick off async REST work — one macrotask
+// flushes the whole microtask chain before the next step observes it.
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 // REST control ops take (state, rest, …); the pure state ops of the
 // panel (selection, summary merge) take (state, …).
 const STATE_OPS = { selectTask: true, mergeTask: true };
@@ -269,6 +314,29 @@ for (const step of seq) {
     } else {
       await app[o.op](st, rest, ...(o.args || []));
     }
+  } else if (step.click !== undefined) {
+    // A click on one of the static wired elements (confirm buttons,
+    // the selected-task ops…). The handler may kick off an async REST
+    // op — flush the microtask chain before the next step.
+    els[step.click].fire("click");
+    await tick();
+  } else if (step.clickRow !== undefined) {
+    // A click on a per-row op button of the task list: the handler sits
+    // on #tasks and walks `.action` up from e.target (the same walk the
+    // real browser does).
+    let found = null;
+    (function walk(node) {
+      if (found) { return; }
+      if (node.action && node.action.op === step.clickRow) { found = node; return; }
+      node.children.forEach(walk);
+    })(els.tasks);
+    if (found) { els.tasks.fire("click", { target: found }); }
+    await tick();
+  } else if (step.key !== undefined) {
+    (docListeners.keydown || []).forEach((fn) =>
+      fn({ key: step.key, preventDefault() {} })
+    );
+    await tick();
   }
 }
 
@@ -295,11 +363,16 @@ process.stdout.write(JSON.stringify({
   depsVisible: els["task-deps"].className,
   deps: dump(els["task-deps-list"]),
   depAddOptions: dump(els["task-dep-add"]).children,
+  confirm: {
+    visible: !els["confirm-layer"].hidden,
+    text: els["confirm-text"].textContent,
+  },
   toasts: dump(els.toasts).children,
   state: {
     task: st.task,
     epoch: st.epoch,
     selected: st.selected,
+    confirm: st.confirm,
     blocks: st.blocks.map((b) => ({
       id: b.id, kind: b.kind, text: b.text,
       begun: b.begun, finished: b.finished, thinking: b.thinking,
@@ -1326,3 +1399,224 @@ async def test_deps_cycle_conflict_degrades_to_error_toast(
     assert toast["class"] == "toast error"
     assert toast["children"][0]["text"] == "deps failed"
     assert toast["children"][1]["text"] == "dependency cycle: t1 → t2 → t1"
+
+
+# -- confirm dialog over the destructive lifecycle ops --------------------------------
+
+
+@requires_node
+async def test_cancel_button_opens_confirm_without_post(tmp_path: Path) -> None:
+    # The contract: the cancel button (a destructive op -- it aborts the
+    # active run on the server) opens the modal confirm and sends
+    # NOTHING; no POST /cancel exists before an explicit confirm.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/cancel$",
+                json_={"task": task_summary_payload("t1", status="completed")},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"clickRow": "cancel"},
+        ],
+    )
+    assert [c["method"] for c in dom["calls"]] == ["GET"]
+    assert dom["confirm"]["visible"] is True
+    assert (
+        dom["confirm"]["text"] == "Cancel task #t1 (Alpha)? This aborts its active run"
+    )
+    assert dom["state"]["confirm"] == {"kind": "cancel", "task": "t1"}
+    assert dom["toasts"] == []  # nothing happened yet
+
+
+@requires_node
+async def test_cancel_confirm_sends_post_and_merges(tmp_path: Path) -> None:
+    # Only the dialog's confirm button issues the deferred POST; the
+    # response summary merges into the panel and the dialog closes.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/cancel$",
+                json_={
+                    "task": task_summary_payload(
+                        "t1", title="Alpha", status="completed", cancelled=True
+                    )
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"clickRow": "cancel"},
+            {"click": "confirm-ok"},
+        ],
+    )
+    cancel_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert cancel_calls == [
+        {"method": "POST", "path": "/tasks/t1/cancel", "body": None}
+    ]
+    assert dom["state"]["tasks"][0]["status"] == "completed"
+    assert dom["state"]["tasks"][0]["cancelled"] is True
+    assert dom["confirm"]["visible"] is False
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "task cancelled"
+
+
+@requires_node
+async def test_confirm_dialog_escape_and_cancel_close_without_action(
+    tmp_path: Path,
+) -> None:
+    # Escape closes the dialog without any request (wired as a document
+    # keydown); other keys leave it open, the cancel button dismisses
+    # too, and a late confirm click after a dismissal sends nothing.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/cancel$",
+                json_={"task": task_summary_payload("t1", status="completed")},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"clickRow": "cancel"},
+            {"key": "Enter"},  # not the dismiss key -- dialog stays open
+            {"key": "Escape"},
+            {"clickRow": "cancel"},  # reopen...
+            {"click": "confirm-cancel"},  # ...and dismiss with the button
+            {"click": "confirm-ok"},  # late confirm on a closed dialog
+        ],
+    )
+    assert [c["method"] for c in dom["calls"]] == ["GET"]
+    assert dom["confirm"]["visible"] is False
+    assert dom["state"]["confirm"] is None
+    assert dom["toasts"] == []
+
+
+@requires_node
+async def test_done_button_opens_confirm_without_post(tmp_path: Path) -> None:
+    # Mark done aborts the active run too (the task goes to testing) --
+    # the same gate: the #task-done button opens the dialog, sends
+    # nothing.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/done$",
+                json_={"task": task_summary_payload("t1", status="testing")},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "task-done"},
+        ],
+    )
+    assert [c["method"] for c in dom["calls"]] == ["GET"]
+    assert dom["confirm"]["visible"] is True
+    assert (
+        dom["confirm"]["text"]
+        == "Mark task #t1 (Alpha) done? Its active run will be aborted"
+    )
+    assert dom["state"]["confirm"] == {"kind": "done", "task": "t1"}
+
+
+@requires_node
+async def test_done_confirm_sends_post_and_merges(tmp_path: Path) -> None:
+    # Escape dismissed the first attempt; the second confirm issues
+    # exactly one deferred POST /tasks/{id}/done.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/done$",
+                json_={
+                    "task": task_summary_payload("t1", title="Alpha", status="testing")
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "task-done"},
+            {"key": "Escape"},
+            {"click": "task-done"},
+            {"click": "confirm-ok"},
+        ],
+    )
+    done_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert done_calls == [{"method": "POST", "path": "/tasks/t1/done", "body": None}]
+    assert dom["state"]["tasks"][0]["status"] == "testing"
+    assert dom["confirm"]["visible"] is False
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "task done"
+
+
+@requires_node
+async def test_hold_stays_instant_and_ignores_confirm(tmp_path: Path) -> None:
+    # hold/resume and input are reversible -- no dialog, the POST goes
+    # out immediately even while a confirm dialog happens to be open
+    # for another op.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/hold$",
+                json_={"task": task_summary_payload("t1", status="hold", hold=True)},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"clickRow": "cancel"},  # dialog open...
+            {"op": {"op": "setHold", "args": ["t1", True]}},  # ...hold still instant
+        ],
+    )
+    hold_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert hold_calls == [
+        {"method": "POST", "path": "/tasks/t1/hold", "body": {"on": True}}
+    ]
+    assert dom["confirm"]["visible"] is True  # untouched pending dialog

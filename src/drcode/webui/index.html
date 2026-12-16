@@ -61,6 +61,16 @@
   </aside>
   <main id="timeline" aria-live="polite"></main>
   <div id="toasts"></div>
+  <div id="confirm-layer" hidden>
+    <div class="confirm-backdrop"></div>
+    <div class="confirm-box" role="dialog" aria-modal="true" aria-labelledby="confirm-text">
+      <p id="confirm-text"></p>
+      <div class="confirm-actions">
+        <button id="confirm-cancel" type="button">cancel</button>
+        <button id="confirm-ok" type="button">confirm</button>
+      </div>
+    </div>
+  </div>
 </div>
 <script>
 /* Boot shim. The serve transport authenticates EVERY request (bearer

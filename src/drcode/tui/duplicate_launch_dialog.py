@@ -106,8 +106,15 @@ class DuplicateLaunchDialog(ModalScreen[LaunchChoice]):
     #dl-title { text-style: bold; margin-bottom: 1; }
     #dl-body { height: auto; margin-bottom: 1; }
     #dl-warning { height: auto; color: $warning; margin-bottom: 1; }
-    #dl-buttons { height: auto; }
-    #dl-buttons Button { width: auto; margin-right: 1; }
+    # The action footer, in the standard layout (cf. #mc-btn-col in
+    # model_setup_app.py): a vertical button column pushed to the right,
+    # one blank line between the buttons — Kill on top, then Start anyway,
+    # and the primary Exit at the very bottom.
+    #dl-buttons { height: auto; align-horizontal: right; }
+    #dl-btn-col { width: auto; height: auto; margin-left: 1; }
+    #dl-btn-col Button { width: auto; min-width: 0; margin: 0; }
+    #dl-btn-col #dl-anyway, #dl-btn-col #dl-exit { margin-top: 1; }
+    #dl-btn-col.no-kill #dl-anyway { margin-top: 0; }
     """
 
     def __init__(self, info: InstanceInfo, *, allow_kill: bool | None = None) -> None:
@@ -135,15 +142,20 @@ class DuplicateLaunchDialog(ModalScreen[LaunchChoice]):
                     "currently running.",
                     id="dl-warning",
                 )
-            with Horizontal(id="dl-buttons"):
-                yield Button("Exit", variant="primary", id="dl-exit")
-                yield Button("Start anyway", id="dl-anyway")
+            with (
+                Horizontal(id="dl-buttons"),
+                Vertical(
+                    id="dl-btn-col", classes="" if self._allow_kill else "no-kill"
+                ),
+            ):
                 if self._allow_kill:
                     yield Button(
                         "Kill the previous copy and open here",
                         variant="error",
                         id="dl-kill",
                     )
+                yield Button("Start anyway", id="dl-anyway")
+                yield Button("Exit", variant="primary", id="dl-exit")
 
     def on_mount(self) -> None:
         self.query_one("#dl-exit", Button).focus()

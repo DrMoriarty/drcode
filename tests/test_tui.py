@@ -2885,6 +2885,50 @@ async def test_setup_dialog_condition_skips_dialog_with_env(
         assert not isinstance(app.screen, ModelSetupDialog)
 
 
+async def test_setup_dialog_footer_button_column(app: DrCodeApp) -> None:
+    """The action footer follows the ModelCatalogScreen standard
+    (#mc-btn-col): a right-aligned vertical column docked to the dialog's
+    bottom — the esc-hint above Save, one blank row between them, Save
+    the bottom-most widget pressed against the bottom of the window.
+    Focus/Enter semantics are untouched (the first field keeps focus)."""
+    from textual.containers import Horizontal, Vertical
+    from textual.widgets import Button, Input, Static
+
+    dialog = ModelSetupDialog()
+    async with app.run_test(size=(100, 50)) as pilot:
+        await app.push_screen(dialog)
+        await pilot.pause()
+        assert app.screen is dialog
+
+        foot = dialog.query_one("#sd-buttons", Vertical)
+        assert foot.styles.dock == "bottom"
+        hint = dialog.query_one("#sd-hint", Static)
+        col = dialog.query_one("#sd-btn-col", Horizontal)
+        save = dialog.query_one("#sd-save", Button)
+        dlg = dialog.query_one("#setup-dialog")
+        assert list(foot.children) == [hint, col]
+        assert list(col.children) == [save]
+
+        # Vertical column: the hint sits above Save with exactly one
+        # blank row between them (region bottoms are exclusive).
+        assert hint.region.y < col.region.y
+        assert save.region.y - hint.region.bottom == 1
+
+        # The column is right-aligned: Save shares the dialog's innermost
+        # content column (border + right padding accounted).
+        inner_right = dlg.region.x + dlg.region.width - 1 - 2
+        assert save.region.right == inner_right
+
+        # Save is pressed against the bottom of the window: its last row
+        # is the dialog's innermost content row (border + bottom padding).
+        inner_bottom = dlg.region.y + dlg.region.height - 1 - 1
+        assert save.region.bottom == inner_bottom
+        assert save.region.bottom == foot.region.bottom
+
+        # Focus semantics untouched: the model field, not the button.
+        assert dialog.focused is dialog.query_one("#sd-model", Input)
+
+
 async def test_setup_dialog_saves_three_custom_models_research_inherits(
     app: DrCodeApp, project_root: Path
 ) -> None:

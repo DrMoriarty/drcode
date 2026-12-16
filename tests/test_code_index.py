@@ -1046,3 +1046,152 @@ class TestScaleFuses:
         entries, _ = load_index(py_project)
         assert entries
         assert len(calls) == 1
+
+
+# --- The __dot__ bundle-cache seam (_ensure_cache_configured) -----------
+#
+# PyInstaller's macOS BUNDLE step escapes '.' in directory names, so the
+# prefetched grammar cache ships as
+# tree-sitter-language-pack/v1__dot__29__dot__0 while the pack looks for
+# the dotted v1.29.0 (docs/code-index-design.md §2.4). The tests below
+# drive the seam against a FAKE language pack (the real dlopen path is
+# irrelevant here — only the cache-dir computation and the symlink tree
+# are under test).
+
+
+class _FakePackConfig:
+    def __init__(self, cache_dir: str | None = None) -> None:
+        self.cache_dir = cache_dir
+
+
+def _install_fake_pack(
+    monkeypatch: pytest.MonkeyPatch,
+    configured: list[str | None],
+    *,
+    version: str = "v1.29.0",
+    cache_dir_raises: bool = False,
+) -> None:
+    """Swap in a minimal tree_sitter_language_pack stand-in: `configure`
+    records the cache root, `cache_dir()` appends the pack's versioned
+    libs path exactly like the real (rust) implementation."""
+    import sys
+    import types
+
+    def configure(config: Any = None) -> None:
+        configured.append(config.cache_dir if config is not None else None)
+
+    def cache_dir() -> str:
+        if cache_dir_raises:
+            raise OSError("boom")
+        root = configured[-1] if configured else ""
+        return str(Path(root or "") / "tree-sitter-language-pack" / version / "libs")
+
+    mod = types.ModuleType("tree_sitter_language_pack")
+    mod.PackConfig = _FakePackConfig  # type: ignore[attr-defined]
+    mod.configure = configure  # type: ignore[attr-defined]
+    mod.cache_dir = cache_dir  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "tree_sitter_language_pack", mod)
+
+
+@pytest.fixture
+def cold_cache_seam(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cold seam state: not yet configured this test, fresh mirror root."""
+    from drcode.code_index import extract as extract_mod
+
+    monkeypatch.setattr(extract_mod, "_CACHE_CONFIGURED", False)
+    monkeypatch.setattr(extract_mod, "_DOT_MIRROR_ROOT", None)
+
+
+class TestDotBundleCacheSeam:
+    def test_dot_bundle_builds_symlink_tree_and_repoints_the_pack(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        cold_cache_seam: None,
+    ) -> None:
+        from drcode.code_index import extract as extract_mod
+
+        base = tmp_path / "ts_parsers"
+        libs = base / "tree-sitter-language-pack" / "v1__dot__29__dot__0" / "libs"
+        libs.mkdir(parents=True)
+        (libs / "_grammar.so").write_bytes(b"\xcf\xfa")
+        # A sibling stale version lives next to it — must not break the walk.
+        old = base / "tree-sitter-language-pack" / "v1__dot__25__dot__2" / "libs"
+        old.mkdir(parents=True)
+        configured: list[str | None] = []
+        _install_fake_pack(monkeypatch, configured)
+        monkeypatch.setenv("DRCODE_TS_PACK_CACHE", str(base))
+
+        extract_mod._ensure_cache_configured()
+
+        mirror = extract_mod._DOT_MIRROR_ROOT
+        assert mirror is not None
+        # The pack was configured twice: raw override first, then the mirror.
+        assert configured == [str(base), str(mirror)]
+        version_link = mirror / "tree-sitter-language-pack" / "v1.29.0"
+        assert version_link.is_symlink()
+        assert (
+            version_link.resolve()
+            == (base / "tree-sitter-language-pack" / "v1__dot__29__dot__0").resolve()
+        )
+        # The dotted libs path the pack will probe resolves through the link.
+        probe = version_link / "libs" / "_grammar.so"
+        assert probe.exists()
+        # The sibling version was NOT mapped — the pack never asks for it.
+        assert not (mirror / "tree-sitter-language-pack" / "v1.25.2").exists()
+
+    def test_cache_seam_dotted_cache_is_left_untouched(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        cold_cache_seam: None,
+    ) -> None:
+        from drcode.code_index import extract as extract_mod
+
+        base = tmp_path / "ts_parsers"
+        libs = base / "tree-sitter-language-pack" / "v1.29.0" / "libs"
+        libs.mkdir(parents=True)
+        (libs / "_grammar.so").write_bytes(b"\xcf\xfa")
+        configured: list[str | None] = []
+        _install_fake_pack(monkeypatch, configured)
+        monkeypatch.setenv("DRCODE_TS_PACK_CACHE", str(base))
+
+        extract_mod._ensure_cache_configured()
+
+        assert configured == [str(base)]
+        assert extract_mod._DOT_MIRROR_ROOT is None
+
+    def test_cache_seam_degrades_silently_on_broken_pack(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        cold_cache_seam: None,
+    ) -> None:
+        from drcode.code_index import extract as extract_mod
+
+        configured: list[str | None] = []
+        _install_fake_pack(monkeypatch, configured, cache_dir_raises=True)
+        monkeypatch.setenv("DRCODE_TS_PACK_CACHE", str(tmp_path))
+
+        # Must not raise — the seam degrades to the override as configured.
+        extract_mod._ensure_cache_configured()
+
+        assert configured == [str(tmp_path)]
+
+    def test_cache_seam_keeps_override_when_neither_variant_exists(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        cold_cache_seam: None,
+    ) -> None:
+        from drcode.code_index import extract as extract_mod
+
+        configured: list[str | None] = []
+        _install_fake_pack(monkeypatch, configured)
+        monkeypatch.setenv("DRCODE_TS_PACK_CACHE", str(tmp_path))
+
+        extract_mod._ensure_cache_configured()
+
+        # Empty cache dir: one configure, no mirror, no exception.
+        assert configured == [str(tmp_path)]
+        assert extract_mod._DOT_MIRROR_ROOT is None

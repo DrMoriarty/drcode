@@ -242,6 +242,73 @@ def test_frame_mcp_output_direct() -> None:
     assert "----- BEGIN UNTRUSTED MCP TOOL OUTPUT -----\ndata" in out
 
 
+# -- SafeToolset: enter-time connect failure (§5, pre-built client) ----------
+
+
+class _ConnectFailsToolset(AbstractToolset[Any]):
+    """Mimics an MCPToolset with a PRE-BUILT client (stdio / http+OAuth:
+    `_resolves_per_run == False`): the fastmcp client connects right in
+    `__aenter__`, where the run enters its toolsets — before any
+    `get_tools` call (the fastmcp `RuntimeError("Client failed to
+    connect: …")` case)."""
+
+    @property
+    def id(self) -> str:
+        return "connect-fails"
+
+    async def __aenter__(self) -> Any:
+        raise RuntimeError("Client failed to connect: OAuth rejected")
+
+    async def __aexit__(self, *args: object) -> bool | None:
+        return None
+
+    async def get_tools(self, ctx: RunContext[Any]) -> dict[str, Any]:
+        return {}
+
+    async def call_tool(
+        self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: Any
+    ) -> Any:
+        return None
+
+
+def test_enter_failure_degrades_with_one_deduped_event() -> None:
+    notes: list[str] = []
+    safe = SafeToolset(_ConnectFailsToolset(), server_id="idp", notify=notes.append)
+
+    async def body() -> dict[str, Any]:
+        # Entering must not raise even though the inner connect does.
+        async with safe:
+            return await safe.get_tools(_ctx())
+
+    assert asyncio.run(body()) == {}  # empty set, run continues
+    assert len(notes) == 1  # ONE event, deduplicated
+    assert "MCP server 'idp' unavailable" in notes[0]
+    assert "Client failed to connect" in notes[0]
+    assert "tools not attached" in notes[0]
+    # Later get_tools calls stay degraded without re-announcing and
+    # without touching the dead inner toolset again.
+    assert _get_tools(safe) == {}
+    assert len(notes) == 1
+
+
+def test_agent_run_survives_enter_failure() -> None:
+    """The true §5 'ран' path: the agent enters its toolsets at run start
+    (CombinedToolset.__aenter__ → each child) — a connect refusal there
+    must not kill the run."""
+    from pydantic_ai.agent import Agent
+
+    notes: list[str] = []
+    safe = SafeToolset(_ConnectFailsToolset(), server_id="idp", notify=notes.append)
+    agent = Agent(
+        TestModel(custom_output_text="done"),
+        toolsets=[safe],
+    )
+    result = asyncio.run(agent.run("hello"))
+    assert result.output == "done"
+    assert len(notes) == 1
+    assert "MCP server 'idp' unavailable" in notes[0]
+
+
 # -- Budget gate (§3.3) ------------------------------------------------------
 
 

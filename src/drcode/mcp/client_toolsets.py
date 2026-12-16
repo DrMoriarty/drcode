@@ -40,7 +40,7 @@ import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.toolsets import FilteredToolset, PrefixedToolset, PreparedToolset
@@ -193,6 +193,15 @@ class SafeToolset(WrapperToolset[_AgentDepsT]):
       <reason> — tools not attached») and an EMPTY tool set: the run
       continues without MCP tools ("endpoint is a convenience, never a
       precondition", the #22b76acf philosophy).
+    - `__aenter__` failure → the SAME degrade. Records with a pre-built
+      client (stdio, http+OAuth) have `_resolves_per_run == False`, so
+      the MCPToolset opens its session — and the fastmcp client connects
+      — right in `__aenter__`, where the run enters its toolsets before
+      any `get_tools` call. Without this guard a connect refusal there
+      (rejected OAuth credentials, a dead port) would kill the whole
+      run; with it the wrapper swallows the error, announces once and
+      presents an empty tool set. `__aexit__` skips the inner exit when
+      the enter never completed (the inner `__aexit__` would raise).
     - Budget gate (§3.3): after a successful list_tools the tool list is
       cost-estimated; a server over `budget_tokens` does not attach, the
       event names the estimate and suggests tools_allow.
@@ -212,6 +221,8 @@ class SafeToolset(WrapperToolset[_AgentDepsT]):
     def __post_init__(self) -> None:
         self._announced = False  # one unavailable/budget event per activation
         self._budget_exceeded = False
+        self._entered = False  # wrapped.__aenter__ completed successfully
+        self._connect_failed = False
 
     def _event(self, text: str) -> None:
         try:
@@ -228,8 +239,25 @@ class SafeToolset(WrapperToolset[_AgentDepsT]):
             )
         return {}
 
+    async def __aenter__(self) -> Self:
+        try:
+            await self.wrapped.__aenter__()
+        except Exception as exc:  # noqa: BLE001 - a connect refusal must
+            self._connect_failed = True  # not kill the run (§5)
+            self._degrade(f"{type(exc).__name__}: {exc}")
+        else:
+            self._entered = True
+        return self
+
+    async def __aexit__(self, *args: object) -> bool | None:
+        if not self._entered:
+            # The inner enter failed (or never ran): the inner __aexit__
+            # would raise ("called more times than __aenter__").
+            return None
+        return await self.wrapped.__aexit__(*args)
+
     async def get_tools(self, ctx: Any) -> dict[str, Any]:
-        if self._budget_exceeded:
+        if self._budget_exceeded or self._connect_failed:
             return {}
         try:
             tools = await self.wrapped.get_tools(ctx)

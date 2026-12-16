@@ -1,14 +1,22 @@
-"""DrCode Desktop — native shell around the drcode TUI.
+"""DrCode Desktop — thin native client around the drcode serve core.
 
-pywebview window + the aiohttp server lifecycle. The shell contains zero
-drcode logic: it spawns the unmodified onedir bundle
-(``scripts/build-binary.sh`` → ``dist/drcode/drcode``) inside a PTY with
-the user's chosen project as ``cwd`` and relays bytes between the PTY
-and xterm.js.
+pywebview window + the ``drcode serve`` lifecycle (the OpenCode
+pattern): the shell spawns the unmodified onedir bundle
+(``scripts/build-binary.sh`` → ``dist/drcode/drcode``) as a headless
+``drcode serve`` server over the user's chosen project, reads the
+base URL and the per-run token from its stdout (two flushed lines —
+the contract in :mod:`serve_session`), and loads the bundled web
+client straight from that server. Zero drcode logic lives here.
+
+LEGACY: the previous launch mode — a PTY bridge (``desktop/server.py`` +
+``desktop/pty_session.py``) relaying terminal bytes to an xterm.js page
+served by the shell's own aiohttp server — is kept behind the explicit
+``--legacy-pty`` flag and is scheduled for removal.
 
 Run from the repo root (dev mode)::
 
     uv run --group desktop python desktop/app.py --dev --project /path/to/project
+    uv run --group desktop python desktop/app.py --dev --legacy-pty --project /path
 
 Frozen builds are produced by ``desktop/packaging.py`` (see that module).
 """
@@ -23,18 +31,19 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn, Protocol
 
 try:  # package import (tests) or script import (PyInstaller / dev run)
     from . import fonts as fonts_mod
     from . import projects as projects_mod
-    from .pty_session import resolve_payload
-    from .server import ShellContext, run_server
+    from .serve_session import ServeSession, resolve_payload
 except ImportError:  # pragma: no cover - script/frozen entry
     import fonts as fonts_mod  # type: ignore[no-redef]
     import projects as projects_mod  # type: ignore[no-redef]
-    from pty_session import resolve_payload  # type: ignore[no-redef]
-    from server import ShellContext, run_server  # type: ignore[no-redef]
+    from serve_session import ServeSession, resolve_payload  # type: ignore[no-redef]
+
+if TYPE_CHECKING:  # pragma: no cover - typing only (legacy PTY mode)
+    from server import ShellContext
 
 try:
     import webview
@@ -198,6 +207,12 @@ def _payload_version(payload: Path) -> str | None:
     return None
 
 
+class _LiveProjectHost(Protocol):
+    """What DesktopApi needs from either launch mode's state holder."""
+
+    def live_project(self) -> str | None: ...
+
+
 class DesktopApi:
     """Methods exposed to the web page as ``window.pywebview.api.*``.
 
@@ -205,7 +220,12 @@ class DesktopApi:
     pywebview's own threads.
     """
 
-    def __init__(self, window_holder: dict, ctx: ShellContext, payload: Path) -> None:
+    def __init__(
+        self, window_holder: dict, ctx: _LiveProjectHost | None, payload: Path
+    ) -> None:
+        # ctx is the launch mode's state holder: ServeSession (serve mode)
+        # or ShellContext (legacy PTY mode) — both expose live_project().
+        # None in some direct-bridge unit tests that never touch it.
         self._window_holder = window_holder
         self._ctx = ctx
         self._payload = payload
@@ -230,7 +250,7 @@ class DesktopApi:
         return {
             "recents": projects_mod.load_recents(),
             "payload": str(self._payload),
-            "project": self._ctx.live_project(),
+            "project": self._ctx.live_project() if self._ctx is not None else None,
             "version": _payload_version(self._payload),
         }
 
@@ -333,6 +353,10 @@ def set_system_clipboard(text: str) -> bool:
 
 def _serve(ctx: ShellContext, ready: threading.Event) -> None:
     """Background thread: aiohttp server on its own loop, runs until app exit."""
+    try:  # package-relative import (tests, `python -m desktop`)
+        from .server import run_server
+    except ImportError:  # pragma: no cover - script/frozen entry
+        from server import run_server  # type: ignore[no-redef]
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     ctx.loop = loop
@@ -355,29 +379,98 @@ def _serve(ctx: ShellContext, ready: threading.Event) -> None:
         loop.close()
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="DrCode Desktop shell")
-    parser.add_argument(
-        "--payload",
-        help="path to the drcode onedir bundle executable (default: auto-resolve)",
+def _main_serve(args: argparse.Namespace, payload: Path) -> int:
+    """The default launch mode: the payload as ``drcode serve``, the
+    webview on the bundled webui served by it.
+
+    ``--project`` reaches the server as its working directory (``drcode
+    serve`` operates on ``Path.cwd()``), not through any shell-side
+    bridge. A clean exit of the serve process closes the window — the
+    core is gone, the thin client has nothing left to show — and the
+    shell exits with the serve process's exit code.
+    """
+    if not args.project:
+        raise SystemExit(
+            "serve mode requires --project: the directory `drcode serve` runs over"
+        )
+    project = str(Path(args.project).resolve())
+    if not Path(project).is_dir():
+        raise SystemExit(f"not a directory: {project}")
+
+    window_holder: dict = {}
+
+    def _on_serve_exit(_code: int) -> None:
+        # The headless core exited — destroy the window so the GUI loop
+        # returns and main() can tear the process down. Best-effort: the
+        # window may already be gone.
+        window = window_holder.get("window")
+        if window is not None:
+            try:
+                window.destroy()
+            except Exception:  # noqa: BLE001, S110 - window may already be gone
+                pass
+
+    session = ServeSession(str(payload), project, on_exit=_on_serve_exit)
+    session.start()
+    ready = session.wait_ready()
+    if ready is None:
+        session.terminate()
+        message = "drcode serve did not report ready"
+        tail = session.stderr_tail().strip()
+        if tail:
+            message += f"; serve stderr tail:\n{tail[-2000:]}"
+        raise SystemExit(message)
+    base_url, token = ready
+    # The webui's auth rides in the query string on every asset (the
+    # boot shim carries it over to /ws and the fetches).
+    url = f"{base_url}/?token={token}"
+    print(f"[desktop] serving on {base_url}, window url ready", flush=True)
+
+    # Recents: one successful launch per shell run (the legacy mode
+    # records per tab-start; here the server is up exactly once).
+    projects_mod.add_recent(project, title=projects_mod.project_title(project))
+
+    _fix_frozen_pywebview_js()
+    _fix_cocoa_cmd_w()
+
+    api = DesktopApi(window_holder, session, payload)
+    window = webview.create_window(
+        APP_TITLE,
+        url=url,
+        js_api=api,
+        width=WINDOW_DEFAULTS["width"],
+        height=WINDOW_DEFAULTS["height"],
+        min_size=WINDOW_DEFAULTS["min_size"],
+        text_select=False,
     )
-    parser.add_argument(
-        "--project",
-        help="open this project directory immediately, skipping the welcome screen",
-    )
-    parser.add_argument(
-        "--dev",
-        action="store_true",
-        help="dev mode: resolve the payload from the repo (dist/ or desktop/resources/)",
-    )
-    args = parser.parse_args(argv)
+    window_holder["window"] = window
+    print("[desktop] window created, starting GUI loop", flush=True)
 
     try:
-        payload = Path(args.payload) if args.payload else resolve_payload()
-    except FileNotFoundError as exc:
-        raise SystemExit(str(exc))
-    if not payload.is_file():
-        raise SystemExit(f"payload not found: {payload}")
+        webview.start(debug=os.environ.get("DRCODE_DESKTOP_DEBUG") == "1")
+    except Exception as exc:
+        print(f"[desktop] GUI loop crashed: {exc!r}", flush=True)
+        raise
+    finally:
+        # Whether the window was closed by the user or by the serve
+        # process exiting: the headless core must not outlive the shell.
+        # The shell's own exit code mirrors the serve process only when
+        # it exited on its own (a crash); a SIGTERM we initiated is not
+        # an error of the shell.
+        exited_on_its_own = not session.alive
+        session.terminate()
+        code = session.wait_exit(timeout=3)
+    return code if (exited_on_its_own and code is not None and code != 0) else 0
+
+
+def _main_legacy_pty(args: argparse.Namespace, payload: Path) -> int:
+    """The legacy launch mode: the PTY bridge + the shell's own aiohttp
+    server + xterm.js (see desktop/server.py, desktop/pty_session.py).
+    Kept behind --legacy-pty until it is retired for good."""
+    try:  # package-relative import (tests, `python -m desktop`)
+        from .server import ShellContext
+    except ImportError:  # pragma: no cover - script/frozen entry
+        from server import ShellContext  # type: ignore[no-redef]
 
     ctx = ShellContext(str(payload))
 
@@ -449,6 +542,43 @@ def main(argv: list[str] | None = None) -> int:
             loop.call_soon_threadsafe(loop.stop)
         server_thread.join(timeout=3)
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="DrCode Desktop shell")
+    parser.add_argument(
+        "--payload",
+        help="path to the drcode onedir bundle executable (default: auto-resolve)",
+    )
+    parser.add_argument(
+        "--project",
+        help="open this project directory immediately (required in serve mode)",
+    )
+    parser.add_argument(
+        "--dev",
+        action="store_true",
+        help="dev mode: resolve the payload from the repo (dist/ or desktop/resources/)",
+    )
+    parser.add_argument(
+        "--legacy-pty",
+        action="store_true",
+        help=(
+            "LEGACY launch mode: the PTY bridge + the shell's own xterm.js page "
+            "instead of `drcode serve` + the bundled webui (scheduled for removal)"
+        ),
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        payload = Path(args.payload) if args.payload else resolve_payload()
+    except FileNotFoundError as exc:
+        raise SystemExit(str(exc))
+    if not payload.is_file():
+        raise SystemExit(f"payload not found: {payload}")
+
+    if args.legacy_pty:
+        return _main_legacy_pty(args, payload)
+    return _main_serve(args, payload)
 
 
 if __name__ == "__main__":

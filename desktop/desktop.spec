@@ -29,8 +29,9 @@ payload = Path(os.environ.get("DRCODE_PAYLOAD", ROOT / "dist" / "drcode")).resol
 exe_name = "drcode.exe" if sys.platform == "win32" else "drcode"
 
 datas = [
-    # The web UI (index/term.js/vendor xterm bundles/fonts) — served by
-    # desktop/server.py from web/ next to the frozen modules.
+    # LEGACY (--legacy-pty only): the xterm.js client served by
+    # desktop/server.py from web/ next to the frozen modules. The
+    # default serve mode loads the webui from inside the payload.
     (str(DESKTOP / "web"), "web"),
 ]
 

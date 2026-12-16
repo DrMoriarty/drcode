@@ -1,1 +1,1 @@
-"""DrCode Desktop: native shell around the drcode TUI (pywebview + PTY)."""
+"""DrCode Desktop: a thin pywebview client around `drcode serve`."""

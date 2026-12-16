@@ -1,8 +1,11 @@
 # DrCode Desktop
 
-Native shell around the drcode TUI: a pywebview window that spawns the
-existing `drcode` onedir bundle (see `scripts/build-binary.sh`) inside a
-PTY and relays bytes to an embedded `xterm.js` terminal.
+Thin native client around the drcode serve core: a pywebview window
+that spawns the existing `drcode` onedir bundle (see
+`scripts/build-binary.sh`) as a headless `drcode serve` server over the
+user's chosen project and loads the bundled web client straight from it
+(the OpenCode pattern — the shell is a client of the core's REST+WS
+surface, not a terminal emulator).
 
 **The shell contains zero drcode logic.** Functional parity with the TUI
 holds by construction: the payload is the unmodified onedir bundle, taken
@@ -10,19 +13,36 @@ as `build-binary.sh` produced it, and run with `cwd` = the user's chosen
 project folder (drcode operates on `Path.cwd()`). The bundle's version
 inside a desktop build is the repo root `version` file (same `v*` tag).
 
+## Launch modes
+
+- **serve (default)** — the payload runs as `drcode serve` with the
+  project as `cwd`; the shell reads the base URL and the per-run token
+  from its stdout (two flushed lines, the contract in `serve_session.py`)
+  and the webview opens `<url>/?token=<token>` — the bundled webui
+  served by the core itself (`src/drcode/webui/`). A serve exit closes
+  the window; closing the window terminates the serve process.
+- **`--legacy-pty`** — the previous mode: the shell's own aiohttp server
+  (`server.py`) serves `web/` (xterm.js) and relays terminal bytes
+  between the webview and a PTY (`pty_session.py`). Kept behind the
+  explicit flag and scheduled for removal; the web/ assets stay shipped
+  in the shell bundle only for this mode.
+
 ## Layout
 
 | file | role |
 |---|---|
-| `app.py` | pywebview window + lifecycle: starts the aiohttp server thread, native folder dialog, clipboard bridge, fullscreen/title/close |
-| `server.py` | aiohttp on `127.0.0.1:<ephemeral>`; serves `web/`; `/ws?token=<random>&tab=<id>` is the WebSocket ↔ PTY bridge, one connection per tab (pywebview's own HTTP helper has no WebSocket support — not used) |
-| `pty_session.py` | `os.openpty()` + spawn; asyncio read/write pumps; window resize → `ioctl(TIOCSWINSZ)` (Textual reacts to SIGWINCH itself); child env `TERM=xterm-256color`, `COLORTERM=truecolor` |
+| `app.py` | pywebview window + lifecycle: serve mode (default) or the legacy PTY bridge (`--legacy-pty`); native folder dialog, clipboard bridge, fullscreen/title/close |
+| `serve_session.py` | the serve-mode spawn: payload + `serve` as its own process group, the stdout contract parser (`drcode serve: <url>` / `drcode serve: token <token>`), readiness wait with the stderr tail for the failure report, group-SIGTERM teardown |
+| `spawn_env.py` | the shared child environment of both launch modes (GUI-launch PATH augmentation, forced overrides) |
+| `server.py` | LEGACY: aiohttp on `127.0.0.1:<ephemeral>`; serves `web/`; `/ws?token=<random>&tab=<id>` is the WebSocket ↔ PTY bridge, one connection per tab (pywebview's own HTTP helper has no WebSocket support — not used) |
+| `pty_session.py` | LEGACY: `os.openpty()` + spawn; asyncio read/write pumps; window resize → `ioctl(TIOCSWINSZ)` (Textual reacts to SIGWINCH itself); child env `TERM=xterm-256color`, `COLORTERM=truecolor` |
 | `projects.py` | recent projects (`~/.config/drcode-desktop.json`, XDG-aware) |
 | `packaging.py` | `.app` / AppImage / `.deb` assembly (see below) |
 | `desktop.spec` | PyInstaller spec for the SHELL; copies the pre-built payload in as `resources/drcode` |
-| `web/` | `index.html`, `term.js`, styles, vendored xterm.js UMD bundles + fit/WebGL/unicode11 addons (no npm/webpack), bundled Nerd font |
+| `web/` | LEGACY (used by `--legacy-pty` only): `index.html`, `term.js`, vendored xterm.js UMD bundles + fit/WebGL/unicode11 addons (no npm/webpack), bundled Nerd font |
 
-One window, one tab per project. Each tab runs its own drcode process
+Legacy mode (one window, one tab per project). Each tab runs its own
+drcode process
 in its own PTY with the project as `cwd` and has its own xterm.js
 instance plus its own WebSocket connection (`/ws?token=…&tab=<id>`); the
 `+` button next to the tab bar opens a fresh project-picker tab, and the
@@ -139,11 +159,13 @@ would collide with the payload's `drcode` directory and corrupt it.
 uv sync --group desktop --group build
 bash scripts/build-binary.sh                 # or place a bundle in dist/
 uv run --group desktop python desktop/app.py --project /path/to/project
+uv run --group desktop python desktop/app.py --legacy-pty --project /path/to/project
 ```
 
 Useful switches: `--payload <bundle-executable>` overrides the payload
-path. `DRCODE_DESKTOP_DEBUG=1` turns on pywebview's JS console and
-server-side control-message logging.
+path; in serve mode `DRCODE_DESKTOP_SERVE_TIMEOUT` raises the readiness
+wait (seconds, default 30). `DRCODE_DESKTOP_DEBUG=1` turns on pywebview's
+JS console and server-side control-message logging.
 
 CI (`.github/workflows/build-binaries.yml`, `desktop` job) builds the
 macOS zip and the Linux AppImage/.deb on `v*` tags and attaches them to

@@ -138,10 +138,14 @@ def generate_icon(path: Path, size: int = 512) -> Path:
     try:
         from PIL import Image
     except ImportError as exc:
-        raise SystemExit("Pillow is required for icon packaging (desktop group)") from exc
+        raise SystemExit(
+            "Pillow is required for icon packaging (desktop group)"
+        ) from exc
 
     if not ICON_ASSET.is_file():
-        raise SystemExit(f"app icon asset not found: {ICON_ASSET} — it is a required file")
+        raise SystemExit(
+            f"app icon asset not found: {ICON_ASSET} — it is a required file"
+        )
 
     img = Image.open(ICON_ASSET).convert("RGBA")
     if size != img.width:

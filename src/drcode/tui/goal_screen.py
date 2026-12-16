@@ -174,9 +174,23 @@ class GoalEditScreen(ModalScreen[GoalCaptureResult | tuple[str, str] | None]):
     }
     #goal-type-hint { color: $text-disabled; }
     #goal-type-line { margin-top: 1; }
+    /* The footer in the #mc-btn-col standard: the dim hint takes the
+    rest of the row (its block reaches the dialog's bottom edge) and the
+    button column sits at the right, Cancel above the primary button. */
     #goal-edit-buttons { height: auto; margin-top: 1; }
-    #goal-edit-buttons Button { width: auto; margin-right: 1; }
-    #goal-edit-hint { color: $text-disabled; }
+    #goal-edit-btn-col {
+        width: auto;
+        height: auto;
+    }
+    /* One blank line between the stacked buttons: the primary
+    Save/Create goal is pushed a row below Cancel. */
+    #goal-edit-btn-col #goal-save { margin-top: 1; }
+    #goal-edit-hint {
+        width: 1fr;
+        height: auto;
+        min-height: 2; /* at least as tall as the two-button column */
+        color: $text-disabled;
+    }
     """
 
     def __init__(
@@ -258,14 +272,19 @@ class GoalEditScreen(ModalScreen[GoalCaptureResult | tuple[str, str] | None]):
                             id="goal-link-task",
                         )
                     yield Static("", id="goal-error")
+            # The footer, in the #mc-btn-col standard (model_setup_app):
+            # the dim hint stretches left and down to the dialog's bottom
+            # edge, the action column sits at the right — Cancel above the
+            # primary Save/Create goal, which is the bottom-most button.
             with Horizontal(id="goal-edit-buttons"):
-                yield Button(
-                    "Create goal" if self._creating else "Save",
-                    variant="primary",
-                    id="goal-save",
-                )
-                yield Button("Cancel", id="goal-cancel")
-            yield Static("ctrl+enter — save   esc — cancel", id="goal-edit-hint")
+                yield Static("ctrl+enter — save   esc — cancel", id="goal-edit-hint")
+                with Vertical(id="goal-edit-btn-col"):
+                    yield Button("Cancel", id="goal-cancel")
+                    yield Button(
+                        "Create goal" if self._creating else "Save",
+                        variant="primary",
+                        id="goal-save",
+                    )
         if self._creating:
             self._update_type_label()
 
@@ -716,9 +735,14 @@ class GoalScreen(ModalScreen[None]):
         border: solid $primary;
     }
     /* Docked to the pane's bottom edge: stays visible on a small
-    terminal while the TextAreas above squeeze. */
-    #goal-detail-save {
+    terminal while the TextAreas above squeeze. The row right-aligns
+    the button — the same footer standard as the GoalEditScreen. */
+    #goal-detail-save-row {
         dock: bottom;
+        height: auto;
+        align-horizontal: right;
+    }
+    #goal-detail-save {
         width: auto;
         margin-top: 1;
     }
@@ -866,13 +890,14 @@ class GoalScreen(ModalScreen[None]):
                         id="goal-detail-notes-label",
                     )
                     yield TextArea("", id="goal-detail-notes")
-                    yield Button(
-                        "Save",
-                        variant="primary",
-                        id="goal-detail-save",
-                        disabled=True,
-                        tooltip="enabled while the text differs from the loaded goal",
-                    )
+                    with Horizontal(id="goal-detail-save-row"):
+                        yield Button(
+                            "Save",
+                            variant="primary",
+                            id="goal-detail-save",
+                            disabled=True,
+                            tooltip="enabled while the text differs from the loaded goal",
+                        )
             yield Static(
                 "n new · r research task · t task · enter goal = edit in panel · "
                 "enter on task = open · click goal = subtree · m move · "

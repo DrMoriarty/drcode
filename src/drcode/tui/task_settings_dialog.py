@@ -471,21 +471,35 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
         color: $text-muted;
         margin-top: 1;
     }
-    #ts-buttons {
+    /* Footer: the esc-note fills the left side, the action column hugs
+       the right edge (the #mc-btn-col reference in model_setup_app). */
+    #ts-footer {
         dock: bottom;
         height: auto;
         margin-top: 1;
     }
-    #ts-apply {
+    #ts-buttons {
         width: auto;
-        margin-right: 1;
+        height: auto;
+        margin-left: 1;
     }
-    #ts-cancel {
-        width: auto;
+    /* Equal-width buttons (Cancel is the wider label: 6 chars + padding),
+       Cancel above the primary Apply with one blank row between; the
+       docked footer pushes the column's last row (Apply) against the
+       dialog's bottom edge. */
+    #ts-buttons Button {
+        min-width: 0;
+        width: 8;
+    }
+    #ts-apply {
+        margin-top: 1;
     }
     #ts-esc-note {
         width: 1fr;
-        content-align: right middle;
+        /* Full footer height so `content-align` can drop the text onto
+           the column's bottom row, next to Apply. */
+        height: 100%;
+        content-align: right bottom;
         color: $text-disabled;
     }
     """
@@ -529,6 +543,18 @@ class TaskSettingsDialogBase(ModalScreen[ProjectSettings | None]):
 
     def compose(self) -> ComposeResult:
         raise NotImplementedError
+
+    def _yield_action_footer(self) -> ComposeResult:
+        """The shared bottom zone of both dialogs: the esc-note stays in
+        the footer's left side while the actions become a vertical column
+        on the right — Cancel above the primary Apply, Apply the lowest
+        row (pinned to the dialog's bottom edge by the footer's dock),
+        one blank row between them."""
+        with Horizontal(id="ts-footer"):
+            yield Static("esc — discard all changes", id="ts-esc-note")
+            with Vertical(id="ts-buttons"):
+                yield Button("Cancel", id="ts-cancel")
+                yield Button("Apply", variant="primary", id="ts-apply")
 
     def _drcode_app(self) -> DrCodeApp:
         from .app import DrCodeApp
@@ -834,10 +860,7 @@ class ProjectEnvironmentDialog(TaskSettingsDialogBase):
                     )
             yield Vertical(id="ts-hints")
             yield Static("", id="ts-workflow-info")
-            with Horizontal(id="ts-buttons"):
-                yield Button("Apply", variant="primary", id="ts-apply")
-                yield Button("Cancel", id="ts-cancel")
-                yield Static("esc — discard all changes", id="ts-esc-note")
+            yield from self._yield_action_footer()
 
     def on_mount(self) -> None:
         super().on_mount()
@@ -1380,10 +1403,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                         )
                         yield Button("Refresh list", id="ts-skills-refresh")
             yield Vertical(id="ts-hints")
-            with Horizontal(id="ts-buttons"):
-                yield Button("Apply", variant="primary", id="ts-apply")
-                yield Button("Cancel", id="ts-cancel")
-                yield Static("esc — discard all changes", id="ts-esc-note")
+            yield from self._yield_action_footer()
 
     # -- draft -> widgets ------------------------------------------------------
 

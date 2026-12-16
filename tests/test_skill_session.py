@@ -9,6 +9,7 @@ httpx.MockTransport with a fake resolver. No real API or network access.
 from __future__ import annotations
 
 import asyncio
+import itertools
 from pathlib import Path
 from typing import Any
 
@@ -516,7 +517,10 @@ async def test_screen_confirmation_panel_focus_default(
         text_response("all done"),
     ]
     app = _HostApp(project_root, Config(project_root=project_root))
-    async with app.run_test() as pilot:
+    # The unified button columns are taller than the old horizontal rows
+    # (~8 rows more with a pending proposal); the default 80x24 pilot
+    # terminal is too short for the footer column — run in a taller one.
+    async with app.run_test(size=(100, 40)) as pilot:
         screen = app.screen
         from drcode.tui.skill_install_screen import SkillInstallScreen
 
@@ -568,7 +572,9 @@ async def test_screen_stop_cleans_sandbox(
         ),
     ]
     app = _HostApp(project_root, Config(project_root=project_root))
-    async with app.run_test() as pilot:
+    # Taller terminal: the footer button column needs more rows than the
+    # default 80x24 pilot terminal provides (see the layout test).
+    async with app.run_test(size=(100, 40)) as pilot:
         screen = app.screen
         from drcode.tui.skill_install_screen import SkillInstallScreen
 
@@ -592,4 +598,62 @@ async def test_screen_stop_cleans_sandbox(
         await pilot.click("#sis-stop")
         await wait_until(
             lambda: not staging.exists(), pilot=pilot, what="sandbox removal"
+        )
+
+
+async def test_screen_button_columns_layout(project_root: Path, tmp_path: Path):
+    """The action buttons follow the unified #mc-btn-col standard: every
+    group is a vertical column at the right edge, one blank row between
+    the stacked buttons, the group's main button at the BOTTOM — Закрыть
+    below Остановить in the footer (pressed against the dialog's bottom
+    edge), Разрешить below Отклонить in the confirm panel; the single
+    Start sits in its own right-edge column of the setup row."""
+    from textual.containers import Horizontal, Vertical
+    from textual.widgets import Button
+
+    from drcode.tui.skill_install_screen import SkillInstallScreen
+
+    app = _HostApp(project_root, Config(project_root=project_root))
+    # A tall terminal: the confirm panel is capped at 40% of the dialog
+    # and must still fit its stacked button column unclipped.
+    async with app.run_test(size=(120, 50)) as pilot:
+        screen = app.screen
+        assert isinstance(screen, SkillInstallScreen)
+        # The confirm panel is display:none until a proposal arrives;
+        # reveal it so its buttons get layout geometry.
+        screen.query_one("#sis-confirm").display = True
+        await pilot.pause()
+        dialog = screen.query_one("#sis-dialog")
+
+        def check_column(button_ids: list[str], main_id: str) -> None:
+            buttons = [screen.query_one(f"#{bid}", Button) for bid in button_ids]
+            column = buttons[0].parent
+            assert isinstance(column, Vertical)
+            assert all(b.parent is column for b in buttons)
+            # Vertical stack with exactly one blank row between.
+            for top, bottom in itertools.pairwise(buttons):
+                assert bottom.region.y > top.region.y
+                gap = bottom.region.y - (top.region.y + top.region.height)
+                assert gap == 1
+            # The group's main button is the lowest one.
+            assert buttons[-1].id == main_id
+            # Equal widths, right-aligned at the row's content edge.
+            assert len({b.region.width for b in buttons}) == 1
+            row = column.parent
+            assert isinstance(row, Horizontal)
+            assert all(b.region.right == row.content_region.right for b in buttons)
+
+        check_column(["sis-stop", "sis-close"], "sis-close")
+        check_column(["sis-deny", "sis-allow"], "sis-allow")
+
+        # Setup row: Start lives in its own right-edge column.
+        start = screen.query_one("#sis-start", Button)
+        assert isinstance(start.parent, Vertical)
+        assert start.region.right == dialog.content_region.right
+        # "Закрыть" is pressed against the bottom of the window: the
+        # footer is the dialog's last child and contains the button.
+        footer = screen.query_one("#sis-footer")
+        assert dialog.children[-1] is footer
+        assert screen.query_one("#sis-close", Button).region.bottom == (
+            footer.region.bottom
         )

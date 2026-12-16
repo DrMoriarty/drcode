@@ -217,6 +217,7 @@ async def test_research_task_builds_agent_with_research_role_config(
         request_turns: Any = None,
         principles_digest: Any = None,
         skills_block: Any = None,
+        tool_batch_limit: Any = None,
     ):
         seen.append((kind.value, config.model, config.base_url))
         kwargs = {"kind": kind, "root": root}
@@ -244,6 +245,8 @@ async def test_research_task_builds_agent_with_research_role_config(
             kwargs["principles_digest"] = principles_digest
         if skills_block is not None:
             kwargs["skills_block"] = skills_block
+        if tool_batch_limit is not None:
+            kwargs["tool_batch_limit"] = tool_batch_limit
         return real_build_agent(config, **kwargs)
 
     monkeypatch.setattr(pipeline_agent_run, "build_agent", spy_build_agent)

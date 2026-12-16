@@ -4,8 +4,7 @@ The server listens on ``127.0.0.1`` on an EPHEMERAL port, but "loopback"
 is not an access control: every local process — and every web page in the
 user's browser through a DNS-rebinding attack — can reach the port. The
 same two independent checks the embedded MCP server's guard
-(:mod:`drcode.mcp.guard`) and the desktop bridge (``desktop/server.py``)
-use, applied to the aiohttp transport:
+(:mod:`drcode.mcp.guard`) uses, applied to the aiohttp transport:
 
 1. **Bearer token** — a random per-run token (``secrets.token_urlsafe``,
    the desktop pattern) printed to stdout at startup alongside the port
@@ -38,8 +37,7 @@ import secrets
 from ..mcp.guard import is_loopback_host, token_matches
 
 #: Length/entropy of the per-run token: `token_urlsafe(24)` — 32 chars,
-#: ~144 bits. Same shape as the desktop bridge's token (desktop/server.py:
-#: `secrets.token_urlsafe(24)`), so the stdout contract reads identically.
+#: ~144 bits.
 _TOKEN_ENTROPY_BYTES = 24
 
 #: The `Authorization` header scheme prefix (lower-case compare).

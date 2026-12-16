@@ -1,11 +1,10 @@
 """Shared child-process environment for the desktop shell's spawns.
 
-Both launch modes — the serve mode (the payload as ``drcode serve``,
-:mod:`serve_session`) and the legacy PTY bridge (:mod:`pty_session`) —
-spawn the drcode payload from a GUI process that has no shell profile
+The serve mode (the payload as ``drcode serve``, :mod:`serve_session`)
+spawns the drcode payload from a GUI process that has no shell profile
 sourced behind it. The environment pieces below (forced overrides, PATH
-augmentation) are common to both and live here so the serve mode does
-not depend on the legacy module.
+augmentation) shape that spawn and live here, separate from the session
+glue.
 """
 
 from __future__ import annotations
@@ -50,8 +49,7 @@ _PLATFORM_PATH_DIRS: dict[str, list[str]] = {
 }
 
 # Values a stale GUI session may carry that must not leak into the child
-# (the PTY's line discipline strips COLUMNS/LINES anyway; for serve they
-# are simply meaningless).
+# (for the headless serve process COLUMNS/LINES are simply meaningless).
 _CHILD_ENV_UNSET = ("COLUMNS", "LINES")
 
 

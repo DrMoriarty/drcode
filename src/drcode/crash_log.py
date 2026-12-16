@@ -1,13 +1,12 @@
 """Crash logging for the drcode TUI process.
 
 When the TUI dies unexpectedly, whatever it printed is hard to retrieve:
-stderr goes straight into the PTY of the hosting tab
-(``desktop/pty_session.py``), the desktop shell drops the output the
-moment its websocket detaches, and the Textual crash screen paints into
-the same terminal — none of it survives the process. This module is the
-disk-side witness: on the crash paths drcode itself writes a traceback
-into a timestamped file under ``<state>/drcode/crash/`` so the file can
-be opened after the tab (and the process) is gone.
+stderr goes straight into the hosting terminal, a GUI client drops the
+output the moment its websocket detaches, and the Textual crash screen
+paints into the same terminal — none of it survives the process. This
+module is the disk-side witness: on the crash paths drcode itself writes
+a traceback into a timestamped file under ``<state>/drcode/crash/`` so
+the file can be opened after the process is gone.
 
 Covered crash paths (installed by ``install_crash_hooks``):
 

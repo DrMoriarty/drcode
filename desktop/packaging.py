@@ -536,8 +536,8 @@ def build_deb(shell_dir: Path, dist_out: Path) -> Path:
                 "Section: devel",
                 "Priority: optional",
                 f"Description: {APP_NAME} — native shell around the drcode coding agent",
-                " Runs the existing drcode TUI bundle in an embedded terminal",
-                " (pywebview + xterm.js + PTY bridge).",
+                " Runs the existing drcode bundle via `drcode serve` in an",
+                " embedded webview (pywebview client).",
                 "",
             ]
         ),

@@ -352,6 +352,56 @@ html, body {
   cursor: pointer;
 }
 
+/* -- task-list filters (search + status/kind) ---------------------------------- */
+
+#task-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+#task-filters input,
+#task-filters select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.78rem;
+  min-width: 0;
+}
+
+.filter-row {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.filter-row select { flex: 1 1 auto; }
+
+#task-filter-clear {
+  flex: 0 0 auto;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+}
+
+#task-filter-clear:hover { color: var(--text); border-color: var(--accent); }
+
+.tasks-empty {
+  padding: 0.6rem;
+  color: var(--muted);
+  font-style: italic;
+  font-size: 0.8rem;
+}
+
 /* -- deps editor of the SELECTED task ------------------------------------------ */
 
 /* Same show/hide discipline as #task-input-row: the block appears only

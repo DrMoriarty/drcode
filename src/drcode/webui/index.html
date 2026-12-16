@@ -30,6 +30,29 @@
       </div>
       <button id="task-create" type="submit">Create task</button>
     </form>
+    <div id="task-filters" aria-label="task list filters">
+      <input id="task-filter-text" placeholder="filter by #id or title…"
+             aria-label="task search">
+      <div class="filter-row">
+        <select id="task-filter-status" aria-label="filter by status">
+          <option value="">all statuses</option>
+          <option value="queued">queued</option>
+          <option value="draft">draft</option>
+          <option value="hold">hold</option>
+          <option value="active">active</option>
+          <option value="testing">testing</option>
+          <option value="completed">completed</option>
+          <option value="clarification">clarification</option>
+        </select>
+        <select id="task-filter-kind" aria-label="filter by kind">
+          <option value="">all kinds</option>
+          <option value="feature">feature</option>
+          <option value="bug">bug</option>
+          <option value="research">research</option>
+        </select>
+        <button id="task-filter-clear" type="button">reset</button>
+      </div>
+    </div>
     <ul id="tasks" aria-label="task list"></ul>
     <form id="task-input-row">
       <div id="task-input-form">

@@ -164,6 +164,11 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-deps-list"',
         'id="task-dep-add"',
         'id="task-dep-add-btn"',
+        # the task-list filters (search + status/kind + reset)
+        'id="task-filter-text"',
+        'id="task-filter-status"',
+        'id="task-filter-kind"',
+        'id="task-filter-clear"',
         # the confirm-dialog layer over the destructive lifecycle ops
         'id="confirm-layer"',
         'id="confirm-text"',
@@ -189,6 +194,9 @@ async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None
         "setDeps",
         "addDep",
         "removeDep",
+        "setTaskFilter",
+        "clearTaskFilters",
+        "visibleTasks",
         "askConfirm",
         "confirmResolve",
         "wireForms",
@@ -319,6 +327,11 @@ const els = {
   "activity-list": new El("ul"),
   "activity-refresh": new El("button"),
   "activity-close": new El("button"),
+  // the task-list filters (search box + status/kind selects + reset)
+  "task-filter-text": Object.assign(new El("input"), { value: "" }),
+  "task-filter-status": Object.assign(new El("select"), { value: "" }),
+  "task-filter-kind": Object.assign(new El("select"), { value: "" }),
+  "task-filter-clear": new El("button"),
 };
 
 const docListeners = {};
@@ -399,6 +412,17 @@ for (const step of seq) {
     await tick();
   } else if (step.set !== undefined) {
     els[step.set.id].value = step.set.value;
+  } else if (step.filter !== undefined) {
+    // A filter-control interaction: set the value and fire BOTH events
+    // the controls listen to (the search box applies per-keystroke on
+    // "input", the selects commit on "change") — a select has no input
+    // listener, a text field's change handler does not exist, so the
+    // extra event is always a no-op for the other control kind.
+    const f = step.filter;
+    els[f.id].value = f.value;
+    els[f.id].fire("input");
+    els[f.id].fire("change");
+    await tick();
   } else if (step.submit !== undefined) {
     // A form submit against one of the wired forms (create / input).
     els[step.submit].fire("submit");
@@ -494,6 +518,7 @@ process.stdout.write(JSON.stringify({
       begun: b.begun, finished: b.finished, thinking: b.thinking,
     })),
     tasks: st.tasks,
+    filters: st.filters || null,
     activityOpen: st.activityOpen || false,
     activityTask: st.activityTask || null,
     activityEntries: st.activityEntries || [],
@@ -1967,6 +1992,259 @@ async def test_superseded_load_tasks_response_is_discarded(tmp_path: Path) -> No
     assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2"]
     assert [c["method"] for c in dom["calls"]] == ["GET", "GET"]
     assert dom["toasts"] == []
+
+
+# -- task-list filters (search + status/kind params + reset) -------------------------
+
+
+async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
+    # The search box filters the ALREADY-LOADED list per keystroke: a
+    # case-insensitive substring over "#<id> <title>", no refetch, the
+    # underlying state keeps every task (a filter reset reveals them).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha cache"),
+                        task_summary_payload("t2", title="Beta router"),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"filter": {"id": "task-filter-text", "value": "ALP"}},
+        ],
+    )
+    assert [r["children"][0]["text"] for r in rows_of(dom)] == ["#t1"]
+    # client-side only: no second request, the full list stays in state
+    assert [c["path"] for c in dom["calls"]] == ["/tasks"]
+    assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2"]
+    assert dom["state"]["filters"]["text"] == "ALP"
+    # the reset button clears the box and the filter in one click
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha cache"),
+                        task_summary_payload("t2", title="Beta router"),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"filter": {"id": "task-filter-text", "value": "zzz"}},
+            {"click": "task-filter-clear"},
+        ],
+    )
+    assert dom["state"]["filters"] == {"text": "", "status": "", "kind": ""}
+    assert [r["children"][0]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
+    # the reset with nothing active is a no-op (no spurious refetch)
+    assert [c["path"] for c in dom["calls"]] == ["/tasks"]
+
+
+async def test_status_kind_filters_travel_as_query_params(tmp_path: Path) -> None:
+    # The status/kind selects re-issue GET /tasks with the EXISTING
+    # query parameters (?status=, ?kind=) — the server does the
+    # filtering, the response replaces the list.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", kind="feature"),
+                        task_summary_payload("t2", title="Beta", kind="bug"),
+                    ]
+                },
+            ),
+            route(
+                "GET",
+                r"^/tasks\?status=queued$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "GET",
+                r"^/tasks\?status=queued&kind=feature$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"filter": {"id": "task-filter-status", "value": "queued"}},
+            {"filter": {"id": "task-filter-kind", "value": "feature"}},
+        ],
+    )
+    assert [c["path"] for c in dom["calls"]] == [
+        "/tasks",
+        "/tasks?status=queued",
+        "/tasks?status=queued&kind=feature",
+    ]
+    assert [r["children"][0]["text"] for r in rows_of(dom)] == ["#t1"]
+    assert dom["state"]["filters"] == {
+        "text": "",
+        "status": "queued",
+        "kind": "feature",
+    }
+
+
+async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
+    # With status+kind filters active, the live WS feed still patches
+    # the list correctly: a task_created OUTSIDE the filter is merged
+    # into the state but NOT rendered; a task_status that moves an
+    # existing task OUT of the filter hides it; a matching one keeps
+    # updating in place. A filter reset reveals the hidden/merged ones.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", kind="bug"),
+                        task_summary_payload("t2", title="Beta", kind="bug"),
+                        task_summary_payload("t3", title="Gamma", kind="feature"),
+                    ]
+                },
+            ),
+            route(
+                "GET",
+                r"^/tasks\?status=queued$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", kind="bug"),
+                        task_summary_payload("t2", title="Beta", kind="bug"),
+                        task_summary_payload("t3", title="Gamma", kind="feature"),
+                    ]
+                },
+            ),
+            route(
+                "GET",
+                r"^/tasks\?status=queued&kind=bug$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", kind="bug"),
+                        task_summary_payload("t2", title="Beta", kind="bug"),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"filter": {"id": "task-filter-status", "value": "queued"}},
+            {"filter": {"id": "task-filter-kind", "value": "bug"}},
+            # a new BUG task: matches the filters → appears
+            {"frame": frame("task_created", task="t4", title="Delta", kind="bug")},
+            # a new FEATURE task: outside the kind filter → merged, not rendered
+            {
+                "frame": frame(
+                    "task_created", task="t5", title="Epsilon", kind="feature"
+                )
+            },
+            # t2 leaves the filter (queued → active) → hidden
+            {"frame": frame("task_status", task="t2", old="queued", status="active")},
+        ],
+    )
+    assert [r["children"][0]["text"] for r in rows_of(dom)] == ["#t1", "#t4"]
+    # everything the last server response returned plus the WS merges
+    # stays in the state — the filters are a VIEW, not a prune (t3 was
+    # pruned by the SERVER-refetched kind-filtered snapshot itself)
+    assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2", "t4", "t5"]
+    # resetting the filters reveals the hidden and the merged tasks
+    dom2 = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks\?status=queued$",
+                json_={"tasks": []},
+            ),
+            route(
+                "GET",
+                r"^/tasks\?status=queued&kind=bug$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", kind="bug"),
+                        task_summary_payload("t2", title="Beta", kind="bug"),
+                    ]
+                },
+            ),
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", kind="bug"),
+                        task_summary_payload("t2", title="Beta", kind="bug"),
+                        task_summary_payload("t3", title="Gamma", kind="feature"),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"filter": {"id": "task-filter-status", "value": "queued"}},
+            {"filter": {"id": "task-filter-kind", "value": "bug"}},
+            {"click": "task-filter-clear"},
+        ],
+    )
+    assert [r["children"][0]["text"] for r in rows_of(dom2)] == ["#t1", "#t2", "#t3"]
+    assert [c["path"] for c in dom2["calls"]] == [
+        "/tasks?status=queued",
+        "/tasks?status=queued&kind=bug",
+        "/tasks",
+    ]
+
+
+async def test_filtered_empty_result_shows_empty_state(tmp_path: Path) -> None:
+    # An empty FILTERED result renders an explicit empty-state row; a
+    # plain empty backlog (no filters) stays silent, as before.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"filter": {"id": "task-filter-text", "value": "zzz"}},
+        ],
+    )
+    (empty,) = rows_of(dom)
+    assert empty["class"] == "tasks-empty"
+    assert empty["text"] == "no tasks match the filters"
+    # clearing the only task with no filters active: no empty-state row
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks$", json_={"tasks": []}),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+        ],
+    )
+    assert rows_of(dom) == []
 
 
 # -- activity panel (the selected task's dev-transcript feed) ------------------------

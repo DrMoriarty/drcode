@@ -34,6 +34,16 @@
  *   createState(dom) / applyFrame(state, frame) — the frame reducer; it
  *     touches the DOM ONLY through the adapter passed to createState;
  *   mergeTask / taskEvent / selectTask — the task-panel state ops;
+ *   setTaskFilter / clearTaskFilters / visibleTasks — the task-list
+ *     filters over the EXISTING GET /tasks?status=&kind= surface (no
+ *     new server endpoint): the search box filters CLIENT-SIDE by
+ *     substring over id+title (instant, per keystroke, no refetch),
+ *     the status/kind selects re-issue GET /tasks with the query
+ *     params; a task merged by a WS event / REST summary that no
+ *     longer matches the active filters stays in the state but is not
+ *     rendered (a filtered-out task hides, a matching one updates);
+ *     an empty filtered result renders an explicit empty-state row,
+ *     one reset button clears everything;
  *   restClient(transport) + loadTasks / createTask / sendInput /
  *     setHold / cancelTask / markDone / setKind / setDeps (+ the
  *     addDep / removeDep wrappers computing the FULL depends_on array
@@ -107,6 +117,8 @@
       tasks: [],
       tasksById: {},
       selected: null,
+      // -- W2 task-list filters (search substring + status/kind params) --
+      filters: { text: "", status: "", kind: "" },
       // -- confirm dialog (destructive lifecycle ops) --
       confirm: null,
       // -- hardening: in-flight op claims + task-list revision --
@@ -325,6 +337,82 @@
     state.dom.renderTasks(state);
     maybeRefreshActivity(state, frame);
     return state;
+  }
+
+  // -- task-list filters (client-side search + server param filters) ----------
+
+  /* Over the EXISTING GET /tasks?status=&kind= surface (web.py
+   * list_tasks) — no new server endpoint, no server-side text search:
+   *
+   *   - the search box filters CLIENT-SIDE: a case-insensitive
+   *     substring over "#<id> <title>" applied to the ALREADY-LOADED
+   *     list, instantly, per keystroke, without a refetch;
+   *   - the status/kind selects re-issue GET /tasks with the query
+   *     params (tasksPath) — the server does the filtering;
+   *   - the two layers COMPOSE at render time (visibleTasks): a task
+   *     merged after the fetch by a WS event or a REST summary that
+   *     no longer matches the active filters stays in the state (so a
+   *     filter reset reveals it again) but is not rendered — the
+   *     filtered list still patches correctly from the live WS feed
+   *     (a matching task updates in place, a non-matching one hides);
+   *   - an empty filtered result renders an explicit empty-state row
+   *     (a plain empty backlog stays silent, as before);
+   *   - one reset button (clearTaskFilters) drops all three at once
+   *     and refetches the unfiltered list.
+   */
+
+  function filtersActive(state) {
+    var f = state.filters;
+    return !!(f.text || f.status || f.kind);
+  }
+
+  function taskMatchesFilters(state, t) {
+    var f = state.filters;
+    if (f.status && (t.status || "") !== f.status) { return false; }
+    if (f.kind && (t.kind || "") !== f.kind) { return false; }
+    var q = (f.text || "").toLowerCase();
+    if (q) {
+      var hay = ("#" + t.id + " " + (t.title || "")).toLowerCase();
+      if (hay.indexOf(q) < 0) { return false; }
+    }
+    return true;
+  }
+
+  function visibleTasks(state) {
+    if (!filtersActive(state)) { return state.tasks; }
+    return state.tasks.filter(function (t) { return taskMatchesFilters(state, t); });
+  }
+
+  function tasksPath(state) {
+    /* GET /tasks with the active status/kind filters as query params
+     * (the text filter NEVER travels — it is purely client-side). */
+    var f = state.filters;
+    var params = [];
+    if (f.status) { params.push("status=" + encodeURIComponent(f.status)); }
+    if (f.kind) { params.push("kind=" + encodeURIComponent(f.kind)); }
+    return params.length ? "/tasks?" + params.join("&") : "/tasks";
+  }
+
+  function setTaskFilter(state, rest, patch) {
+    /* Merge the patch into the filter state; a status/kind change
+     * re-fetches the list with the new query params (a refetch with
+     * the same params as the in-state list would be a no-op anyway),
+     * a text change only re-renders. */
+    var f = state.filters;
+    var serverChanged =
+      (patch.status !== undefined && patch.status !== f.status) ||
+      (patch.kind !== undefined && patch.kind !== f.kind);
+    if (patch.text !== undefined) { f.text = patch.text; }
+    if (patch.status !== undefined) { f.status = patch.status; }
+    if (patch.kind !== undefined) { f.kind = patch.kind; }
+    state.dom.renderTasks(state);
+    if (serverChanged && rest) { loadTasks(state, rest); }
+    return state;
+  }
+
+  function clearTaskFilters(state, rest) {
+    if (!filtersActive(state)) { return state; } // nothing to reset — no refetch
+    return setTaskFilter(state, rest, { text: "", status: "", kind: "" });
   }
 
   // -- activity panel (wave W3): the dev-transcript feed ---------------------------
@@ -581,7 +669,7 @@
     var req = state.loadReq = (state.loadReq || 0) + 1;
     var rev = state.taskRev || 0;
     try {
-      var payload = await rest("GET", "/tasks", null);
+      var payload = await rest("GET", tasksPath(state), null);
       if (state.loadReq !== req) { return null; } // superseded by a newer request
       if ((state.taskRev || 0) !== rev) { return null; } // the list moved on mid-flight
       return applyTaskList(state, payload && payload.tasks);
@@ -899,7 +987,13 @@
       while (tasksEl.children.length) {
         tasksEl.removeChild(tasksEl.children[tasksEl.children.length - 1]);
       }
-      state.tasks.forEach(function (t) {
+      var shown = visibleTasks(state);
+      if (!shown.length && filtersActive(state)) {
+        // Explicit empty-state: the filters hid everything (a plain
+        // empty backlog stays silent, as before the filters existed).
+        tasksEl.appendChild(el("li", "tasks-empty", "no tasks match the filters"));
+      }
+      shown.forEach(function (t) {
         var cls = "task status-" + (t.status || "?") +
           (t.hold ? " hold" : "") +
           (t.has_clarification ? " needs-input" : "") +
@@ -1216,6 +1310,39 @@
         }
       });
     }
+    // The task-list filters: the search box applies INSTANTLY (per
+    // keystroke, client-side over the already-loaded list), the
+    // status/kind selects re-issue GET /tasks with the query params;
+    // the reset button clears all three in one click and syncs the
+    // controls back to their all/empty values.
+    var filterText = document.getElementById("task-filter-text");
+    if (filterText) {
+      filterText.addEventListener("input", function () {
+        setTaskFilter(state, rest, { text: filterText.value });
+      });
+    }
+    var filterStatus = document.getElementById("task-filter-status");
+    if (filterStatus) {
+      filterStatus.addEventListener("change", function () {
+        setTaskFilter(state, rest, { status: filterStatus.value });
+      });
+    }
+    var filterKind = document.getElementById("task-filter-kind");
+    if (filterKind) {
+      filterKind.addEventListener("change", function () {
+        setTaskFilter(state, rest, { kind: filterKind.value });
+      });
+    }
+    var filterClear = document.getElementById("task-filter-clear");
+    if (filterClear) {
+      filterClear.addEventListener("click", function (e) {
+        e.preventDefault();
+        clearTaskFilters(state, rest);
+        if (filterText) { filterText.value = ""; }
+        if (filterStatus) { filterStatus.value = ""; }
+        if (filterKind) { filterKind.value = ""; }
+      });
+    }
     // The activity panel: toggle for the selected task (opens → fetches
     // the dev transcript once), the explicit refresh button (a fresh
     // GET) and the × close. Errors degrade into error toasts like every
@@ -1327,6 +1454,10 @@
     extractActivity: extractActivity,
     selectTask: selectTask,
     mergeTask: mergeTask,
+    // task-list filters (search + status/kind params + reset)
+    setTaskFilter: setTaskFilter,
+    clearTaskFilters: clearTaskFilters,
+    visibleTasks: visibleTasks,
     wireForms: wireForms,
     RestError: RestError,
   };

@@ -717,4 +717,214 @@ html, body {
   font-weight: bold;
 }
 
+/* -- merge screen (M3) ------------------------------------------------------------ */
+
+/* A full-area overlay panel over the timeline (the same show/hide
+ * switch discipline as the confirm layer: the `hidden` attribute wins
+ * over any display rule). */
+#merge-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  grid-column: 2;
+  overflow-y: auto;
+  background: var(--bg);
+  padding: 0.8rem 1rem;
+}
+
+#merge-panel[hidden] { display: none; }
+
+#merge-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+#merge-title {
+  font-weight: bold;
+  color: var(--accent);
+  margin-right: auto;
+}
+
+#merge-refresh,
+#merge-close,
+#merge-file-close {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.45rem;
+  cursor: pointer;
+}
+
+#merge-refresh:hover { color: var(--text); border-color: var(--accent); }
+#merge-close:hover,
+#merge-file-close:hover { color: var(--text); border-color: var(--error); }
+
+#merge-summary { margin-bottom: 0.6rem; font-size: 0.8rem; }
+
+.merge-line {
+  margin-bottom: 0.15rem;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.merge-branch { color: var(--accent); }
+.muted { color: var(--muted); font-style: italic; }
+
+#merge-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+}
+
+#merge-actions button {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.74rem;
+  padding: 0.15rem 0.55rem;
+  cursor: pointer;
+}
+
+#merge-actions button:hover { border-color: var(--accent); }
+
+#merge-actions button.disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
+}
+
+#merge-checks-result { margin-bottom: 0.6rem; font-size: 0.76rem; }
+
+.merge-checks-head { font-weight: bold; }
+.merge-check { color: var(--assistant); }
+.merge-check.bad { color: var(--error); }
+
+#merge-files {
+  list-style: none;
+  margin: 0 0 0.6rem;
+  padding: 0;
+  font-size: 0.78rem;
+}
+
+.merge-file-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.15rem 0.3rem;
+  border-left: 2px solid var(--border);
+  cursor: pointer;
+}
+
+.merge-file-row:hover { border-left-color: var(--accent); }
+
+.merge-file-path {
+  font-family: ui-monospace, monospace;
+  word-break: break-all;
+}
+
+.merge-badge { flex-shrink: 0; }
+.merge-badge.resolved { color: var(--assistant); }
+
+#merge-file-view {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem 0.6rem;
+}
+
+#merge-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.4rem;
+}
+
+#merge-file-path {
+  font-family: ui-monospace, monospace;
+  font-size: 0.78rem;
+  color: var(--accent);
+  word-break: break-all;
+}
+
+#merge-hunks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.merge-hunk {
+  border-left: 2px solid var(--tool);
+  padding-left: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+.merge-hunk-head {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-bottom: 0.2rem;
+}
+
+.merge-section { margin-bottom: 0.25rem; }
+
+.merge-section-label {
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.merge-ours .merge-section-label { color: var(--assistant); }
+.merge-theirs .merge-section-label { color: var(--accent); }
+.merge-base .merge-section-label { color: var(--muted); }
+
+.merge-section-text {
+  margin: 0.1rem 0 0;
+  padding: 0.2rem 0.4rem;
+  background: var(--panel);
+  border-radius: 4px;
+  font-family: ui-monospace, monospace;
+  font-size: 0.74rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
+.merge-hunk-ops {
+  display: flex;
+  gap: 0.35rem;
+  margin-top: 0.3rem;
+}
+
+.merge-hunk-ops button,
+.merge-side-btn {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.5rem;
+  cursor: pointer;
+}
+
+.merge-hunk-ops button:hover,
+.merge-side-btn:hover { border-color: var(--accent); }
+
+.op-ours:hover { border-color: var(--assistant) !important; }
+.op-theirs:hover { border-color: var(--accent) !important; }
+.op-both:hover { border-color: var(--tool) !important; }
+
+.merge-diff .merge-section-text { color: var(--muted); }
+
+
 #confirm-ok:hover { filter: brightness(1.15); }

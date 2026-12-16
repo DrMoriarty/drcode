@@ -98,6 +98,31 @@
     </div>
   </aside>
   <main id="timeline" aria-live="polite"></main>
+  <div id="merge-panel" hidden aria-label="merge screen">
+    <div id="merge-head">
+      <span id="merge-title">merge</span>
+      <button id="merge-refresh" type="button">refresh</button>
+      <button id="merge-close" type="button" aria-label="close merge screen">×</button>
+    </div>
+    <div id="merge-summary"></div>
+    <div id="merge-actions">
+      <button id="merge-prepare" type="button">prepare</button>
+      <button id="merge-resolver" type="button">auto-resolve</button>
+      <button id="merge-checks" type="button">run checks</button>
+      <button id="merge-commit" type="button">commit</button>
+      <button id="merge-abort" type="button">abort</button>
+      <button id="merge-ff" type="button">ff-merge</button>
+    </div>
+    <div id="merge-checks-result"></div>
+    <ul id="merge-files" aria-label="merge files"></ul>
+    <div id="merge-file-view" hidden aria-label="merge file detail">
+      <div id="merge-file-head">
+        <span id="merge-file-path"></span>
+        <button id="merge-file-close" type="button" aria-label="close file detail">×</button>
+      </div>
+      <ul id="merge-hunks"></ul>
+    </div>
+  </div>
   <div id="toasts"></div>
   <div id="confirm-layer" hidden>
     <div class="confirm-backdrop"></div>
@@ -128,8 +153,16 @@
   var suffix = token ? "?token=" + encodeURIComponent(token) : "";
   var link = document.getElementById("dr-style");
   if (link) { link.href = "style.css" + suffix; }
+  // merge.js must evaluate BEFORE app.js (app.js resolves the merge
+  // screen through window.DRMerge at load): async=false keeps the
+  // insertion order for dynamically inserted scripts.
+  var mergeScript = document.createElement("script");
+  mergeScript.src = "merge.js" + suffix;
+  mergeScript.async = false;
+  document.head.appendChild(mergeScript);
   var script = document.createElement("script");
   script.src = "app.js" + suffix;
+  script.async = false;
   document.head.appendChild(script);
 })();
 </script>

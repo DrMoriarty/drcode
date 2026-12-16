@@ -77,6 +77,14 @@
  *     deduped refetch (opClaim + request ordinal), NO timer polling;
  *     the done/undone toggle is deliberately absent — the agent owns
  *     the list (same read-only discipline as the TUI sidebar panel);
+ *   openMerge / closeMerge / applyMergeFrame — the routing seams to the
+ *     MERGE SCREEN (M3), whose logic lives in merge.js (window.DRMerge
+ *     in the browser, require("./merge.js") in the headless harness):
+ *     a per-task "merge" row button routes to the screen, the reducer's
+ *     `merge_state` case patches the open screen from the server's
+ *     post-mutation frames (no polling), and the screen's irreversible
+ *     mains (commit / abort / ff) go through the SAME confirm gate —
+ *     confirmResolve dispatches the merge-* kinds back into merge.js;
  *
  * Hardening (the interaction-defect pass):
  *
@@ -99,6 +107,20 @@
 
 (function () {
   "use strict";
+
+  // -- the merge screen (M3) ----------------------------------------------------
+  /* The merge screen lives in merge.js (a sibling module): in the
+   * browser it is loaded as window.DRMerge (the boot shim of index.html
+   * loads it BEFORE app.js, with async=false preserving the order), in
+   * the headless node harness it comes in through the CommonJS require.
+   * app.js only hosts the seams: the state slice, the `merge_state`
+   * frame case of the reducer, the confirm-gate kinds and the exports. */
+  var mergeMod = (function () {
+    try {
+      if (typeof require === "function") { return require("./merge.js"); }
+    } catch (e) { /* not a CommonJS loader — fall through to the window */ }
+    return typeof window !== "undefined" ? window.DRMerge : null;
+  })();
 
   // -- helpers -----------------------------------------------------------------
 
@@ -145,6 +167,7 @@
       todos: [],
       todosReq: 0,
     };
+    if (mergeMod) { mergeMod.initMergeState(state); }
     dom.setConn("connecting");
     return state;
   }
@@ -197,6 +220,12 @@
     if (ev === "model_status") { state.dom.setModelStatus(frame); return state; }
     if (ev === "task_status" || ev === "task_created" || ev === "task_removed") {
       return taskEvent(state, frame);
+    }
+    // The merge screen's live feed: one merge_state frame per successful
+    // merge mutation (the FRESH snapshot). Like notify/task events it is
+    // NOT addressed to the block view — handled before the epoch logic.
+    if (ev === "merge_state" && mergeMod) {
+      return mergeMod.applyMergeFrame(state, frame);
     }
     // Block lifecycle frames are addressed task/epoch/block: frames of a
     // superseded generation (a view_reset the client has not yet seen) are
@@ -253,6 +282,22 @@
     if (kind === "cancel") {
       return "Cancel task " + label + "? This aborts its active run";
     }
+    if (kind === "merge-commit" || kind === "merge-abort" || kind === "merge-ff") {
+      // The merge screen's irreversible mains — the branch/base names
+      // come from the screen's snapshot when it is loaded.
+      var snap = state.merge && state.merge.snap;
+      var branch = (snap && snap.branch) || "the task branch";
+      var base = (snap && snap.base_branch) || "the base branch";
+      if (kind === "merge-commit") {
+        return "Commit the resolved merge of task " + label + " on " + branch +
+          "? The merge into " + base + " stays a fast-forward for you";
+      }
+      if (kind === "merge-abort") {
+        return "Abort the merge of task " + label + "? " + branch +
+          " rolls back to the pre-merge state";
+      }
+      return "Fast-forward " + base + " to " + branch + " in the main checkout?";
+    }
     return "Mark task " + label + " done? Its active run will be aborted";
   }
 
@@ -269,10 +314,30 @@
     if (!pending || !ok) { return Promise.resolve(null); } // dismissed — no request
     if (pending.kind === "cancel") { return cancelTask(state, rest, pending.task); }
     if (pending.kind === "done") { return markDone(state, rest, pending.task); }
+    // The merge screen's irreversible mains, dispatched back into the
+    // merge module (only an explicit confirm reaches the POST).
+    if (mergeMod) {
+      if (pending.kind === "merge-commit") {
+        return mergeMod.commitMerge(state, rest, pending.task);
+      }
+      if (pending.kind === "merge-abort") {
+        return mergeMod.abortMerge(state, rest, pending.task);
+      }
+      if (pending.kind === "merge-ff") {
+        return mergeMod.ffMerge(state, rest, pending.task);
+      }
+    }
     return Promise.resolve(null);
   }
 
   // -- task panel (wave W2): state ops ------------------------------------------
+
+  function openMergeVia(mod, state, rest, taskId) {
+    /* The routing seam to the merge screen (merge.js): a no-op when the
+     * module did not load (the run stream keeps working without it). */
+    if (mod && mod.openMerge) { return mod.openMerge(state, rest, taskId); }
+    return Promise.resolve(null);
+  }
 
   /* The list state lives in the SAME reducer state as the stream: two
    * feeds (WS task events, REST summaries) converge on mergeTask and the
@@ -1022,6 +1087,9 @@
     var todoListEl = document.getElementById("todo-list");
     var confirmReturnFocus = null;
     var handles = {};
+    // The merge screen's adapter (merge.js owns its elements and its
+    // renderer; a missing module degrades to a no-op render).
+    var mergeAdapter = mergeMod ? mergeMod.mergeDom() : null;
 
     function el(tag, cls, text) {
       var node = document.createElement(tag);
@@ -1128,6 +1196,7 @@
         var ops = el("div", "task-ops");
         ops.appendChild(opButton("input", "input", t.id));
         ops.appendChild(opButton(t.hold ? "resume" : "hold", "hold", t.id));
+        ops.appendChild(opButton("merge", "merge", t.id));
         ops.appendChild(opButton("cancel", "cancel", t.id));
         row.appendChild(ops);
         tasksEl.appendChild(row);
@@ -1285,6 +1354,9 @@
       renderTasks: renderTasks,
       renderActivity: renderActivity,
       renderTodos: renderTodos,
+      renderMerge: function (state) {
+        if (mergeAdapter) { mergeAdapter.renderMerge(state); }
+      },
     };
   }
 
@@ -1392,6 +1464,10 @@
         } else if (a.op === "hold") {
           var task = state.tasksById[a.task];
           setHold(state, rest, a.task, !(task && task.hold));
+        } else if (a.op === "merge") {
+          // The merge screen (M3): route to it for this task (an
+          // explicit open — never fired on its own).
+          openMergeVia(mergeMod, state, rest, a.task);
         } else if (a.op === "cancel") {
           // Destructive: opens the confirm dialog, sends nothing yet.
           askConfirm(state, "cancel", a.task);
@@ -1549,6 +1625,14 @@
         trapConfirmFocus(state, e);
       }
     });
+    // The merge screen's wiring (its own elements + the delegated
+    // clicks of the file/hunk lists); the confirm gate is passed in so
+    // the irreversible mains open the dialog instead of POSTing.
+    if (mergeMod && mergeMod.wireMerge) {
+      mergeMod.wireMerge(state, rest, function (kind, taskId) {
+        askConfirm(state, kind, taskId);
+      });
+    }
   }
 
   function trapConfirmFocus(state, e) {
@@ -1608,6 +1692,51 @@
     loadTodos: loadTodos,
     extractTodos: extractTodos,
     maybeRefreshTodos: maybeRefreshTodos,
+    // merge screen (M3 — the logic lives in merge.js)
+    openMerge: function (state, rest, taskId) {
+      return openMergeVia(mergeMod, state, rest, taskId);
+    },
+    closeMerge: function (state) {
+      if (mergeMod) { return mergeMod.closeMerge(state); }
+      return state;
+    },
+    loadMerge: function (state, rest, taskId) {
+      return mergeMod ? mergeMod.loadMerge(state, rest, taskId) : Promise.resolve(null);
+    },
+    loadMergeFile: function (state, rest, taskId, path) {
+      return mergeMod
+        ? mergeMod.loadMergeFile(state, rest, taskId, path)
+        : Promise.resolve(null);
+    },
+    resolveHunks: function (state, rest, taskId, path, choice, hunk) {
+      return mergeMod
+        ? mergeMod.resolveHunks(state, rest, taskId, path, choice, hunk)
+        : Promise.resolve(null);
+    },
+    prepareMerge: function (state, rest, taskId) {
+      return mergeMod ? mergeMod.prepareMerge(state, rest, taskId) : Promise.resolve(null);
+    },
+    runChecks: function (state, rest, taskId) {
+      return mergeMod ? mergeMod.runChecks(state, rest, taskId) : Promise.resolve(null);
+    },
+    commitMerge: function (state, rest, taskId) {
+      return mergeMod ? mergeMod.commitMerge(state, rest, taskId) : Promise.resolve(null);
+    },
+    abortMerge: function (state, rest, taskId) {
+      return mergeMod ? mergeMod.abortMerge(state, rest, taskId) : Promise.resolve(null);
+    },
+    ffMerge: function (state, rest, taskId) {
+      return mergeMod ? mergeMod.ffMerge(state, rest, taskId) : Promise.resolve(null);
+    },
+    runResolver: function (state, rest, taskId) {
+      return mergeMod ? mergeMod.runResolver(state, rest, taskId) : Promise.resolve(null);
+    },
+    applyMergeFrame: function (state, frame) {
+      return mergeMod ? mergeMod.applyMergeFrame(state, frame) : state;
+    },
+    mergeActions: function (snap) {
+      return mergeMod ? mergeMod.mergeActions(snap) : {};
+    },
     selectTask: selectTask,
     mergeTask: mergeTask,
     // task-list filters (search + status/kind params + reset)

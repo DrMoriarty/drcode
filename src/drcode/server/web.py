@@ -596,12 +596,16 @@ _WEBUI_DIR = Path(__file__).resolve().parent.parent / "webui"
 #: url path → (file name, content type). The guard middleware applies to
 #: them UNCHANGED — the token rides in the query string (`/?token=…`; the
 #: auth helper accepts a query token on every route), and the boot shim
-#: of index.html carries it over to the two referenced assets — so the
+#: of index.html carries it over to the referenced assets — so the
 #: module invariant "no unauthenticated endpoint" survives the client.
+#: ``merge.js`` (M3) is loaded BEFORE ``app.js`` (the shim sets
+#: ``async=false`` to keep the order — app.js resolves the merge screen
+#: through ``window.DRMerge`` at evaluation time).
 _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html"),
     "/index.html": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/merge.js": ("merge.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 
@@ -692,6 +696,7 @@ def make_app(ctx: WebContext) -> web.Application:
     app.router.add_get("/", static_asset)
     app.router.add_get("/index.html", static_asset)
     app.router.add_get("/app.js", static_asset)
+    app.router.add_get("/merge.js", static_asset)
     app.router.add_get("/style.css", static_asset)
     app.router.add_get("/tasks/{task_id}", get_task)
     app.router.add_get("/tasks/{task_id}/messages", get_task_messages)

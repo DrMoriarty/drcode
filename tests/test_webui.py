@@ -78,6 +78,24 @@ Four layers are verified:
   fetch degrades into an error toast, and a slow response for a
   superseded selection is discarded by the request ordinal. No
   interactive toggle: the agent owns the list.
+
+- **Merge screen (M3, ``webui/merge.js``)** — the HTTP counterpart of
+  the TUI merge screens over the W7+M2 merge API: a per-task row button
+  routes to the screen (``openMerge``), the snapshot + file list render
+  from the two reads, a file row opens the hunk detail (ours/base/
+  theirs sections, one choice button per hunk → ``POST …/merge/
+  resolve`` with ``hunks:[i]``, whole-file ``side: true`` buttons for
+  the markerless kinds), the checks funnel runs from the ``checks``
+  button and renders its stages, the ff/staged numstat modes show the
+  per-file unified diff, and an unavailable merge (``mode: null``)
+  greys every action out. The screen lives by the ``merge_state`` WS
+  frame (``applyMergeFrame`` patches the open screen in place — no
+  refetch, no polling), and its irreversible mains (commit / abort /
+  ff) go through the SAME confirm dialog as cancel/mark-done (the
+  ``merge-*`` kinds of ``askConfirm``/``confirmResolve``): opening
+  sends nothing, Escape/cancel dismiss without a request, only an
+  explicit confirm issues the POST. No git call exists anywhere in the
+  client — REST/WS only.
 """
 
 from __future__ import annotations
@@ -278,6 +296,91 @@ async def test_app_js_carries_the_todo_surface(client: TestClient) -> None:
         assert marker in body, marker
 
 
+async def test_merge_js_served(client: TestClient) -> None:
+    # The merge screen's module (M3) is a third bundled asset, under the
+    # same uniform guard as app.js/style.css.
+    resp = await client.get("/merge.js", params={"token": TOKEN})
+    assert resp.status == 200
+    assert "javascript" in resp.content_type
+    body = await resp.text()
+    for marker in (
+        "openMerge",
+        "closeMerge",
+        "loadMerge",
+        "loadMergeFile",
+        "resolveHunks",
+        "prepareMerge",
+        "runChecks",
+        "commitMerge",
+        "abortMerge",
+        "ffMerge",
+        "runResolver",
+        "applyMergeFrame",
+        "mergeActions",
+        "/merge/files",
+        "/merge/resolve",
+        "/merge/checks",
+        "/merge/commit",
+        "/merge/abort",
+        "/merge/ff",
+        "/merge/resolver",
+    ):
+        assert marker in body, marker
+
+
+async def test_merge_js_without_token_is_401(client: TestClient) -> None:
+    resp = await client.get("/merge.js")
+    assert resp.status == 401
+
+
+async def test_index_carries_the_merge_screen(client: TestClient) -> None:
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        'id="merge-panel"',
+        'id="merge-title"',
+        'id="merge-refresh"',
+        'id="merge-close"',
+        'id="merge-summary"',
+        'id="merge-actions"',
+        'id="merge-prepare"',
+        'id="merge-resolver"',
+        'id="merge-checks"',
+        'id="merge-commit"',
+        'id="merge-abort"',
+        'id="merge-ff"',
+        'id="merge-checks-result"',
+        'id="merge-files"',
+        'id="merge-file-view"',
+        'id="merge-file-path"',
+        'id="merge-file-close"',
+        'id="merge-hunks"',
+        # the boot shim loads merge.js BEFORE app.js (app.js resolves the
+        # screen through window.DRMerge at evaluation time)
+        '"merge.js"',
+    ):
+        assert marker in body, marker
+
+
+async def test_app_js_carries_the_merge_surface(client: TestClient) -> None:
+    resp = await client.get("/app.js", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        "merge_state",
+        "applyMergeFrame",
+        "openMerge",
+        "closeMerge",
+        "renderMerge",
+        # the confirm-gate kinds of the screen's irreversible mains
+        "merge-commit",
+        "merge-abort",
+        "merge-ff",
+    ):
+        assert marker in body, marker
+
+
 NODE_HARNESS = """\
 "use strict";
 const fs = require("fs");
@@ -378,6 +481,25 @@ const els = {
   "task-filter-status": Object.assign(new El("select"), { value: "" }),
   "task-filter-kind": Object.assign(new El("select"), { value: "" }),
   "task-filter-clear": new El("button"),
+  // the merge screen (M3): the panel, its static action buttons, the
+  // summary/checks/files/hunks containers
+  "merge-panel": Object.assign(new El("div"), { hidden: true }),
+  "merge-title": new El("span"),
+  "merge-summary": new El("div"),
+  "merge-prepare": new El("button"),
+  "merge-resolver": new El("button"),
+  "merge-checks": new El("button"),
+  "merge-commit": new El("button"),
+  "merge-abort": new El("button"),
+  "merge-ff": new El("button"),
+  "merge-checks-result": new El("div"),
+  "merge-files": new El("ul"),
+  "merge-file-view": Object.assign(new El("div"), { hidden: true }),
+  "merge-file-path": new El("span"),
+  "merge-file-close": new El("button"),
+  "merge-hunks": new El("ul"),
+  "merge-refresh": new El("button"),
+  "merge-close": new El("button"),
 };
 
 const docListeners = {};
@@ -389,6 +511,13 @@ global.document = {
     (docListeners[type] = docListeners[type] || []).push(fn);
   },
 };
+
+// The merge screen's static action buttons (their disabled state is
+// carried in the className — the dump reports it per id).
+const MERGE_ACTION_IDS = [
+  "merge-prepare", "merge-resolver", "merge-checks",
+  "merge-commit", "merge-abort", "merge-ff",
+];
 
 const app = require(process.argv[2]);
 const spec = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
@@ -502,6 +631,19 @@ for (const step of seq) {
     })(els.tasks);
     if (found) { els.tasks.fire("click", { target: found }); }
     await tick();
+  } else if (step.clickIn !== undefined) {
+    // A click on a per-row op button inside ANY wired container (the
+    // merge screen's file rows / hunk choice buttons): the same
+    // walk-up-the-.action dispatch, rooted at the named element.
+    const ci = step.clickIn;
+    let found = null;
+    (function walk(node) {
+      if (found) { return; }
+      if (node.action && node.action.op === ci.op) { found = node; return; }
+      node.children.forEach(walk);
+    })(els[ci.id]);
+    if (found) { els[ci.id].fire("click", { target: found }); }
+    await tick();
   } else if (step.key !== undefined) {
     (docListeners.keydown || []).forEach((fn) =>
       fn({ key: step.key, shiftKey: !!step.shift, preventDefault() {} })
@@ -557,10 +699,29 @@ process.stdout.write(JSON.stringify({
       }
     : null,
   toasts: dump(els.toasts).children,
+  merge: {
+    visible: !els["merge-panel"].hidden,
+    title: els["merge-title"].textContent,
+    summary: dump(els["merge-summary"]),
+    actions: MERGE_ACTION_IDS.reduce((acc, id) => {
+      acc[id] = els[id].className;
+      return acc;
+    }, {}),
+    checks: dump(els["merge-checks-result"]),
+    files: dump(els["merge-files"]),
+    fileView: {
+      visible: !els["merge-file-view"].hidden,
+      path: els["merge-file-path"].textContent,
+      hunks: dump(els["merge-hunks"]),
+    },
+  },
   state: {
     task: st.task,
     epoch: st.epoch,
     selected: st.selected,
+    view: st.view || "run",
+    mergeTask: st.mergeTask || null,
+    merge: st.merge || null,
     confirm: st.confirm,
     inflight: st.inflight || {},
     taskRev: st.taskRev || 0,
@@ -871,12 +1032,14 @@ async def test_task_created_and_status_frames_drive_panel(tmp_path: Path) -> Non
     assert first["children"][1]["text"] == "Fix it"
     assert first["children"][2]["text"] == "queued"
     assert second["class"] == "task status-queued"
-    # Every row carries the select op stamp and the three action buttons.
+    # Every row carries the select op stamp and the four action buttons
+    # (the merge screen router included since M3).
     assert first["action"] == {"op": "select", "task": "t1"}
     ops = [c["action"] for c in first["children"][3]["children"]]
     assert ops == [
         {"op": "input", "task": "t1"},
         {"op": "hold", "task": "t1"},
+        {"op": "merge", "task": "t1"},
         {"op": "cancel", "task": "t1"},
     ]
     assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2"]
@@ -2956,3 +3119,519 @@ async def test_todo_panel_fetch_error_degrades_into_error_toast(
     assert toast["class"] == "toast error"
     assert toast["children"][0]["text"] == "todos failed"
     assert toast["children"][1]["text"] == "boom"
+
+
+# -- merge screen (M3) ----------------------------------------------------------------
+
+
+def merge_snapshot(task_id: str = "t1", **over: Any) -> dict[str, Any]:
+    """A GET /tasks/{id}/merge snapshot payload (server/merge_api.py)."""
+    payload: dict[str, Any] = {
+        "task": task_id,
+        "available": True,
+        "branch": "drcode/t1",
+        "base_branch": "main",
+        "mode": "conflict",
+        "reason": None,
+        "in_progress": True,
+        "is_fast_forward": False,
+        "report": {
+            "message": "1 conflicted path remains",
+            "ok": True,
+            "conflicted": True,
+        },
+    }
+    payload.update(over)
+    return payload
+
+
+def merge_file_row(path: str = "shared.txt", **over: Any) -> dict[str, Any]:
+    """A worktree-mode row of GET …/merge/files (ConflictWorktree.file_states)."""
+    row: dict[str, Any] = {
+        "path": path,
+        "kind": "both modified",
+        "unmerged": True,
+        "has_markers": True,
+        "hunks": 1,
+        "resolved": False,
+    }
+    row.update(over)
+    return row
+
+
+MERGE_HUNK = {
+    "start": 1,
+    "end": 5,
+    "ours": ["task line"],
+    "base": ["line2"],
+    "theirs": ["main line"],
+    "head_label": "drcode/t1",
+    "tail_label": "main",
+}
+
+
+def merge_file_payload(
+    task_id: str = "t1", path: str = "shared.txt", **over: Any
+) -> dict[str, Any]:
+    """A GET …/merge/files/{path} payload: content + parsed hunks."""
+    payload: dict[str, Any] = {
+        "task": task_id,
+        "path": path,
+        "content": "<<<<<<< drcode/t1\ntask line\n||||||| base\nline2\n"
+        "=======\nmain line\n>>>>>>> main\n",
+        "hunks": [dict(MERGE_HUNK)],
+        "diff": None,
+    }
+    payload.update(over)
+    return payload
+
+
+MERGE_ROUTES = [
+    route("GET", r"^/tasks/t1/merge$", json_=merge_snapshot()),
+    route(
+        "GET",
+        r"^/tasks/t1/merge/files$",
+        json_={
+            **merge_snapshot(),
+            "source": "worktree",
+            "files": [merge_file_row(), merge_file_row("other.py", hunks=0)],
+        },
+    ),
+    route("GET", r"^/tasks/t1/merge/files/shared\.txt$", json_=merge_file_payload()),
+    route(
+        "GET",
+        r"^/tasks/t1/merge/files/other\.py$",
+        json_=merge_file_payload(path="other.py", hunks=[]),
+    ),
+]
+
+
+def merge_actions_of(dom: dict[str, Any]) -> dict[str, bool]:
+    """id → enabled (the `disabled` marker class is the off switch)."""
+    return {
+        id_: "disabled" not in cls.split()
+        for id_, cls in dom["merge"]["actions"].items()
+    }
+
+
+def open_merge_seq(*extra: dict[str, Any]) -> list[dict[str, Any]]:
+    """wireForms + the screen open — the prefix every merge scenario runs."""
+    return [
+        {"op": {"op": "wireForms"}},
+        {"op": {"op": "openMerge", "args": ["t1"]}},
+        *extra,
+    ]
+
+
+@requires_node
+async def test_merge_screen_opens_and_renders_unmerged_files(tmp_path: Path) -> None:
+    # The row button routes to the screen; the snapshot + the file list
+    # render from the two reads; no POST ever happens on the way in.
+    dom = run_webui(
+        tmp_path,
+        routes=MERGE_ROUTES,
+        sequence=open_merge_seq(),
+    )
+    assert dom["merge"]["visible"] is True
+    assert dom["merge"]["title"] == "merge #t1"
+    assert dom["state"]["view"] == "merge"
+    assert dom["state"]["mergeTask"] == "t1"
+    summary = dom["merge"]["summary"]["children"]
+    assert summary[0]["text"] == "#t1: drcode/t1 ← main"
+    assert "mode: conflict" in summary[1]["text"]
+    assert "merge in progress" in summary[1]["text"]
+    files = dom["merge"]["files"]["children"]
+    assert [row["children"][0]["text"] for row in files] == [
+        "shared.txt",
+        "other.py",
+    ]
+    assert files[0]["children"][1]["text"] == "1 hunk(s)"
+    # in_progress → the funnel/commit/abort mains are live, ff is not.
+    actions = merge_actions_of(dom)
+    assert actions["merge-checks"] and actions["merge-commit"]
+    assert actions["merge-abort"] and actions["merge-prepare"]
+    assert not actions["merge-ff"]
+    methods = [c["method"] for c in dom["calls"]]
+    assert methods == ["GET", "GET"]  # the snapshot + the file list, no POST
+
+
+@requires_node
+async def test_merge_file_detail_renders_hunks_and_choice_buttons(
+    tmp_path: Path,
+) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=MERGE_ROUTES,
+        sequence=open_merge_seq(
+            {"op": {"op": "loadMergeFile", "args": ["t1", "shared.txt"]}},
+        ),
+    )
+    assert dom["merge"]["fileView"]["visible"] is True
+    assert dom["merge"]["fileView"]["path"] == "shared.txt"
+    (hunk,) = dom["merge"]["fileView"]["hunks"]["children"]
+    assert hunk["children"][0]["text"] == "hunk 1"
+    labels = [s["children"][0]["text"] for s in hunk["children"][1:4]]
+    assert labels == ["ours", "base", "theirs"]
+    buttons = hunk["children"][4]["children"]
+    assert [b["text"] for b in buttons] == ["ours", "theirs", "both"]
+    assert [b["action"]["choice"] for b in buttons] == ["ours", "theirs", "both"]
+    assert all(b["action"]["op"] == "merge-hunk" for b in buttons)
+    assert all(b["action"]["hunk"] == 0 for b in buttons)
+    assert all(b["action"]["path"] == "shared.txt" for b in buttons)
+
+
+@requires_node
+async def test_hunk_choice_button_posts_resolve_and_refreshes(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            *MERGE_ROUTES,
+            route(
+                "POST",
+                r"^/tasks/t1/merge/resolve$",
+                json_={
+                    "task": "t1",
+                    "path": "shared.txt",
+                    "resolved": True,
+                    "results": [{"hunk": 0, "ok": True, "message": "resolved"}],
+                },
+            ),
+        ],
+        sequence=open_merge_seq(
+            {"op": {"op": "loadMergeFile", "args": ["t1", "shared.txt"]}},
+            {"clickIn": {"id": "merge-hunks", "op": "merge-hunk"}},
+        ),
+    )
+    posts = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert posts == [
+        {
+            "method": "POST",
+            "path": "/tasks/t1/merge/resolve",
+            "body": {"path": "shared.txt", "choice": "ours", "hunks": [0]},
+        }
+    ]
+    # The screen refreshes the open file AND the snapshot afterwards.
+    gets = [c["path"] for c in dom["calls"] if c["method"] == "GET"]
+    assert gets.count("/tasks/t1/merge/files/shared.txt") == 2
+    assert gets.count("/tasks/t1/merge") == 2
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "hunk resolved"
+
+
+@requires_node
+async def test_markerless_file_offers_whole_file_side_decision(tmp_path: Path) -> None:
+    # A markerless unmerged kind (modify/delete family) has no hunks —
+    # the detail offers take-ours / take-theirs (side: true) instead.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            *MERGE_ROUTES,
+            route(
+                "POST",
+                r"^/tasks/t1/merge/resolve$",
+                json_={
+                    "task": "t1",
+                    "path": "other.py",
+                    "resolved": True,
+                    "results": [{"hunk": None, "ok": True, "message": "theirs"}],
+                },
+            ),
+        ],
+        sequence=open_merge_seq(
+            {"op": {"op": "loadMergeFile", "args": ["t1", "other.py"]}},
+            # the walk clicks the FIRST side button (take ours)
+            {"clickIn": {"id": "merge-hunks", "op": "merge-side"}},
+        ),
+    )
+    posts = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert posts == [
+        {
+            "method": "POST",
+            "path": "/tasks/t1/merge/resolve",
+            "body": {"path": "other.py", "choice": "ours", "side": True},
+        }
+    ]
+
+
+@requires_node
+async def test_merge_state_frame_updates_the_open_screen(tmp_path: Path) -> None:
+    # The live feed: a merge_state WS frame (the server's post-mutation
+    # broadcast) patches the open screen in place — no refetch, no
+    # polling; frames of other tasks never touch it.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1/merge$",
+                json_=merge_snapshot(mode="unmerged", in_progress=False),
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1/merge/files$",
+                json_={
+                    **merge_snapshot(mode="unmerged", in_progress=False),
+                    "source": "worktree",
+                    "files": [merge_file_row()],
+                },
+            ),
+        ],
+        sequence=open_merge_seq(
+            # the server's post-mutation broadcast: the fresh snapshot at
+            # the top level (merge_snapshot already carries task: "t1")
+            {
+                "frame": frame(
+                    "merge_state", **merge_snapshot(mode="conflict", in_progress=True)
+                )
+            },
+            # a frame of ANOTHER task — ignored by the open screen
+            {"frame": frame("merge_state", **merge_snapshot("t2"))},
+        ),
+    )
+    snap = dom["state"]["merge"]["snap"]
+    assert snap["mode"] == "conflict"
+    assert snap["in_progress"] is True
+    summary = dom["merge"]["summary"]["children"]
+    assert "merge in progress" in summary[1]["text"]
+    assert merge_actions_of(dom)["merge-commit"] is True
+    methods = [c["method"] for c in dom["calls"]]
+    assert methods == ["GET", "GET"]  # the frame refetched NOTHING
+
+
+@requires_node
+async def test_commit_is_gated_behind_the_confirm_dialog(tmp_path: Path) -> None:
+    # The irreversible main: the button opens the dialog and sends
+    # NOTHING; only the dialog's confirm issues the POST.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            *MERGE_ROUTES,
+            route(
+                "POST",
+                r"^/tasks/t1/merge/commit$",
+                json_={
+                    "task": "t1",
+                    "committed": True,
+                    "branch": "drcode/t1",
+                    "base_branch": "main",
+                    "output": "",
+                },
+            ),
+        ],
+        sequence=open_merge_seq(
+            {"click": "merge-commit"},
+            {"click": "confirm-ok"},
+        ),
+    )
+    posts = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert posts == [{"method": "POST", "path": "/tasks/t1/merge/commit", "body": None}]
+    assert dom["confirm"]["visible"] is False
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "merge committed"
+
+
+@requires_node
+async def test_commit_dialog_text_names_branches(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=MERGE_ROUTES,
+        sequence=open_merge_seq({"click": "merge-commit"}),
+    )
+    assert [c["method"] for c in dom["calls"]] == ["GET", "GET"]
+    assert dom["confirm"]["visible"] is True
+    assert dom["confirm"]["text"] == (
+        "Commit the resolved merge of task #t1 on drcode/t1? "
+        "The merge into main stays a fast-forward for you"
+    )
+    assert dom["state"]["confirm"] == {"kind": "merge-commit", "task": "t1"}
+
+
+@requires_node
+async def test_abort_dialog_escape_dismisses_without_post(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            *MERGE_ROUTES,
+            route("POST", r"^/tasks/t1/merge/abort$", json_={"aborted": True}),
+        ],
+        sequence=open_merge_seq(
+            {"click": "merge-abort"},
+            {"key": "Escape"},
+            {"click": "merge-abort"},
+            {"click": "confirm-cancel"},
+            {"click": "merge-abort"},
+            {"click": "confirm-ok"},
+        ),
+    )
+    posts = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert posts == [{"method": "POST", "path": "/tasks/t1/merge/abort", "body": None}]
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "merge aborted"
+
+
+@requires_node
+async def test_ff_merge_is_gated_and_needs_fast_forward(tmp_path: Path) -> None:
+    # The ff main is only live for a fast-forwardable snapshot and goes
+    # through the same dialog.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1/merge$",
+                json_=merge_snapshot(
+                    mode="ff", in_progress=False, is_fast_forward=True, report=None
+                ),
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1/merge/files$",
+                json_={
+                    **merge_snapshot(
+                        mode="ff", in_progress=False, is_fast_forward=True, report=None
+                    ),
+                    "source": "numstat",
+                    "files": [
+                        {
+                            "path": "shared.txt",
+                            "added": 2,
+                            "deleted": 1,
+                            "binary": False,
+                        }
+                    ],
+                },
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/merge/ff$",
+                json_={
+                    "task": "t1",
+                    "merged": True,
+                    "branch": "drcode/t1",
+                    "base_branch": "main",
+                    "removed_untracked": [],
+                    "output": "",
+                },
+            ),
+        ],
+        sequence=open_merge_seq(
+            {"click": "merge-ff"},
+            {"click": "confirm-ok"},
+        ),
+    )
+    assert merge_actions_of(dom)["merge-ff"] is True
+    posts = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert posts == [{"method": "POST", "path": "/tasks/t1/merge/ff", "body": None}]
+    files = dom["merge"]["files"]["children"]
+    assert files[0]["children"][1]["text"] == "+2 −1"
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "fast-forwarded"
+
+
+@requires_node
+async def test_checks_button_runs_funnel_and_renders_stages(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            *MERGE_ROUTES,
+            route(
+                "POST",
+                r"^/tasks/t1/merge/checks$",
+                json_={
+                    "task": "t1",
+                    "ok": False,
+                    "failed": ["pytest"],
+                    "report_path": "/tmp/verify.txt",
+                    "checks": [
+                        {
+                            "name": "compile",
+                            "ok": True,
+                            "skipped": False,
+                            "failed_tests": [],
+                            "output": "",
+                        },
+                        {
+                            "name": "pytest",
+                            "ok": False,
+                            "skipped": False,
+                            "failed_tests": ["test_a", "test_b"],
+                            "output": "…",
+                        },
+                    ],
+                },
+            ),
+        ],
+        sequence=open_merge_seq({"click": "merge-checks"}),
+    )
+    posts = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert posts == [{"method": "POST", "path": "/tasks/t1/merge/checks", "body": None}]
+    lines = dom["merge"]["checks"]["children"]
+    assert lines[0]["text"] == "checks failed"
+    assert [line["text"] for line in lines[1:]] == [
+        "✓ compile",
+        "✗ pytest (2 failed)",
+    ]
+
+
+@requires_node
+async def test_unavailable_merge_disables_every_action(tmp_path: Path) -> None:
+    # A merged task: mode null + reason — the summary names it, every
+    # action button is greyed out and clicks send nothing.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks/t1/merge$",
+                json_=merge_snapshot(
+                    available=False,
+                    mode=None,
+                    reason="merged",
+                    in_progress=False,
+                    report=None,
+                ),
+            ),
+        ],
+        sequence=open_merge_seq(
+            {"click": "merge-prepare"},
+            {"click": "merge-checks"},
+            {"click": "merge-commit"},
+            {"click": "merge-abort"},
+            {"click": "merge-ff"},
+            {"click": "merge-resolver"},
+        ),
+    )
+    assert dom["merge"]["visible"] is True
+    summary = dom["merge"]["summary"]["children"]
+    assert summary[-1]["text"] == "already merged"
+    assert not any(merge_actions_of(dom).values())
+    files = dom["merge"]["files"]["children"]
+    assert files[0]["text"] == "(no files)"
+    assert [c["method"] for c in dom["calls"]] == ["GET"]
+
+
+@requires_node
+async def test_merge_close_returns_to_the_run_view(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=MERGE_ROUTES,
+        sequence=open_merge_seq({"click": "merge-close"}),
+    )
+    assert dom["merge"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+    assert dom["state"]["mergeTask"] is None
+
+
+@requires_node
+async def test_merge_load_failure_degrades_into_error_toast(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1/merge$", status=500, json_={"error": "boom"}),
+        ],
+        sequence=open_merge_seq(),
+    )
+    assert dom["merge"]["visible"] is True  # the screen stays usable
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "merge failed"

@@ -18,15 +18,18 @@ everything they need FROM the frontend flows through the
   serve`` (epic E2): task-lifecycle endpoints over the live manager,
   bearer-token + loopback + Host-header authentication. Imported lazily
   by ``run_serve`` only (aiohttp stays off every other startup path).
-
-The WS stream channel and live blocks are epic E3; bundle packaging is
-epic E4.
+- :mod:`.stream_ws` — the ``/ws`` WebSocket channel of the live
+  pipeline (epic E3): the §3 block protocol of
+  ``docs/serve-design.md``, the replay of the current run on connect
+  (from :class:`.blocks.StreamHub`), the append-delta coalescing and
+  the task-status broadcasts. Persistent transcripts of past nodes are
+  served by REST (``GET /tasks/{id}/messages``).
 """
 
 from __future__ import annotations
 
 from .app_state import ServerAppState, ServerVoiceHost
-from .blocks import ServerStreamBlock
+from .blocks import ServerStreamBlock, StreamHub, StreamSubscriber
 from .host import ServerHost
 
 __all__ = [
@@ -34,4 +37,6 @@ __all__ = [
     "ServerHost",
     "ServerStreamBlock",
     "ServerVoiceHost",
+    "StreamHub",
+    "StreamSubscriber",
 ]

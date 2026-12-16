@@ -28,21 +28,46 @@ Workers: ``host_spawn_worker`` delegates to
 standalone asyncio registry keyed by group with textual's
 exclusive-group semantics (an exclusive start cancels the group's
 current worker; ``agent-<task-id>`` / ``tester-<id>`` groups keep
-their meaning).
+their meaning). A run-scoped worker (its group names a task id) gets
+its factory wrapped: the worker body runs with the
+``drcode.server.stream_task`` ContextVar set to the task id, so every
+stream block created inside the run is stamped with its task, and the
+task's previous block history is dropped from the
+:class:`~drcode.server.blocks.StreamHub` registry — the WS replay
+covers the CURRENT run only.
+
+The hub (:attr:`stream_hub`) is this host's WS subscription point: the
+web layer attaches WS clients to it, and every event the host emits is
+offered to the hub for translation into the §3 protocol frames
+(:mod:`drcode.server.stream_ws`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import sys
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
 from ..core.worker_runtime import AsyncioWorkerRuntime
-from .blocks import ServerStreamBlock
+from .blocks import ServerStreamBlock, StreamHub
+
+#: The task id whose run is streaming on THIS worker, set by the
+#: run-scoped factory wrapper of ``ServerHost.host_spawn_worker`` (the
+#: worker body runs inside the spawned task, so the var is properly
+#: scoped to the run's own context).
+stream_task: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "drcode_server_stream_task", default=None
+)
+
+#: Worker-group prefixes that carry a task id (the documented group
+#: naming of the worker runtime: ``agent-<task-id>`` / ``tester-<id>``).
+_RUN_GROUP_PREFIXES = ("agent-", "tester-")
 
 
 class ServerHost:
@@ -69,8 +94,23 @@ class ServerHost:
         self._block_seq = 0
         self._model_status_state = "ok"
         self._runtime = AsyncioWorkerRuntime(on_error=self._worker_error)
+        # The WS stream fan-out (epic E3): blocks register here, every
+        # emitted event is offered to it for translation.
+        self._stream_hub = StreamHub()
+        # The chat-view epoch provider (set by ServerAppState): a block
+        # is stamped with the CURRENT epoch at creation — the pipeline
+        # re-assigns the same value right after (pipeline_stream), but
+        # the hub's block_new frame must not carry a stale 0.
+        self.chat_epoch_provider: Callable[[], int] | None = None
 
     # -- event sink ----------------------------------------------------------
+
+    @property
+    def stream_hub(self) -> StreamHub:
+        """The WS stream fan-out: the subscription point of the /ws
+        channel (``stream_ws.make_ws_handler``) and the registry of the
+        live stream blocks."""
+        return self._stream_hub
 
     def emit(self, type_: str, **fields: Any) -> None:
         """Write one JSONL event (the envelope adds the UTC timestamp)."""
@@ -80,16 +120,17 @@ class ServerHost:
         """Write a pre-built event dict (the blocks' sink), stamping
         the UTC timestamp."""
         out = self._out
-        if out is None:
-            return
-        full = {"ts": datetime.now(UTC).isoformat(), **event}
-        line = json.dumps(full, ensure_ascii=False, default=str)
-        with self._lock:
-            try:
-                out.write(line + "\n")
-                out.flush()
-            except Exception:  # noqa: BLE001, S110 - the sink must never kill a run
-                pass
+        if out is not None:
+            full = {"ts": datetime.now(UTC).isoformat(), **event}
+            line = json.dumps(full, ensure_ascii=False, default=str)
+            with self._lock:
+                try:
+                    out.write(line + "\n")
+                    out.flush()
+                except Exception:  # noqa: BLE001, S110 - the sink must never kill a run
+                    pass
+        # The WS mirror (never fatal, never raising — principle 717651f7).
+        self._stream_hub.observe(event)
 
     def close(self) -> None:
         """Tear down: stop accepting deferred work and close an owned
@@ -196,7 +237,35 @@ class ServerHost:
         if loop is None:
             self.emit("log", message=f"worker {name or group} skipped (no loop)")
             return None
-        return self._runtime.spawn(factory, name=name, group=group, exclusive=exclusive)
+        return self._runtime.spawn(
+            self._stream_scoped_factory(factory, group),
+            name=name,
+            group=group,
+            exclusive=exclusive,
+        )
+
+    def _stream_scoped_factory(self, factory: Any, group: str) -> Any:
+        """Wrap a run-scoped worker factory (group ``agent-<id>`` /
+        ``tester-<id>``): the worker body runs with the run's task id in
+        the ``stream_task`` ContextVar (blocks created inside the run
+        are stamped with it) and the task's block history is reset —
+        the new run's WS replay starts empty."""
+        task_id = None
+        for prefix in _RUN_GROUP_PREFIXES:
+            if group.startswith(prefix):
+                task_id = group[len(prefix) :]
+                break
+        if task_id is None:
+            return factory
+        outer = factory
+        hub = self._stream_hub
+
+        def scoped() -> Any:
+            stream_task.set(task_id)
+            hub.reset_task(task_id)
+            return outer()
+
+        return scoped
 
     def host_log(self, message: Any) -> None:
         self.emit("log", message=str(message))
@@ -223,13 +292,20 @@ class ServerHost:
         at: Any = None,
         initial_text: str = "",
     ) -> ServerStreamBlock:
+        epoch = self.chat_epoch_provider() if self.chat_epoch_provider else 0
         block = ServerStreamBlock(
             kind,
             self.emit_event,
             block_id=self._next_block_id(),
             at=at,
             initial_text=initial_text,
+            task=stream_task.get(),
         )
+        block.stream_epoch = epoch
+        # The WS §3 fan-out: block_new first (with the full initial text —
+        # a tool-call block is exactly that), then the block's own
+        # lifecycle events flow through emit_event → hub.observe.
+        self._stream_hub.register(block)
         self.emit(
             "block_new",
             block_id=block.block_id,

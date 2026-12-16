@@ -330,6 +330,10 @@ class ServerAppState(PipelineLayer):
         # Chat-view epoch: bumped by view_task(); the streaming loop
         # compares it with each block's stream_epoch.
         self._chat_epoch = 0
+        # The host stamps every new stream block with the CURRENT epoch
+        # (the pipeline re-assigns the same value right after; the hub's
+        # block_new WS frame must not carry a stale 0).
+        self.server_host.chat_epoch_provider = lambda: self._chat_epoch
         # Chat batch drain (the server mounts nothing — the fields stay
         # in their neutral state so the drain bookkeeping never fires).
         self._chat_batching = False
@@ -437,11 +441,12 @@ class ServerAppState(PipelineLayer):
     def view_task(self, task_id: str) -> None:
         """Switch the "open" chat view: on the server this only moves
         the bookkeeping (viewed_id, chat epoch) and emits a ``view``
-        event — there is no DOM to rebuild."""
+        event — there is no DOM to rebuild. The event carries the new
+        epoch so the WS layer can translate it into ``view_reset``."""
         self.viewed_id = task_id
         self._chat_epoch += 1
         self._invalidate_chat_delta()
-        self.server_host.emit("view", task_id=task_id)
+        self.server_host.emit("view", task_id=task_id, epoch=self._chat_epoch)
 
     def _write_chat(
         self,
@@ -685,6 +690,7 @@ async def run_serve(project_root: Path) -> None:
     ctx = WebContext(
         token=generate_token(),
         manager=state.manager,
+        stream_hub=state.server_host.stream_hub,
         hooks=WebHooks(
             advance=lambda: on_loop(state._advance),
             restart_run=lambda task_id: on_loop_task(state.run_agent, task_id),

@@ -16,6 +16,18 @@ Events emitted per block (see ``ServerHost.emit`` for the envelope):
 - ``block_set_content`` — filled from history (``set_content``)
 - ``block_finish``   — the block's stream ended (``finish``; idempotent)
 
+The same lifecycle feeds the WS stream channel (epic E3) through
+:class:`StreamHub`: the hub keeps the registry of live blocks (its
+``replay_frames`` rebuilds a fresh client's history of the current run
+from the accumulated text), translates every block event into the
+§3 protocol frame of ``docs/serve-design.md`` (``task`` / ``epoch`` /
+``block`` addressing; ``block_set_content`` under its protocol name
+``block_content``) and fans the frames out into one queue per
+subscribed WS client (:class:`StreamSubscriber`). The coalescing of
+append deltas lives on the consumer side (the per-connection pump of
+:mod:`drcode.server.stream_ws`) — the blocks themselves stay
+synchronous mirrors.
+
 The tool-call blocks additionally expose ``start_spinner`` /
 ``stop_spinner`` (called by the run loops directly, outside the
 protocol): on the server they carry no rendering, so they are silent
@@ -24,9 +36,11 @@ no-ops.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar
 
 #: The JSONL sink a block mirrors its lifecycle into (a dict per event).
 EventSink = Callable[[dict[str, Any]], None]
@@ -50,15 +64,29 @@ class ServerStreamBlock:
         block_id: int,
         at: datetime | None = None,
         initial_text: str = "",
+        task: str | None = None,
     ) -> None:
         self.kind = kind
         self._sink = sink
         self.block_id = block_id
         self.at = at or datetime.now(UTC)
         self.stream_epoch = 0
+        # The task whose run is streaming this block (stamped by
+        # ServerHost from its per-run task context — None outside a run).
+        self.task = task
         self._content = initial_text
         self._finished = False
         self._begun = False
+
+    @property
+    def begun(self) -> bool:
+        """Whether ``begin()`` already ran (replay uses it)."""
+        return self._begun
+
+    @property
+    def finished(self) -> bool:
+        """Whether ``finish()`` already ran (replay uses it)."""
+        return self._finished
 
     # -- core StreamBlock protocol -------------------------------------------
 
@@ -129,3 +157,230 @@ class ServerStreamBlock:
 
     def stop_spinner(self) -> None:
         """Tool result arrived — nothing to render on the server."""
+
+
+# -- WS stream fan-out (epic E3, §3 of docs/serve-design.md) --------------------
+
+
+class StreamSubscriber:
+    """One connected WS client's outgoing frame queue.
+
+    The queue is unbounded by design: the frames are small text JSON,
+    the per-connection pump (``stream_ws``) drains continuously and the
+    clients are loopback-only local shells (flow control is explicitly
+    out of E3's scope, see the deliverable) — a slow client costs
+    memory, never the run's integrity.
+    """
+
+    __slots__ = ("queue", "sid")
+
+    def __init__(self, sid: int) -> None:
+        self.sid = sid
+        self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+
+class StreamHub:
+    """The fan-out point of the §3 WS stream protocol.
+
+    Three responsibilities:
+
+    1. **Live-block registry** — every block created by the host is
+       kept here (with its accumulated text) until the task's NEXT run
+       starts (:meth:`reset_task`): this is what a freshly connected WS
+       client's replay of the current run is rebuilt from. Persistent
+       transcripts of past nodes deliberately do NOT flow through WS —
+       they are served by ``GET /tasks/{id}/messages``.
+    2. **Translation** — :meth:`observe` consumes the JSONL events the
+       host emits (the blocks' own sink plus the host's own events) and
+       turns the relevant ones into §3 protocol frames: block events
+       (addressed ``task``/``epoch``/``block``; ``block_set_content``
+       under its protocol name ``block_content``), ``notify``,
+       ``model_status`` and the ``view`` event as ``view_reset``.
+    3. **Fan-out** — :meth:`broadcast_frame` (the task-status entries
+       the web layer wires from the TaskManager listeners) and the
+       frames above land in every subscriber's queue. Broadcasts are
+       thread-safe: TaskManager listeners may fire from worker threads,
+       in which case delivery hops onto the hub's loop via
+       ``call_soon_threadsafe``.
+
+    Nothing here may ever raise into the pipeline: a broken frame or a
+    dead loop degrades to a dropped event (principle 717651f7).
+    """
+
+    #: JSONL event type → WS protocol event name. ``block_new`` is NOT
+    #: in the map: the hub broadcasts it itself from :meth:`register`
+    #: (the JSONL ``block_new`` carries no task/epoch stamp).
+    _BLOCK_EVENTS: ClassVar[dict[str, str]] = {
+        "block_begin": "block_begin",
+        "block_append": "block_append",
+        "block_set_content": "block_content",
+        "block_finish": "block_finish",
+    }
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._subscribers: list[StreamSubscriber] = []
+        self._next_sid = 0
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._blocks: list[ServerStreamBlock] = []
+        self._blocks_by_id: dict[int, ServerStreamBlock] = {}
+
+    # -- subscription ----------------------------------------------------------
+
+    def subscribe(self) -> StreamSubscriber:
+        """Register a new client: returns its queue holder. Must be
+        called on the event loop the WS connection lives on."""
+        with self._lock:
+            self._next_sid += 1
+            sub = StreamSubscriber(self._next_sid)
+            self._subscribers.append(sub)
+            try:
+                self._loop = asyncio.get_running_loop()
+            except RuntimeError:  # pragma: no cover - handler always has a loop
+                pass
+        return sub
+
+    def unsubscribe(self, sub: StreamSubscriber) -> None:
+        """Detach a client (its queue stops receiving frames)."""
+        with self._lock:
+            self._subscribers = [s for s in self._subscribers if s is not sub]
+
+    # -- block registry ----------------------------------------------------------
+
+    def register(self, block: ServerStreamBlock) -> None:
+        """Add a freshly created block to the live registry and broadcast
+        its ``block_new`` frame (with the full initial text — a tool-call
+        block is exactly that: one message, no deltas)."""
+        with self._lock:
+            self._blocks.append(block)
+            self._blocks_by_id[block.block_id] = block
+        self._broadcast(
+            self._block_frame(
+                block, "block_new", at=block.at.isoformat(), text=block.get_content()
+            )
+        )
+
+    def reset_task(self, task_id: str) -> None:
+        """Drop the task's blocks from the registry — the NEXT run of the
+        task just started, so its replay history starts empty."""
+        with self._lock:
+            self._blocks = [b for b in self._blocks if b.task != task_id]
+            self._blocks_by_id = {
+                bid: b for bid, b in self._blocks_by_id.items() if b.task != task_id
+            }
+
+    def replay_frames(self) -> list[dict[str, Any]]:
+        """The current run's history as §3 frames, in block order: for
+        every live block its lifecycle condensed (new → begin → full
+        content → finish as far as it progressed). Sent to a client
+        right after subscribe, before any queued live frame."""
+        with self._lock:
+            blocks = list(self._blocks)
+        frames: list[dict[str, Any]] = []
+        for block in blocks:
+            frames.append(
+                self._block_frame(block, "block_new", at=block.at.isoformat(), text="")
+            )
+            if block.begun:
+                frames.append(self._block_frame(block, "block_begin"))
+            content = block.get_content()
+            if content:
+                frames.append(self._block_frame(block, "block_content", text=content))
+            if block.finished:
+                frames.append(self._block_frame(block, "block_finish"))
+        return frames
+
+    # -- translation / fan-out -------------------------------------------------
+
+    def observe(self, event: dict[str, Any]) -> None:
+        """Translate one JSONL event into the WS protocol (never
+        raises). Called by ``ServerHost.emit_event`` for every event it
+        writes."""
+        try:
+            etype = event.get("type") or ""
+            block_type = self._BLOCK_EVENTS.get(etype)
+            if block_type is not None:
+                raw_id = event.get("block_id")
+                block = (
+                    self._blocks_by_id.get(raw_id) if isinstance(raw_id, int) else None
+                )
+                if block is None:
+                    return
+                frame = self._block_frame(block, block_type)
+                if etype == "block_append":
+                    frame["text"] = event.get("text", "")
+                elif etype == "block_set_content":
+                    frame["text"] = event.get("content", "")
+                self._broadcast(frame)
+            elif etype == "notify":
+                self._broadcast(
+                    {
+                        "event": "notify",
+                        "message": event.get("message", ""),
+                        "title": event.get("title", ""),
+                        "severity": event.get("severity", "information"),
+                    }
+                )
+            elif etype == "model_status":
+                self._broadcast(
+                    {
+                        "event": "model_status",
+                        "label": event.get("label", ""),
+                        "state": event.get("state", "ok"),
+                    }
+                )
+            elif etype == "view":
+                # view_task() switched the chat-view generation: the client
+                # must wipe its timeline and re-address by the new epoch.
+                self._broadcast(
+                    {
+                        "event": "view_reset",
+                        "task": event.get("task_id"),
+                        "epoch": event.get("epoch", 0),
+                    }
+                )
+        except Exception:  # noqa: BLE001, S110 - a broken frame must never kill a run
+            pass
+
+    def broadcast_frame(self, frame: dict[str, Any]) -> None:
+        """Fan one pre-built frame (the task-status entries) out to every
+        subscriber. Thread-safe; a no-op before the first subscriber."""
+        self._broadcast(frame)
+
+    def _block_frame(
+        self, block: ServerStreamBlock, event: str, **extra: Any
+    ) -> dict[str, Any]:
+        return {
+            "event": event,
+            "task": block.task,
+            "epoch": block.stream_epoch,
+            "block": f"b{block.block_id}",
+            "kind": block.kind,
+            **extra,
+        }
+
+    def _broadcast(self, frame: dict[str, Any]) -> None:
+        with self._lock:
+            subscribers = list(self._subscribers)
+            loop = self._loop
+        if not subscribers or loop is None or loop.is_closed():
+            return
+        try:
+            running: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._fanout(frame, subscribers)
+        else:
+            # A TaskManager listener firing from a worker thread: hop onto
+            # the hub's loop (the WS queues are asyncio queues).
+            try:
+                loop.call_soon_threadsafe(self._fanout, frame, subscribers)
+            except RuntimeError:  # pragma: no cover - loop died mid-broadcast
+                pass
+
+    def _fanout(
+        self, frame: dict[str, Any], subscribers: list[StreamSubscriber]
+    ) -> None:
+        for sub in subscribers:
+            sub.queue.put_nowait(frame)

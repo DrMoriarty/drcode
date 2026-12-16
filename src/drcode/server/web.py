@@ -26,6 +26,14 @@ Endpoint map (§5):
 `POST /tasks/{id}/hold`     park / resume (`{"on": true|false}`)
 `POST /tasks/{id}/done`     finish by hand (the Ctrl+D semantics)
 `POST /tasks/{id}/cancel`   cancel (the Ctrl+X power-action semantics)
+`GET /tasks/{id}/messages`  the persistent dev transcript
+                            (`Task.messages` — serialized ModelMessage
+                            dicts; the live-run counterpart is the /ws
+                            channel's replay)
+`/ws?token=…`               the live WS stream (epic E3,
+                            :mod:`drcode.server.stream_ws`): §3 block
+                            frames + view_reset + task-status events,
+                            replay of the current run on connect
 ==========================  ============================================
 
 All responses are JSON. Errors are JSON too and coarse: 401 (no/bad
@@ -35,8 +43,9 @@ unknown kind or status / dependency validation), 409 (the mutation does
 not apply to the task's current status — the body names the way out,
 like the MCP gating matrix does).
 
-Out of scope here (epic E3): the WS stream channel, live blocks, the
-event replay.
+Out of scope here: the WS stream channel itself lives in
+:mod:`drcode.server.stream_ws` — this module only registers the route
+and wires the TaskManager status listeners into the hub.
 """
 
 from __future__ import annotations
@@ -59,6 +68,8 @@ from ..task_overlap import (
     find_file_overlaps,
 )
 from . import auth
+from .blocks import StreamHub
+from .stream_ws import make_ws_handler
 
 
 @dataclass
@@ -123,6 +134,10 @@ class WebContext:
     hooks: WebHooks = field(default_factory=WebHooks)
     #: The origin stamp of tasks created through the REST surface.
     origin: str = "rest"
+    #: The WS stream hub (epic E3) — normally the live
+    #: ``ServerHost.stream_hub``; `None` (tests over a bare manager)
+    #: serves /ws with an empty, silent hub.
+    stream_hub: StreamHub | None = None
 
 
 #: The application key under which the :class:`WebContext` is stored.
@@ -534,16 +549,74 @@ async def cancel_task(request: web.Request) -> web.Response:
 # -- assembly --------------------------------------------------------------------
 
 
+@_json_errors
+async def get_task_messages(request: web.Request) -> web.Response:
+    """GET /tasks/{id}/messages — the task's persistent dev transcript
+    (``Task.messages``: the serialized ModelMessage dicts exactly as the
+    ``<id>.transcript.json`` sidecar stores them). This is the
+    WS channel's complement: the live stream covers the CURRENT run
+    only, the recorded history of past nodes is fetched here."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task = _require_known(ctx, request.match_info["task_id"])
+    return web.json_response({"task": task.id, "messages": task.messages})
+
+
+def _wire_task_status_listeners(manager: TaskManager, hub: StreamHub) -> None:
+    """Broadcast the task-lifecycle transitions to the WS subscribers
+    (the listeners of ``task_manager.py:367-387``). The listener
+    contract is sync + fast + non-raising — the hub's broadcast is all
+    three (and hops onto the WS loop itself when a listener fires from
+    a worker thread). The COMPLETED transition funnels through the
+    STATUS listener too, so no separate completion wiring is needed."""
+
+    def on_status(task: Task, old: TaskStatus, new: TaskStatus, origin: str) -> None:
+        hub.broadcast_frame(
+            {
+                "event": "task_status",
+                "task": task.id,
+                "status": new.value,
+                "old": old.value,
+                "origin": origin,
+            }
+        )
+
+    def on_creation(task: Task, origin: str) -> None:
+        hub.broadcast_frame(
+            {
+                "event": "task_created",
+                "task": task.id,
+                "title": task.title,
+                "kind": task.kind.value,
+                "origin": origin,
+            }
+        )
+
+    def on_removal(task_id: str) -> None:
+        hub.broadcast_frame({"event": "task_removed", "task": task_id})
+
+    manager.add_status_listener(on_status)
+    manager.add_creation_listener(on_creation)
+    manager.add_removal_listener(on_removal)
+
+
 def make_app(ctx: WebContext) -> web.Application:
-    """The aiohttp application: the guard middleware + the §5 routes."""
+    """The aiohttp application: the guard middleware + the §5 routes +
+    the /ws stream channel."""
     app = web.Application(middlewares=[guard_middleware])
     app[CTX_KEY] = ctx  # type: ignore[assignment]
     app.router.add_get("/tasks", list_tasks)
     app.router.add_post("/tasks", create_task)
     app.router.add_get("/tasks/{task_id}", get_task)
+    app.router.add_get("/tasks/{task_id}/messages", get_task_messages)
     app.router.add_patch("/tasks/{task_id}", patch_task)
     app.router.add_post("/tasks/{task_id}/input", send_input)
     app.router.add_post("/tasks/{task_id}/hold", set_hold)
     app.router.add_post("/tasks/{task_id}/done", mark_done)
     app.router.add_post("/tasks/{task_id}/cancel", cancel_task)
+    app.router.add_get("/ws", make_ws_handler(ctx.stream_hub or StreamHub()))
+    if ctx.stream_hub is not None:
+        # The task-status broadcast needs the live hub; without one
+        # (tests over a bare manager) the listeners would fire into the
+        # void — skip the registration instead.
+        _wire_task_status_listeners(ctx.manager, ctx.stream_hub)
     return app

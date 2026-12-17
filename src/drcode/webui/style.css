@@ -50,13 +50,24 @@ html, body {
   min-width: 0;
 }
 
-/* The right column: the history timeline plus, pinned under it, the
- * selected task's input row (outside the scrolling #timeline, so it
- * stays fixed at the bottom of the main area while the history
+/* The right column: the history timeline with the selected task's
+ * todo checklist as a side column NEXT to it, and, pinned under both,
+ * the selected task's input row (outside the scrolling #timeline, so
+ * it stays fixed at the bottom of the main area while the history
  * scrolls above it). */
 #main-col {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The horizontal band inside the main column: the scrolling history
+ * (left) plus the todo side column (right, hidden without a
+ * selection). */
+#main-row {
+  display: flex;
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
 }
@@ -571,14 +582,23 @@ html, body {
 
 /* -- todo panel: the selected task's read-only checklist ------------------------- */
 
-/* Same show/hide discipline as #activity-panel: the `hidden` attribute
-   is the single switch, driven by renderTodos (on while a task is
-   selected; an empty checklist shows the empty state, not a hide). */
+/* The panel is a side column INSIDE the main area (a sibling of the
+ * scrolling #timeline under #main-row), not a sidebar block. Same
+ * show/hide discipline as #activity-panel: the `hidden` attribute is
+ * the single switch, driven by renderTodos (on while a task is
+ * selected; an empty checklist shows the empty state, not a hide). */
 #todo-panel[hidden] { display: none; }
 
 #todo-panel {
-  border-top: 1px solid var(--border);
+  flex: 0 0 15rem;
+  width: 15rem;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--panel);
   padding: 0.6rem;
+  overflow-y: auto;
 }
 
 #todo-head {
@@ -586,6 +606,7 @@ html, body {
   align-items: center;
   gap: 0.4rem;
   margin-bottom: 0.4rem;
+  flex: 0 0 auto;
 }
 
 #todo-title {
@@ -605,6 +626,8 @@ html, body {
   margin: 0;
   padding: 0;
   font-size: 0.78rem;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .todo {

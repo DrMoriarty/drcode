@@ -93,7 +93,6 @@
       </span>
       <span id="th-branch" class="th-chip th-dim"></span>
       <span id="th-rounds" class="th-chip th-dim"></span>
-      <span id="th-cost" class="th-chip th-dim"></span>
       <span id="th-deps" class="th-chip th-deps">
         <!-- The chip list is hidden entirely while the task has no
              dependencies (renderDeps owns the [hidden] flag); the dep
@@ -120,7 +119,8 @@
            mark done — every status except completed/cancelled;
            retype    — queued / hold / draft (the statuses set_kind
                        accepts).
-           The #th-ctx counter stays the strip's rightmost element. -->
+           The cost chip (#th-cost) closes the strip as the last
+           visible element. -->
       <span id="task-toolbar" class="th-toolbar" aria-label="selected task actions">
         <button id="tb-hold" class="th-btn tb-btn" type="button"
                 title="hold / resume">hold</button>
@@ -143,6 +143,7 @@
       </span>
       <button id="th-ctx" class="th-chip th-btn" type="button"
               title="context breakdown (≈ per-agent)">ctx</button>
+      <span id="th-cost" class="th-chip th-dim"></span>
     </div>
     <!-- The selected task's todo checklist lives in the MAIN area, as a
          horizontal block BETWEEN the history timeline (#main-row) and

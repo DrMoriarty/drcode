@@ -1,24 +1,36 @@
-"""Packaging for DrCodeDesktop.
+"""Packaging for the desktop shells.
 
-Builds the shell with PyInstaller (desktop.spec) around the pre-built
+Builds a shell with PyInstaller (desktop.spec) around the pre-built
 drcode onedir payload (``scripts/build-binary.sh`` → ``dist/drcode/``)
-and produces per-platform distributables:
+and produces per-platform distributables. Two flavors exist:
 
-  macos      DrCodeDesktop.app (inside a drcode-desktop-<version>-<target>.zip)
+  DrCodeDesktop (default; the current shell)
+      the thin client over ``drcode serve`` + the bundled webui
+
+  DrCodeApp (--legacy; the restored legacy PTY-bridge shell)
+      pywebview + xterm.js + the shell's own ws/pty bridge
+      (desktop/server.py + desktop/pty_session.py + desktop/web/)
+
+Artifacts per target:
+
+  macos      <flavor>.app (inside a <prefix>-<version>-<target>.zip)
              — Info.plist + icon + ad-hoc codesign (real Developer ID
              signing is an external condition: set
              DRCODE_CODESIGN_IDENTITY, otherwise ad-hoc)
-  appimage   drcode-desktop-<version>-<target>.AppImage — bundles
+  appimage   <prefix>-<version>-<target>.AppImage — bundles
              WebKitGTK (ldd-closure of seed libs) so the runtime WebKit
              version stops mattering
-  deb        drcode-desktop-<version>-<target>.deb — system package that
+  deb        <prefix>-<version>-<target>.deb — system package that
              *depends* on distro-provided WebKitGTK instead of bundling
+
+(prefix is ``drcode-desktop`` or ``drcode-app``)
 
 Usage (from the repo root)::
 
     uv run --group desktop --group build python -m desktop.packaging --target macos
     uv run --group desktop --group build python -m desktop.packaging --target appimage
     uv run --group desktop --group build python -m desktop.packaging --target deb
+    uv run --group desktop --group build python -m desktop.packaging --target macos --legacy
 
 The drcode payload is NOT rebuilt by default; pass ``--build-payload``
 to run ``scripts/build-binary.sh`` first when it is missing.
@@ -32,14 +44,50 @@ import platform
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 DESKTOP = Path(__file__).resolve().parent
 VERSION_FILE = REPO / "version"
 
-APP_NAME = "DrCodeDesktop"
-BUNDLE_ID = "com.drmoriarty.drcode-desktop"
+
+@dataclass(frozen=True)
+class AppFlavor:
+    """Which shell flavor a build produces (desktop.spec reads the same
+    decision from the DRCODE_DESKTOP_LEGACY env var this module sets)."""
+
+    name: str  # PyInstaller EXE/COLLECT/BUNDLE name, window title
+    bundle_id: str  # macOS CFBundleIdentifier
+    artifact_prefix: str  # distributable file names (zip/AppImage/deb)
+    linux_bin: str  # /usr/bin symlink name in the .deb
+    wm_class: str  # StartupWMClass of the .desktop entry
+    deb_description_lines: tuple[str, ...]  # the .deb control Description body
+
+
+DESKTOP_FLAVOR = AppFlavor(
+    name="DrCodeDesktop",
+    bundle_id="com.drmoriarty.drcode-desktop",
+    artifact_prefix="drcode-desktop",
+    linux_bin="drcode-desktop",
+    wm_class="drcode-desktop",
+    deb_description_lines=(
+        " Runs the existing drcode bundle via `drcode serve` in an",
+        " embedded webview (pywebview client).",
+    ),
+)
+
+LEGACY_FLAVOR = AppFlavor(
+    name="DrCodeApp",
+    bundle_id="com.drmoriarty.drcode-app",
+    artifact_prefix="drcode-app",
+    linux_bin="drcode-app",
+    wm_class="drcode-app",
+    deb_description_lines=(
+        " Runs the existing drcode TUI bundle in an embedded terminal",
+        " (pywebview + xterm.js + PTY bridge).",
+    ),
+)
 
 # Shared libraries the AppImage must bundle even though ldd cannot trace
 # them from PyInstaller output (pywebview loads the GTK/WebKit stack
@@ -155,11 +203,11 @@ def generate_icon(path: Path, size: int = 512) -> Path:
     return path
 
 
-def ensure_icns(png_path: Path, icns_path: Path) -> Path:
+def ensure_icns(png_path: Path, icns_path: Path, app_name: str) -> Path:
     """macOS icns via iconutil (ships with macOS)."""
     if icns_path.exists() and icns_path.stat().st_mtime >= png_path.stat().st_mtime:
         return icns_path
-    iconset = icns_path.parent / f"{APP_NAME}.iconset"
+    iconset = icns_path.parent / f"{app_name}.iconset"
     iconset.mkdir(parents=True, exist_ok=True)
     try:
         from PIL import Image
@@ -183,7 +231,7 @@ def ensure_icns(png_path: Path, icns_path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def build_shell(payload_dir: Path, dist_dir: Path) -> Path:
+def build_shell(payload_dir: Path, dist_dir: Path, flavor: AppFlavor) -> Path:
     """Run PyInstaller for the shell; returns the build output path.
 
     The shell gets its OWN dist/work directories (`dist-desktop/`,
@@ -194,12 +242,15 @@ def build_shell(payload_dir: Path, dist_dir: Path) -> Path:
     env = dict(os.environ)
     env["DRCODE_PAYLOAD"] = str(payload_dir)
     env["DRCODE_DESKTOP_VERSION"] = repo_version()
+    # desktop.spec reads the same flavor decision (name, web/ data, runtime hook).
+    if flavor is LEGACY_FLAVOR:
+        env["DRCODE_DESKTOP_LEGACY"] = "1"
 
     png = DESKTOP / "build" / "icon.png"
     generate_icon(png)
     if sys.platform == "darwin":
         icns = DESKTOP / "build" / "icon.icns"
-        ensure_icns(png, icns)
+        ensure_icns(png, icns, flavor.name)
         env["DRCODE_DESKTOP_ICNS"] = str(icns)
 
     run(
@@ -216,7 +267,7 @@ def build_shell(payload_dir: Path, dist_dir: Path) -> Path:
         cwd=REPO,
         env=env,
     )
-    out = dist_dir / (f"{APP_NAME}.app" if sys.platform == "darwin" else APP_NAME)
+    out = dist_dir / (f"{flavor.name}.app" if sys.platform == "darwin" else flavor.name)
     if not out.exists():
         raise SystemExit(f"expected build output missing: {out}")
     return out
@@ -387,20 +438,22 @@ def find_seed_libs() -> list[Path]:
     return found
 
 
-def write_desktop_file(path: Path, exec_cmd: str, icon_name: str) -> None:
+def write_desktop_file(
+    path: Path, exec_cmd: str, icon_name: str, flavor: AppFlavor
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "\n".join(
             [
                 "[Desktop Entry]",
                 "Type=Application",
-                f"Name={APP_NAME}",
+                f"Name={flavor.name}",
                 "Comment=Native shell around the drcode coding agent",
                 f"Exec={exec_cmd}",
                 f"Icon={icon_name}",
                 "Terminal=false",
                 "Categories=Development;IDE;Utility;",
-                "StartupWMClass=drcode-desktop",
+                f"StartupWMClass={flavor.wm_class}",
                 "NoDisplay=false",
                 "",
             ]
@@ -414,16 +467,16 @@ def write_desktop_file(path: Path, exec_cmd: str, icon_name: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def build_appimage(shell_dir: Path, dist_out: Path) -> Path:
+def build_appimage(shell_dir: Path, dist_out: Path, flavor: AppFlavor) -> Path:
     arch = linux_arch()
-    app_dir = DESKTOP / "build" / f"{APP_NAME}.AppDir"
+    app_dir = DESKTOP / "build" / f"{flavor.name}.AppDir"
     if app_dir.exists():
         shutil.rmtree(app_dir)
     (app_dir / "usr" / "bin").mkdir(parents=True)
     (app_dir / "usr" / "lib").mkdir(parents=True)
 
     # The PyInstaller onedir output becomes the app payload.
-    shutil.copytree(shell_dir, app_dir / "usr" / "bin" / APP_NAME, symlinks=True)
+    shutil.copytree(shell_dir, app_dir / "usr" / "bin" / flavor.name, symlinks=True)
 
     libs_dir = app_dir / "usr" / "lib"
     seeds = find_seed_libs()
@@ -431,11 +484,12 @@ def build_appimage(shell_dir: Path, dist_out: Path) -> Path:
     copy_typelibs(libs_dir)
     print(f"AppImage: bundled {len(copied)} shared libraries + typelibs")
 
-    generate_icon(app_dir / f"{APP_NAME}.png", 512)
+    generate_icon(app_dir / f"{flavor.name}.png", 512)
     write_desktop_file(
-        app_dir / f"{APP_NAME}.desktop",
-        exec_cmd=f"{APP_NAME}.AppDir/AppRun",
-        icon_name=APP_NAME,
+        app_dir / f"{flavor.name}.desktop",
+        exec_cmd=f"{flavor.name}.AppDir/AppRun",
+        icon_name=flavor.name,
+        flavor=flavor,
     )
 
     apprun = app_dir / "AppRun"
@@ -447,7 +501,7 @@ def build_appimage(shell_dir: Path, dist_out: Path) -> Path:
                 'export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
                 'export GI_TYPELIB_PATH="$HERE/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"',
                 'export GDK_PIXBUF_MODULEDIR="$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders"',
-                f'exec "$HERE/usr/bin/{APP_NAME}/{APP_NAME}" "$@"',
+                f'exec "$HERE/usr/bin/{flavor.name}/{flavor.name}" "$@"',
                 "",
             ]
         ),
@@ -457,7 +511,10 @@ def build_appimage(shell_dir: Path, dist_out: Path) -> Path:
 
     dist_out.mkdir(parents=True, exist_ok=True)
     tool = _appimage_tool(arch)
-    out_file = dist_out / f"drcode-desktop-{repo_version()}-{linux_target()}.AppImage"
+    out_file = (
+        dist_out
+        / f"{flavor.artifact_prefix}-{repo_version()}-{linux_target()}.AppImage"
+    )
     run(
         [tool, "--appimage-extract-and-run", str(app_dir), str(out_file)],
         cwd=REPO,
@@ -487,7 +544,7 @@ def _appimage_tool(arch: str) -> Path:
 DEB_DEPENDS = "libgtk-3-0, libwebkit2gtk-4.1-0, libgirepository-1.0-1"
 
 
-def build_deb(shell_dir: Path, dist_out: Path) -> Path:
+def build_deb(shell_dir: Path, dist_out: Path, flavor: AppFlavor) -> Path:
     arch_map = {"x86_64": "amd64", "aarch64": "arm64"}
     deb_arch = arch_map[linux_arch()]
     version = repo_version()
@@ -495,13 +552,13 @@ def build_deb(shell_dir: Path, dist_out: Path) -> Path:
     if root.exists():
         shutil.rmtree(root)
 
-    opt = root / "opt" / "drcode-desktop"
-    shutil.copytree(shell_dir, opt / APP_NAME, symlinks=True)
+    opt = root / "opt" / flavor.artifact_prefix
+    shutil.copytree(shell_dir, opt / flavor.name, symlinks=True)
 
     bin_link = root / "usr" / "bin"
     bin_link.mkdir(parents=True, exist_ok=True)
-    (bin_link / "drcode-desktop").symlink_to(
-        f"/opt/drcode-desktop/{APP_NAME}/{APP_NAME}"
+    (bin_link / flavor.linux_bin).symlink_to(
+        f"/opt/{flavor.artifact_prefix}/{flavor.name}/{flavor.name}"
     )
 
     generate_icon(
@@ -512,13 +569,14 @@ def build_deb(shell_dir: Path, dist_out: Path) -> Path:
         / "hicolor"
         / "512x512"
         / "apps"
-        / "drcode.png",
+        / f"{flavor.name}.png",
         512,
     )
     write_desktop_file(
-        root / "usr" / "share" / "applications" / "drcode.desktop",
-        exec_cmd="/usr/bin/drcode-desktop",
-        icon_name="drcode",
+        root / "usr" / "share" / "applications" / f"{flavor.linux_bin}.desktop",
+        exec_cmd=f"/usr/bin/{flavor.linux_bin}",
+        icon_name=flavor.name,
+        flavor=flavor,
     )
 
     control = root / "DEBIAN" / "control"
@@ -526,17 +584,16 @@ def build_deb(shell_dir: Path, dist_out: Path) -> Path:
     control.write_text(
         "\n".join(
             [
-                "Package: drcode-desktop",
+                f"Package: {flavor.artifact_prefix}",
                 f"Version: {version}",
                 f"Architecture: {deb_arch}",
                 "Maintainer: DrMoriarty <drmoriarty.0@gmail.com>",
                 f"Depends: {DEB_DEPENDS}",
-                f"Installed-Size: {int(_tree_size_kb(opt / APP_NAME))}",
+                f"Installed-Size: {int(_tree_size_kb(opt / flavor.name))}",
                 "Section: devel",
                 "Priority: optional",
-                f"Description: {APP_NAME} — native shell around the drcode coding agent",
-                " Runs the existing drcode bundle via `drcode serve` in an",
-                " embedded webview (pywebview client).",
+                f"Description: {flavor.name} — native shell around the drcode coding agent",
+                *flavor.deb_description_lines,
                 "",
             ]
         ),
@@ -544,7 +601,7 @@ def build_deb(shell_dir: Path, dist_out: Path) -> Path:
     )
 
     dist_out.mkdir(parents=True, exist_ok=True)
-    out_file = dist_out / f"drcode-desktop-{version}-{linux_target()}.deb"
+    out_file = dist_out / f"{flavor.artifact_prefix}-{version}-{linux_target()}.deb"
     run(["dpkg-deb", "--build", "--root-owner-group", str(root), str(out_file)])
     return out_file
 
@@ -567,17 +624,26 @@ def macos_arch() -> str:
     return "macos-arm64" if machine == "arm64" else "macos-x86_64"
 
 
-def build_macos(payload_dir: Path, dist_out: Path) -> Path:
-    app_path = build_shell(payload_dir, REPO / "dist-desktop")
+def build_macos(payload_dir: Path, dist_out: Path, flavor: AppFlavor) -> Path:
+    app_path = build_shell(payload_dir, REPO / "dist-desktop", flavor)
     codesign_app(app_path)
     return zip_app(
-        app_path, dist_out / f"drcode-desktop-{repo_version()}-{macos_arch()}.zip"
+        app_path,
+        dist_out / f"{flavor.artifact_prefix}-{repo_version()}-{macos_arch()}.zip",
     )
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build DrCodeDesktop distributables")
+    parser = argparse.ArgumentParser(description="Build desktop-shell distributables")
     parser.add_argument("--target", choices=["macos", "appimage", "deb"], required=True)
+    parser.add_argument(
+        "--legacy",
+        action="store_true",
+        help=(
+            "build the LEGACY PTY-bridge shell as DrCodeApp "
+            "(default: the serve-mode shell as DrCodeDesktop)"
+        ),
+    )
     parser.add_argument(
         "--payload", help="drcode onedir bundle dir (default dist/drcode)"
     )
@@ -591,6 +657,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    flavor = LEGACY_FLAVOR if args.legacy else DESKTOP_FLAVOR
     payload_dir = ensure_payload(
         Path(args.payload) if args.payload else None, args.build_payload
     )
@@ -598,17 +665,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.target == "macos":
         if sys.platform != "darwin":
             raise SystemExit("target macos must run on macOS")
-        out = build_macos(payload_dir, dist_out)
+        out = build_macos(payload_dir, dist_out, flavor)
     elif args.target == "appimage":
         if not sys.platform.startswith("linux"):
             raise SystemExit("target appimage must run on Linux")
-        shell = build_shell(payload_dir, REPO / "dist-desktop")
-        out = build_appimage(shell, dist_out)
+        shell = build_shell(payload_dir, REPO / "dist-desktop", flavor)
+        out = build_appimage(shell, dist_out, flavor)
     else:
         if not sys.platform.startswith("linux"):
             raise SystemExit("target deb must run on Linux")
-        shell = build_shell(payload_dir, REPO / "dist-desktop")
-        out = build_deb(shell, dist_out)
+        shell = build_shell(payload_dir, REPO / "dist-desktop", flavor)
+        out = build_deb(shell, dist_out, flavor)
     print(f"\nReady: {out}")
     return 0
 

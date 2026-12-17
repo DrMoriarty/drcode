@@ -8,9 +8,18 @@ base URL and the per-run token from its stdout (two flushed lines —
 the contract in :mod:`serve_session`), and loads the bundled web
 client straight from that server. Zero drcode logic lives here.
 
+LEGACY: the previous launch mode — a PTY bridge (``desktop/server.py`` +
+``desktop/pty_session.py``) relaying terminal bytes to an xterm.js page
+served by the shell's own aiohttp server — lives on as the launch mode
+of the separate legacy build (``DrCodeApp``, ``desktop/packaging.py
+--legacy``); in the DrCodeDesktop shell it stays reachable through the
+explicit ``--legacy-pty`` flag (or the DRCODE_DESKTOP_LEGACY=1
+environment the legacy bundle's runtime hook sets).
+
 Run from the repo root (dev mode)::
 
     uv run --group desktop python desktop/app.py --dev --project /path/to/project
+    uv run --group desktop python desktop/app.py --dev --legacy-pty --project /path
 
 Launching without ``--project`` (double-click in Finder, ``open -a``)
 shows a native folder dialog first; cancelling it exits cleanly.
@@ -21,11 +30,14 @@ Frozen builds are produced by ``desktop/packaging.py`` (see that module).
 from __future__ import annotations
 
 import argparse
+import asyncio
+import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
-from typing import NoReturn, Protocol
+from typing import TYPE_CHECKING, NoReturn, Protocol
 
 try:  # package import (tests) or script import (PyInstaller / dev run)
     from . import fonts as fonts_mod
@@ -36,6 +48,9 @@ except ImportError:  # pragma: no cover - script/frozen entry
     import projects as projects_mod  # type: ignore[no-redef]
     from serve_session import ServeSession, resolve_payload  # type: ignore[no-redef]
 
+if TYPE_CHECKING:  # pragma: no cover - typing only (legacy PTY mode)
+    from server import ShellContext
+
 try:
     import webview
 except ImportError as exc:  # pragma: no cover
@@ -45,6 +60,7 @@ except ImportError as exc:  # pragma: no cover
     ) from exc
 
 APP_TITLE = "DrCodeDesktop"
+APP_TITLE_LEGACY = "DrCodeApp"
 WINDOW_DEFAULTS = {"width": 1100, "height": 760, "min_size": (480, 320)}
 
 
@@ -62,9 +78,10 @@ def _exit_process(code: int) -> NoReturn:
     window-less process: it sits in the Dock/tray, ignores the OS quit
     request and needs a force kill.
 
-    Everything the shell owns (the serve process) is already torn down
-    by ``main`` before this runs, so the leftover threads have nothing
-    left to do — leave hard instead of joining them.
+    Everything the shell owns (the serve process, or the legacy PTY
+    sessions and server loop) is already torn down by ``main`` before
+    this runs, so the leftover threads have nothing left to do — leave
+    hard instead of joining them.
     """
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -423,6 +440,34 @@ def choose_project_standalone() -> str | None:
     return None
 
 
+def _serve(ctx: ShellContext, ready: threading.Event) -> None:
+    """Background thread: aiohttp server on its own loop, runs until app exit."""
+    try:  # package-relative import (tests, `python -m desktop`)
+        from .server import run_server
+    except ImportError:  # pragma: no cover - script/frozen entry
+        from server import run_server  # type: ignore[no-redef]
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    ctx.loop = loop
+
+    async def _start() -> str:
+        _runner, base_url = await run_server(ctx)
+        return base_url
+
+    try:
+        base_url = loop.run_until_complete(_start())
+        ctx.base_url = base_url
+    except Exception as exc:  # pragma: no cover  # noqa: BLE001 - report any server failure
+        ctx.startup_error = f"shell server failed to start: {exc}"
+        ready.set()
+        return
+    ready.set()
+    try:
+        loop.run_forever()
+    finally:
+        loop.close()
+
+
 def _main_serve(args: argparse.Namespace, payload: Path) -> int:
     """The default launch mode: the payload as ``drcode serve``, the
     webview on the bundled webui served by it.
@@ -524,6 +569,92 @@ def _main_serve(args: argparse.Namespace, payload: Path) -> int:
     return code if (exited_on_its_own and code is not None and code != 0) else 0
 
 
+def _main_legacy_pty(args: argparse.Namespace, payload: Path) -> int:
+    """The legacy launch mode: the PTY bridge + the shell's own aiohttp
+    server + xterm.js (see desktop/server.py, desktop/pty_session.py).
+
+    This is the launch mode of the separate legacy bundle (DrCodeApp,
+    built with ``desktop/packaging.py --legacy`` — its runtime hook sets
+    DRCODE_DESKTOP_LEGACY=1 so the mode is the default there); in the
+    DrCodeDesktop shell it stays reachable behind --legacy-pty.
+    """
+    try:  # package-relative import (tests, `python -m desktop`)
+        from .server import ShellContext
+    except ImportError:  # pragma: no cover - script/frozen entry
+        from server import ShellContext  # type: ignore[no-redef]
+
+    ctx = ShellContext(str(payload))
+
+    ready = threading.Event()
+    server_thread = threading.Thread(
+        target=_serve, args=(ctx, ready), daemon=True, name="drcode-desktop-server"
+    )
+    server_thread.start()
+    if not ready.wait(timeout=10) or getattr(ctx, "startup_error", None):
+        raise SystemExit(getattr(ctx, "startup_error", "shell server did not start"))
+
+    url = f"{ctx.base_url}/?token={ctx.token}"
+    if args.project:
+        url += f"&project={args.project}"
+    print(f"[desktop] serving on {ctx.base_url}, window url ready", flush=True)
+
+    _fix_frozen_pywebview_js()
+    _fix_cocoa_cmd_w()
+
+    window_holder: dict = {}
+    api = DesktopApi(window_holder, ctx, payload)
+
+    # Recents: record on every successful launch (called in the server loop).
+    def _record(project: str) -> None:
+        projects_mod.add_recent(project, title=projects_mod.project_title(project))
+
+    ctx.on_project_launched = _record
+
+    window = webview.create_window(
+        APP_TITLE_LEGACY,
+        url=url,
+        js_api=api,
+        width=WINDOW_DEFAULTS["width"],
+        height=WINDOW_DEFAULTS["height"],
+        min_size=WINDOW_DEFAULTS["min_size"],
+        text_select=False,
+    )
+    window_holder["window"] = window
+    print("[desktop] window created, starting GUI loop", flush=True)
+
+    # Clean exit of drcode (code 0) closes ITS tab, not the window; the
+    # window goes away when the last tab is closed (driven from term.js).
+    # The exited event usually reaches the client over its ws — this
+    # evaluate_js hook covers the cases where it does not (reloading page,
+    # detached tab) and is idempotent with the ws path.
+    def _close_tab(tab_id: str) -> None:
+        try:
+            window.evaluate_js(
+                f"window.__drcodeDesktop && window.__drcodeDesktop.closeTab({json.dumps(tab_id)})"
+            )
+        except Exception:  # noqa: BLE001, S110 - window may already be gone
+            pass
+
+    ctx.on_clean_exit = _close_tab
+
+    try:
+        webview.start(debug=os.environ.get("DRCODE_DESKTOP_DEBUG") == "1")
+    except Exception as exc:
+        print(f"[desktop] GUI loop crashed: {exc!r}", flush=True)
+        raise
+    finally:
+        loop = ctx.loop
+        if loop is not None and loop.is_running():
+            try:
+                stop = asyncio.run_coroutine_threadsafe(ctx.stop_all(), loop)
+                stop.result(timeout=3)
+            except Exception:  # noqa: BLE001, S110 - shutdown must not raise
+                pass
+            loop.call_soon_threadsafe(loop.stop)
+        server_thread.join(timeout=3)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DrCodeDesktop shell")
     parser.add_argument(
@@ -542,6 +673,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="dev mode: resolve the payload from the repo (dist/ or desktop/resources/)",
     )
+    parser.add_argument(
+        "--legacy-pty",
+        action="store_true",
+        help=(
+            "LEGACY launch mode: the PTY bridge + the shell's own xterm.js page "
+            "instead of `drcode serve` + the bundled webui (the default mode of "
+            "the DrCodeApp legacy bundle)"
+        ),
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -551,6 +691,8 @@ def main(argv: list[str] | None = None) -> int:
     if not payload.is_file():
         raise SystemExit(f"payload not found: {payload}")
 
+    if args.legacy_pty or os.environ.get("DRCODE_DESKTOP_LEGACY") == "1":
+        return _main_legacy_pty(args, payload)
     return _main_serve(args, payload)
 
 

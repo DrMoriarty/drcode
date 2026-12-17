@@ -13,10 +13,19 @@ Build via `python -m desktop.packaging --target <macos|appimage|deb>`,
 which also generates the icon and runs codesign. The payload location can
 be overridden with DRCODE_PAYLOAD, the icns with DRCODE_DESKTOP_ICNS.
 
-Why the shell is windowed (console=False): pywebview owns the GUI; the
-webui is served by the payload's own ``drcode serve`` server, not by
-the shell. Any Python traceback still reaches the user through the
-page's boot-error surface / crash dialog.
+The same spec builds BOTH shell flavors (desktop/packaging.py picks with
+the DRCODE_DESKTOP_LEGACY env var it sets for the pyinstaller run):
+
+  - DrCodeDesktop (default): the serve-mode shell — the webui is served
+    by the payload's own ``drcode serve`` server, so no web/ data ships.
+  - DrCodeApp (DRCODE_DESKTOP_LEGACY=1): the legacy PTY-bridge shell —
+    the xterm.js client from desktop/web/ is bundled and served by the
+    shell's own aiohttp server (desktop/server.py); a runtime hook
+    (desktop/legacy_app_hook.py) makes the PTY mode the app default.
+
+Why the shell is windowed (console=False): pywebview owns the GUI; any
+Python traceback still reaches the user through the page's boot-error
+surface / crash dialog.
 """
 import os
 import sys
@@ -26,10 +35,19 @@ ROOT = Path(SPECPATH).resolve().parent  # the spec lives in desktop/, repo root 
 DESKTOP = ROOT / "desktop"
 VERSION = (ROOT / "version").read_text(encoding="utf-8").strip()
 
+LEGACY = os.environ.get("DRCODE_DESKTOP_LEGACY") == "1"
+APP_NAME = "DrCodeApp" if LEGACY else "DrCodeDesktop"
+BUNDLE_ID = "com.drmoriarty.drcode-app" if LEGACY else "com.drmoriarty.drcode-desktop"
+
 payload = Path(os.environ.get("DRCODE_PAYLOAD", ROOT / "dist" / "drcode")).resolve()
 exe_name = "drcode.exe" if sys.platform == "win32" else "drcode"
 
 datas = []
+if LEGACY:
+    # The xterm.js client served by desktop/server.py from web/ next to
+    # the frozen modules (legacy PTY-bridge flavor only; the default
+    # serve mode loads the webui from inside the payload).
+    datas.append((str(DESKTOP / "web"), "web"))
 
 # pywebview's JS bridge assets (api.js/finish.js/...): pywebview's own
 # PyInstaller hook collects webview/js ONLY on Windows (is_win), so on
@@ -79,7 +97,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=[str(DESKTOP / "legacy_app_hook.py")] if LEGACY else [],
     excludes=[],
     noarchive=False,
 )
@@ -91,7 +109,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="DrCodeDesktop",
+    name=APP_NAME,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -110,19 +128,19 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="DrCodeDesktop",
+    name=APP_NAME,
 )
 
 if sys.platform == "darwin":
     icns = os.environ.get("DRCODE_DESKTOP_ICNS", str(DESKTOP / "build" / "icon.icns"))
     app = BUNDLE(
         coll,
-        name="DrCodeDesktop.app",
+        name=f"{APP_NAME}.app",
         icon=icns if Path(icns).is_file() else None,
         info_plist={
-            "CFBundleName": "DrCodeDesktop",
-            "CFBundleDisplayName": "DrCodeDesktop",
-            "CFBundleIdentifier": "com.drmoriarty.drcode-desktop",
+            "CFBundleName": APP_NAME,
+            "CFBundleDisplayName": APP_NAME,
+            "CFBundleIdentifier": BUNDLE_ID,
             "CFBundleShortVersionString": VERSION,
             "CFBundleVersion": VERSION,
             "CFBundlePackageType": "APPL",

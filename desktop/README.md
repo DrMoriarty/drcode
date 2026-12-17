@@ -7,6 +7,11 @@ user's chosen project and loads the bundled web client straight from it
 (the OpenCode pattern — the shell is a client of the core's REST+WS
 surface, not a terminal emulator).
 
+The same `desktop/` tree also builds the **legacy shell, DrCodeApp**
+(see [Legacy shell (DrCodeApp)](#legacy-shell-drcodeapp) below): the
+previous PTY-bridge client — pywebview + xterm.js + the shell's own
+ws/pty server — kept buildable as a separate target (`--legacy`).
+
 **The shell contains zero drcode logic.** Functional parity with the TUI
 holds by construction: the payload is the unmodified onedir bundle, taken
 as `build-binary.sh` produced it, and run with `cwd` = the user's chosen
@@ -43,8 +48,9 @@ printed anywhere. An explicit `--project` skips the dialog entirely.
 | `spawn_env.py` | the child environment of the serve process (GUI-launch PATH augmentation, forced overrides) |
 | `projects.py` | recent projects (`~/.config/drcode-desktop.json`, XDG-aware) + font settings storage |
 | `fonts.py` | system font enumeration for the webui's font dialog (via `api.get_available_fonts`) |
-| `packaging.py` | `.app` / AppImage / `.deb` assembly (see below) |
-| `desktop.spec` | PyInstaller spec for the SHELL; copies the pre-built payload in as `resources/drcode` |
+| `packaging.py` | `.app` / AppImage / `.deb` assembly for BOTH flavors (see below) |
+| `desktop.spec` | PyInstaller spec for the SHELL; copies the pre-built payload in as `resources/drcode`; the flavor comes from `DRCODE_DESKTOP_LEGACY` |
+| `legacy_app_hook.py` | runtime hook of the legacy bundle only: makes the PTY mode the app default |
 
 ## Crash logs
 
@@ -84,6 +90,45 @@ uv run --group desktop --group build python -m desktop.packaging --target deb   
 The shell is built into `dist-desktop/`/`build-desktop/` (NOT the repo
 root `dist/`): on macOS's case-insensitive filesystem, a shell output
 named like the payload (`drcode`) would collide with it and corrupt it.
+
+## Legacy shell (DrCodeApp)
+
+The pre-serve desktop client, restored as a separate build target: a
+pywebview window whose webview loads an xterm.js page
+(`desktop/web/`) served by the shell's OWN aiohttp server
+(`desktop/server.py`); every tab spawns the payload as the plain TUI in
+a PTY (`desktop/pty_session.py`). One window, one tab per project; the
+`+` button opens a project-picker tab, `--project` pre-launches tab #1.
+Tab sessions survive a WebSocket reconnect; the client kills its PTY
+explicitly on tab close. Knowingly out of scope: the same project in
+two tabs at once, activity badges on inactive tabs, several terminals
+inside one tab.
+
+Build it with `--legacy` (any target):
+
+```bash
+uv run --group desktop --group build python -m desktop.packaging --target macos --legacy     # DrCodeApp.app → drcode-app-<version>-<target>.zip
+uv run --group desktop --group build python -m desktop.packaging --target appimage --legacy  # drcode-app-<version>-<target>.AppImage (Linux)
+uv run --group desktop --group build python -m desktop.packaging --target deb --legacy       # drcode-app-<version>-<target>.deb (Linux)
+```
+
+Mechanics: `packaging.py` sets `DRCODE_DESKTOP_LEGACY=1` for the
+PyInstaller run; `desktop.spec` then names the bundle `DrCodeApp`
+(CFBundleIdentifier `com.drmoriarty.drcode-app`, `.deb` package
+`drcode-app`, `/opt/drcode-app/` + `/usr/bin/drcode-app`), ships
+`desktop/web/` as bundle data, and includes the `legacy_app_hook.py`
+runtime hook — inside the frozen app it sets
+`DRCODE_DESKTOP_LEGACY=1`, so the PTY mode is the DrCodeApp default
+without any flag. The regular DrCodeDesktop build is untouched.
+
+In dev mode the legacy mode is reachable from the DrCodeDesktop shell
+itself via the `--legacy-pty` flag:
+
+```bash
+uv run --group desktop python desktop/app.py --dev --legacy-pty --project /path/to/project
+```
+
+Legacy tests: `uv run pytest tests/test_desktop_legacy.py -n 0`.
 
 ## Dev mode / smoke run
 

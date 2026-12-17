@@ -393,13 +393,15 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
     body = await resp.text()
     for marker in (
         'id="tasks"',
-        # the sidebar's named sections: «Queue" (the task list) and
-        # the read-only «Goals" tree
-        'id="queue-section"',
-        'id="queue-head"',
+        # the sidebar's named sections: the collapsible status-category
+        # container (renderTasks builds the .side-cat sections), the
+        # read-only «Goals» tree and the read-only «Principles» section
         'id="goals-section"',
         'id="goals-head"',
         'id="goals"',
+        'id="principles-section"',
+        'id="principles-head"',
+        'id="principles"',
         'id="task-form"',
         'id="task-text"',
         'id="task-title"',
@@ -413,9 +415,9 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-deps-list"',
         'id="task-dep-add"',
         'id="task-dep-add-btn"',
-        # the task-list filters (search + status/kind + reset)
+        # the task-list filters (search + kind + reset; the status
+        # dimension is the category grouping, there is no status select)
         'id="task-filter-text"',
-        'id="task-filter-status"',
         'id="task-filter-kind"',
         'id="task-filter-clear"',
         # the confirm-dialog layer over the destructive lifecycle ops
@@ -425,6 +427,9 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="confirm-cancel"',
     ):
         assert marker in body, marker
+    # the old flat-queue markers are gone with the redesign
+    for stale in ('id="queue-section"', 'id="queue-head"', 'id="task-filter-status"'):
+        assert stale not in body, stale
 
 
 async def test_index_carries_the_create_panel_in_the_main_area(
@@ -975,8 +980,7 @@ global.window = global;
 // `focus()`/`document.activeElement` back the confirm-dialog focus
 // discipline (a click focuses the target, like a real browser).
 let activeEl = null;
-class El {
-  constructor(tag) {
+class El {  constructor(tag) {
     this.tagName = tag.toUpperCase();
     this.children = [];
     this.parentNode = null;
@@ -1016,6 +1020,22 @@ class El {
   }
 }
 
+// A static sidebar category head (the served markup's chevron + title
+// spans — renderGoals / renderPrinciples sync the chevron text).
+function makeHead(title) {
+  const h = new El("div");
+  h.className = "side-sec-head cat-head";
+  const ch = new El("span");
+  ch.className = "cat-chevron";
+  ch.textContent = "▾";
+  const t = new El("span");
+  t.className = "cat-title";
+  t.textContent = title;
+  h.appendChild(ch);
+  h.appendChild(t);
+  return h;
+}
+
 const els = {
   app: new El("div"),
   timeline: new El("main"),
@@ -1023,9 +1043,20 @@ const els = {
   "model-status": new El("span"),
   taskline: new El("span"),
   toasts: new El("div"),
-  tasks: new El("ul"),
+  tasks: new El("div"),
   // the sidebar's read-only «Goals» section (the goal display tree)
   goals: new El("ul"),
+  // the «Goals» section shell + head (renderGoals syncs the empty /
+  // collapsed classes and the head chevron) and the «Principles»
+  // section (the read-only registry listing). The heads carry the
+  // chevron + title spans of the served markup (index.html); the
+  // sections start .empty, exactly like the page (renderGoals /
+  // renderPrinciples recompute the class from the data).
+  "goals-section": Object.assign(new El("section"), { _cls: "empty" }),
+  "goals-head": makeHead("Goals"),
+  "principles-section": Object.assign(new El("section"), { _cls: "empty" }),
+  "principles-head": makeHead("Principles"),
+  principles: new El("ul"),
   "task-input-row": new El("form"),
   "task-deps": new El("div"),
   "task-deps-list": new El("ul"),
@@ -1476,6 +1507,15 @@ process.stdout.write(JSON.stringify({
   timeline: dump(els.timeline),
   tasks: dump(els.tasks),
   goals: dump(els.goals),
+  principles: dump(els.principles),
+  sideSections: {
+    // the shells renderGoals / renderPrinciples stamp (.empty /
+    // .collapsed) and the two static heads (chevron sync included)
+    goals: els["goals-section"].className,
+    goalsHead: dump(els["goals-head"]),
+    principles: els["principles-section"].className,
+    principlesHead: dump(els["principles-head"]),
+  },
   statusbar: {
     // the real DOM derives a parent's textContent from the children;
     // the shim stores it per node, so the full line is reconstructed
@@ -1646,6 +1686,8 @@ process.stdout.write(JSON.stringify({
     todos: st.todos || [],
     createDeps: st.createDeps || [],
     goals: st.goals || [],
+    principles: st.principles || [],
+    catsCollapsed: st.catsCollapsed || {},
     viewTask: st.viewTask || null,
     transcript: st.transcript || [],
     settings: st.settings || null,
@@ -1711,8 +1753,22 @@ def blocks_of(dom: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def rows_of(dom: dict[str, Any]) -> list[dict[str, Any]]:
-    """The rendered task-panel rows (the `#tasks` children)."""
-    return dom["tasks"]["children"]
+    """The rendered task rows, flattened across the collapsible STATUS
+    CATEGORIES (`#tasks` holds one .side-cat section per non-empty
+    status, each section a header + a .cat-list ul): the walk collects
+    the .task rows (plus the .tasks-empty filter empty-state) in
+    category then row order."""
+    out: list[dict[str, Any]] = []
+
+    def walk(node: dict[str, Any]) -> None:
+        cls = (node.get("class") or "").split()
+        if "task" in cls or "tasks-empty" in cls:
+            out.append(node)
+        for c in node.get("children", []):
+            walk(c)
+
+    walk(dom["tasks"])
+    return out
 
 
 def task_summary_payload(
@@ -3769,10 +3825,11 @@ async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
     assert [c["path"] for c in dom["calls"]] == ["/tasks"]
 
 
-async def test_status_kind_filters_travel_as_query_params(tmp_path: Path) -> None:
-    # The status/kind selects re-issue GET /tasks with the EXISTING
-    # query parameters (?status=, ?kind=) — the server does the
-    # filtering, the response replaces the list.
+async def test_kind_filter_travels_as_query_param(tmp_path: Path) -> None:
+    # The kind select re-issues GET /tasks with the EXISTING query
+    # parameter (?kind=) — the server does the filtering, the response
+    # replaces the list. (The status dimension is the sidebar's
+    # collapsible category grouping now — no status select.)
     dom = run_webui(
         tmp_path,
         routes=[
@@ -3788,41 +3845,34 @@ async def test_status_kind_filters_travel_as_query_params(tmp_path: Path) -> Non
             ),
             route(
                 "GET",
-                r"^/tasks\?status=queued$",
-                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
-            ),
-            route(
-                "GET",
-                r"^/tasks\?status=queued&kind=feature$",
+                r"^/tasks\?kind=feature$",
                 json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
             ),
         ],
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
-            {"filter": {"id": "task-filter-status", "value": "queued"}},
             {"filter": {"id": "task-filter-kind", "value": "feature"}},
         ],
     )
     assert [c["path"] for c in dom["calls"]] == [
         "/tasks",
-        "/tasks?status=queued",
-        "/tasks?status=queued&kind=feature",
+        "/tasks?kind=feature",
     ]
     assert [r["children"][0]["text"] for r in rows_of(dom)] == ["#t1"]
     assert dom["state"]["filters"] == {
         "text": "",
-        "status": "queued",
+        "status": "",
         "kind": "feature",
     }
 
 
 async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
-    # With status+kind filters active, the live WS feed still patches
-    # the list correctly: a task_created OUTSIDE the filter is merged
-    # into the state but NOT rendered; a task_status that moves an
-    # existing task OUT of the filter hides it; a matching one keeps
-    # updating in place. A filter reset reveals the hidden/merged ones.
+    # With a kind filter active, the live WS feed still patches the
+    # list correctly: a task_created OUTSIDE the filter is merged into
+    # the state but NOT rendered; a task_status that moves an existing
+    # task OUT of the filter hides it; a matching one keeps updating in
+    # place. A filter reset reveals the hidden/merged ones.
     dom = run_webui(
         tmp_path,
         routes=[
@@ -3839,18 +3889,7 @@ async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
             ),
             route(
                 "GET",
-                r"^/tasks\?status=queued$",
-                json_={
-                    "tasks": [
-                        task_summary_payload("t1", title="Alpha", kind="bug"),
-                        task_summary_payload("t2", title="Beta", kind="bug"),
-                        task_summary_payload("t3", title="Gamma", kind="feature"),
-                    ]
-                },
-            ),
-            route(
-                "GET",
-                r"^/tasks\?status=queued&kind=bug$",
+                r"^/tasks\?kind=bug$",
                 json_={
                     "tasks": [
                         task_summary_payload("t1", title="Alpha", kind="bug"),
@@ -3862,9 +3901,8 @@ async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
-            {"filter": {"id": "task-filter-status", "value": "queued"}},
             {"filter": {"id": "task-filter-kind", "value": "bug"}},
-            # a new BUG task: matches the filters → appears
+            # a new BUG task: matches the filter → appears
             {"frame": frame("task_created", task="t4", title="Delta", kind="bug")},
             # a new FEATURE task: outside the kind filter → merged, not rendered
             {
@@ -3872,11 +3910,13 @@ async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
                     "task_created", task="t5", title="Epsilon", kind="feature"
                 )
             },
-            # t2 leaves the filter (queued → active) → hidden
+            # t2 moves queued → active: with the status dimension being
+            # the category grouping now, it is NOT hidden — it re-renders
+            # into the «active» category (only the kind filter hides).
             {"frame": frame("task_status", task="t2", old="queued", status="active")},
         ],
     )
-    assert [r["children"][0]["text"] for r in rows_of(dom)] == ["#t1", "#t4"]
+    assert [r["children"][0]["text"] for r in rows_of(dom)] == ["#t1", "#t4", "#t2"]
     # everything the last server response returned plus the WS merges
     # stays in the state — the filters are a VIEW, not a prune (t3 was
     # pruned by the SERVER-refetched kind-filtered snapshot itself)
@@ -3887,12 +3927,7 @@ async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
         routes=[
             route(
                 "GET",
-                r"^/tasks\?status=queued$",
-                json_={"tasks": []},
-            ),
-            route(
-                "GET",
-                r"^/tasks\?status=queued&kind=bug$",
+                r"^/tasks\?kind=bug$",
                 json_={
                     "tasks": [
                         task_summary_payload("t1", title="Alpha", kind="bug"),
@@ -3914,15 +3949,13 @@ async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
         ],
         sequence=[
             {"op": {"op": "wireForms"}},
-            {"filter": {"id": "task-filter-status", "value": "queued"}},
             {"filter": {"id": "task-filter-kind", "value": "bug"}},
             {"click": "task-filter-clear"},
         ],
     )
     assert [r["children"][0]["text"] for r in rows_of(dom2)] == ["#t1", "#t2", "#t3"]
     assert [c["path"] for c in dom2["calls"]] == [
-        "/tasks?status=queued",
-        "/tasks?status=queued&kind=bug",
+        "/tasks?kind=bug",
         "/tasks",
     ]
 
@@ -6089,16 +6122,16 @@ async def test_sidebar_goal_click_routes_to_settings_goals_tab(tmp_path: Path) -
 
 @requires_node
 async def test_sidebar_goals_empty_state_and_failed_fetch(tmp_path: Path) -> None:
-    """An empty registry renders the explicit empty-state row; a failed
-    GET /goals degrades into an error toast, the section stays empty."""
+    """An empty registry hides the whole «Goals» section (an empty
+    category is absent — no placeholder row); a failed GET /goals
+    degrades into an error toast, the section stays empty."""
     dom = run_webui(
         tmp_path,
         ops=[{"op": "wireForms"}, {"op": "loadSidebarGoals"}],
         routes=[route("GET", r"^/goals$", json_={"goals": []})],
     )
-    rows = dom["goals"]["children"]
-    assert len(rows) == 1
-    assert rows[0]["class"] == "goals-empty"
+    assert dom["goals"]["children"] == []
+    assert "empty" in dom["sideSections"]["goals"].split()
 
     dom = run_webui(
         tmp_path,
@@ -6107,6 +6140,160 @@ async def test_sidebar_goals_empty_state_and_failed_fetch(tmp_path: Path) -> Non
     )
     assert dom["goals"]["children"] == []
     assert dom["toasts"][0]["children"][0]["text"] == "goals"
+
+
+@requires_node
+async def test_side_status_categories_group_and_toggle(tmp_path: Path) -> None:
+    """The sidebar's task list as collapsible STATUS CATEGORIES:
+
+    - one .side-cat section per status that has tasks, in the fixed
+      category order (queued / draft / hold / active / testing /
+      completed / clarification) — an EMPTY category is absent from
+      the DOM entirely;
+    - every visible header (a .cat-head) stamps a cat-toggle action
+      and carries the ▾/▸ chevron;
+    - a header click flips the SESSION-scoped state.catsCollapsed: the
+      section gains the .collapsed class and the chevron flips to ▸,
+      another click expands it back (nothing persisted)."""
+    dom = run_webui(
+        tmp_path,
+        frames=[
+            frame("task_created", task="t1", title="Fix it", kind="bug"),
+            frame("task_created", task="t2", title="Run", kind="feature"),
+            frame("task_status", task="t2", old="queued", status="active"),
+        ],
+    )
+    cats = dom["tasks"]["children"]
+    # only the two non-empty categories exist; draft/hold/testing/…
+    # are absent from the DOM entirely
+    assert [c["class"] for c in cats] == ["side-cat cat-queued", "side-cat cat-active"]
+    head, ul = cats[0]["children"]
+    assert head["class"] == "side-sec-head cat-head"
+    assert head["action"] == {"op": "cat-toggle", "cat": "queued"}
+    assert head["children"][0]["class"] == "cat-chevron"
+    assert head["children"][0]["text"] == "▾"
+    assert head["children"][1]["text"] == "queued"
+    assert [r["children"][0]["text"] for r in ul["children"]] == ["#t1"]
+    assert dom["state"]["catsCollapsed"] == {}
+
+    # the header click collapses the category (chevron ▸, .collapsed
+    # class; the section and its rows stay in the DOM)
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"frame": frame("task_created", task="t1", title="Fix it", kind="bug")},
+            {"op": {"op": "wireForms"}},
+            {"clickIn": {"id": "tasks", "op": "cat-toggle"}},
+        ],
+    )
+    (sec,) = dom["tasks"]["children"]
+    assert "collapsed" in sec["class"].split()
+    assert sec["children"][0]["children"][0]["text"] == "▸"
+    assert [r["children"][0]["text"] for r in sec["children"][1]["children"]] == ["#t1"]
+    assert dom["state"]["catsCollapsed"] == {"queued": True}
+    # a second click expands it back
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"frame": frame("task_created", task="t1", title="Fix it", kind="bug")},
+            {"op": {"op": "wireForms"}},
+            {"clickIn": {"id": "tasks", "op": "cat-toggle"}},
+            {"clickIn": {"id": "tasks", "op": "cat-toggle"}},
+        ],
+    )
+    (sec,) = dom["tasks"]["children"]
+    assert "collapsed" not in sec["class"].split()
+    assert sec["children"][0]["children"][0]["text"] == "▾"
+    assert dom["state"]["catsCollapsed"] == {"queued": False}
+
+
+@requires_node
+async def test_sidebar_principles_section_and_failed_fetch(tmp_path: Path) -> None:
+    """The sidebar's «Principles» section: the read-only registry
+    listing over GET /principles (title + lifecycle status badge, no
+    op actions — editing lives on the settings screen), an EMPTY
+    listing hides the section, a failed fetch degrades into an error
+    toast, and the head click toggles the session-scoped collapse."""
+    payload = {
+        "principles": [
+            {"id": "0c5910b6", "title": "Corrupt data degrades", "status": "accepted"},
+            {"id": "70de7caf", "title": "Untrusted frame", "status": "proposed"},
+        ]
+    }
+    dom = run_webui(
+        tmp_path,
+        ops=[{"op": "wireForms"}, {"op": "loadSidebarPrinciples"}],
+        routes=[route("GET", r"^/principles$", json_=payload)],
+    )
+    rows = dom["principles"]["children"]
+    assert len(rows) == 2
+    assert rows[0]["class"] == "principle"
+    assert rows[0]["children"][0]["text"] == "Corrupt data degrades"
+    assert rows[0]["children"][1]["text"] == "accepted"
+    assert rows[1]["children"][1]["text"] == "proposed"
+    assert all(r["action"] is None for r in rows)  # read-only
+    assert "empty" not in dom["sideSections"]["principles"].split()
+    assert dom["sideSections"]["principlesHead"]["children"][0]["text"] == "▾"
+    assert dom["state"]["principles"][0]["id"] == "0c5910b6"
+
+    # the head click toggles the collapse (the section keeps its rows;
+    # the .collapsed class + the chevron flip)
+    dom = run_webui(
+        tmp_path,
+        routes=[route("GET", r"^/principles$", json_=payload)],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarPrinciples"}},
+            {"click": "principles-head"},
+        ],
+    )
+    assert "collapsed" in dom["sideSections"]["principles"].split()
+    assert dom["sideSections"]["principlesHead"]["children"][0]["text"] == "▸"
+    assert len(dom["principles"]["children"]) == 2
+
+    # an empty listing hides the section entirely
+    dom = run_webui(
+        tmp_path,
+        ops=[{"op": "wireForms"}, {"op": "loadSidebarPrinciples"}],
+        routes=[route("GET", r"^/principles$", json_={"principles": []})],
+    )
+    assert dom["principles"]["children"] == []
+    assert "empty" in dom["sideSections"]["principles"].split()
+
+    # a failed fetch degrades into an error toast, the section stays hidden
+    dom = run_webui(
+        tmp_path,
+        ops=[{"op": "wireForms"}, {"op": "loadSidebarPrinciples"}],
+        routes=[route("GET", r"^/principles$", status=500, json_={"error": "boom"})],
+    )
+    assert dom["principles"]["children"] == []
+    assert "empty" in dom["sideSections"]["principles"].split()
+    assert dom["toasts"][0]["children"][0]["text"] == "principles"
+
+
+@requires_node
+async def test_sidebar_goals_head_toggles_collapse(tmp_path: Path) -> None:
+    """The «Goals» head click toggles the session-scoped collapse: the
+    section gains .collapsed and the chevron flips; the rows stay in
+    the DOM (the CSS does the hiding)."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"click": "goals-head"},
+        ],
+        routes=[
+            route(
+                "GET",
+                r"^/goals$",
+                json_={"goals": [goal_payload("g1", "Road")]},
+            )
+        ],
+    )
+    assert "collapsed" in dom["sideSections"]["goals"].split()
+    assert dom["sideSections"]["goalsHead"]["children"][0]["text"] == "▸"
+    assert len(dom["goals"]["children"]) == 1
 
 
 def statusbar_payload(**over: Any) -> dict[str, Any]:

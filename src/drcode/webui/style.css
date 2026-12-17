@@ -552,16 +552,19 @@ body.drc-tb-system #app {
 }
 
 #tasks {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+  /* The collapsible status-categories container (renderTasks builds
+   * one .side-cat section per non-empty status): takes the remaining
+   * sidebar height and scrolls as one unit. */
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
 }
 
-/* The sidebar's two named sections. Queue (the task list + its
- * filters above) takes the remaining height; Goals sits under it as a
- * bounded, independently scrolling section (the tree never squeezes
- * the queue away). */
+/* The sidebar's named sections. The task categories (#tasks) take the
+ * remaining height; Goals and Principles sit under them as bounded,
+ * independently scrolling sections (the trees never squeeze the tasks
+ * away). Every toggleable head is a .cat-head: a flex row (chevron +
+ * title) that highlights as clickable. */
 .side-sec-head {
   flex: 0 0 auto;
   padding: 0.35rem 0.6rem;
@@ -572,12 +575,27 @@ body.drc-tb-system #app {
   border-bottom: 1px solid var(--border);
 }
 
-#queue-section {
+/* The collapsible category heads (task status categories + the goals /
+ * principles sections): the chevron span flips ▾/▸ with the
+ * session-scoped collapse state; the section's .collapsed class hides
+ * its .cat-list. */
+.cat-head {
   display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: pointer;
+  user-select: none;
 }
+
+.cat-head:hover { color: var(--text); }
+
+.cat-chevron { flex: 0 0 auto; }
+
+.collapsed .cat-list { display: none; }
+
+/* An EMPTY category is hidden entirely (no header, no rows) —
+ * renderers stamp .empty on the section shell. */
+.empty { display: none; }
 
 #goals-section {
   display: flex;
@@ -594,6 +612,37 @@ body.drc-tb-system #app {
   padding: 0;
   overflow-y: auto;
 }
+
+#principles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+}
+
+/* The «Principles» rows: the same read-only discipline as the goal
+ * rows (title + a lifecycle status badge, no op buttons — editing
+ * lives on the settings screen's principles tab). */
+.principle {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.principle:hover { background: rgba(90, 167, 232, 0.08); }
+
+.prin-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.8rem;
+}
+
+.prin-status { color: var(--muted); }
 
 .goal {
   display: flex;
@@ -627,6 +676,9 @@ body.drc-tb-system #app {
 .goal.depth-5 { padding-left: 4.1rem; }
 
 .goals-empty {
+  /* Legacy placeholder-row style (the section hides entirely when
+   * empty now) — kept only so an older cached app.js still degrades
+   * gracefully. */
   padding: 0.4rem 0.6rem;
   color: var(--muted);
   font-style: italic;

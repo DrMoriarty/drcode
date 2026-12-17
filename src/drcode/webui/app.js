@@ -93,6 +93,18 @@
  *     already broadcasts per goal mutation (no polling); the rows show
  *     title/type/status only — a click routes to the settings
  *     screen's goals tab, where the editing lives;
+ *   loadSidebarPrinciples / renderPrinciples — the sidebar's
+ *     read-only «Principles» section over the EXISTING GET /principles
+ *     surface (titles + lifecycle status badges, no op buttons).
+ *     Loaded once at boot and kept live by the principles_changed WS
+ *     frames (no polling); editing lives on the settings screen's
+ *     principles tab;
+ *   the sidebar CATEGORY COLLAPSE — the task list is grouped into
+ *     collapsible status categories (renderTasks) and the goals /
+ *     principles sections are collapsible too: every visible header
+ *     carries a ▾/▸ chevron, a header click flips the SESSION-scoped
+ *     state.catsCollapsed (nothing persisted to the settings), and an
+ *     EMPTY category is absent from the DOM entirely;
  *   loadViewedTranscript / reloadTimeline — the MAIN timeline as the
  *     SELECTED task's history view (the fix for the click-a-task bug:
  *     #timeline used to render only the current run's WS frames, so a
@@ -270,6 +282,13 @@
       depsHidden: false,
       // -- sidebar «Goals» section (the read-only goal display tree) --
       goals: [],
+      // -- sidebar «Principles» section (the read-only registry listing) --
+      principles: [],
+      // -- sidebar category collapse (SESSION-scoped, like depsHidden) --
+      // catsCollapsed: per-category-key map (the task status categories
+      // plus the «goals» / «principles» section keys) → collapsed bool.
+      // Never persisted to the settings — a fresh page expands everything.
+      catsCollapsed: {},
       // -- status bar (the bottom row of setting indicators) --
       // statusbar: the GET /statusbar payload (the boot seed) or the
       // statusbar object riding a settings_changed WS frame; null =
@@ -427,8 +446,17 @@
       if (settingsMod) { return settingsMod.applyGoalsFrame(state, frame); }
       return state;
     }
-    if (ev === "principles_changed" && settingsMod) {
-      return settingsMod.applyPrinciplesFrame(state, frame);
+    if (ev === "principles_changed") {
+      // The sidebar's «Principles» section first: the frame carries
+      // the fresh listing — patch the read-only rows in place (no
+      // refetch). Then let the settings screen (if its module loaded)
+      // patch its own editable copy — the reducer case it owns.
+      if (frame.principles) {
+        state.principles = frame.principles;
+        state.dom.renderPrinciples(state);
+      }
+      if (settingsMod) { return settingsMod.applyPrinciplesFrame(state, frame); }
+      return state;
     }
     // Block lifecycle frames are addressed task/epoch/block: frames of a
     // superseded generation (a view_reset the client has not yet seen) are
@@ -1571,6 +1599,31 @@
     }
   }
 
+  async function loadSidebarPrinciples(state, rest) {
+    /* The sidebar's «Principles» section: GET /principles once (boot),
+     * the registry listing stored verbatim and rendered by the
+     * adapter's renderPrinciples (titles + lifecycle status, read
+     * only). Live updates ride the principles_changed WS frames (the
+     * reducer case) — this fetch is the initial seed only. A failed
+     * fetch degrades into an error toast like every other REST read;
+     * the section stays hidden (an empty listing is a hidden
+     * category). */
+    if (!rest) { return null; }
+    try {
+      var dump = await rest("GET", "/principles", null);
+      state.principles = (dump && dump.principles) || [];
+      state.dom.renderPrinciples(state);
+      return state.principles;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "principles",
+        message: e.message || String(e),
+      });
+      return null;
+    }
+  }
+
   // -- status bar (the bottom row of setting indicators) -------------------------
 
   function sbOnOff(v) {
@@ -1857,6 +1910,14 @@
     var todoTitleEl = document.getElementById("todo-title");
     var todoListEl = document.getElementById("todo-list");
     var goalsEl = document.getElementById("goals");
+    // The «Goals» / «Principles» sections' shells (the static section +
+    // head elements renderGoals / renderPrinciples keep synced: the
+    // empty/collapsed classes and the head chevron).
+    var goalsSectionEl = document.getElementById("goals-section");
+    var goalsHeadEl = document.getElementById("goals-head");
+    var principlesSectionEl = document.getElementById("principles-section");
+    var principlesHeadEl = document.getElementById("principles-head");
+    var principlesEl = document.getElementById("principles");
     // The status bar: the bottom grid row of #app (one line of setting
     // indicators; the chips + separators are rendered fresh per update).
     var statusbarEl = document.getElementById("statusbar");
@@ -2092,23 +2153,39 @@
       return out;
     }
 
+    function syncCatHead(headEl, collapsed) {
+      /* The ▾/▸ chevron of a section head (the goals/principles heads
+       * are STATIC markup; the task-category heads are rebuilt each
+       * render and carry their chevron inline). A missing head or a
+       * head without the chevron span (older markup) degrades to a
+       * no-op. */
+      if (!headEl || !headEl.children) { return; }
+      headEl.children.forEach(function (c) {
+        if (c.className === "cat-chevron") { c.textContent = collapsed ? "▸" : "▾"; }
+      });
+    }
+
     function renderGoals(state) {
       /* The sidebar's «Goals» section: one read-only row per goal of
        * the display tree (title + type/status badges, depth-classes
        * for the nesting indentation). No op buttons — editing lives
        * on the settings screen; the row carries a `goal-open` action
-       * the wiring routes there. An empty registry renders the
-       * explicit empty-state row. Same minimal element surface as
-       * every other renderer here. */
+       * the wiring routes there. An EMPTY registry hides the whole
+       * section (the .empty class — no "(no goals)" placeholder row),
+       * the collapsed state comes from the session-scoped
+       * state.catsCollapsed. Same minimal element surface as every
+       * other renderer here. */
       if (!goalsEl) { return; }
       while (goalsEl.children.length) {
         goalsEl.removeChild(goalsEl.children[goalsEl.children.length - 1]);
       }
       var rows = goalRows(state.goals, 0, []);
-      if (!rows.length) {
-        goalsEl.appendChild(el("li", "goals-empty", "(no goals)"));
-        return;
+      var collapsed = !!state.catsCollapsed.goals;
+      if (goalsSectionEl) {
+        goalsSectionEl.className =
+          (rows.length ? "" : "empty") + (collapsed ? " collapsed" : "");
       }
+      syncCatHead(goalsHeadEl, collapsed);
       rows.forEach(function (row) {
         var g = row.goal;
         var li = el("li", "goal depth-" + row.depth);
@@ -2121,7 +2198,60 @@
       });
     }
 
+    function renderPrinciples(state) {
+      /* The sidebar's «Principles» section: one read-only row per
+       * principle of the registry (title + lifecycle status badge, no
+       * op buttons — editing lives on the settings screen's
+       * principles tab). Seeded by loadSidebarPrinciples (GET
+       * /principles at boot) and kept live by the principles_changed
+       * WS frames. An EMPTY listing hides the whole section; the
+       * collapsed state comes from state.catsCollapsed. */
+      if (!principlesEl) { return; }
+      while (principlesEl.children.length) {
+        principlesEl.removeChild(
+          principlesEl.children[principlesEl.children.length - 1]
+        );
+      }
+      var list = state.principles || [];
+      var collapsed = !!state.catsCollapsed.principles;
+      if (principlesSectionEl) {
+        principlesSectionEl.className =
+          (list.length ? "" : "empty") + (collapsed ? " collapsed" : "");
+      }
+      syncCatHead(principlesHeadEl, collapsed);
+      list.forEach(function (p) {
+        var li = el("li", "principle");
+        li.appendChild(el("span", "prin-title", p.title || p.id));
+        li.appendChild(el("span", "badge prin-status", p.status || "proposed"));
+        principlesEl.appendChild(li);
+      });
+    }
+
+    // The status categories of the sidebar task list, in display order
+    // (the set mirrors the old status filter select); a task whose
+    // status is not in the set falls into the trailing «other»
+    // category so nothing ever silently disappears.
+    var TASK_CATS = [
+      "queued", "draft", "hold", "active",
+      "testing", "completed", "clarification",
+    ];
+
+    function taskCat(t) {
+      /* The category key of one task row: the display status (the hold
+       * flag wins, same as the row's status chip) mapped onto
+       * TASK_CATS, «other» for anything unknown. */
+      var s = t.hold ? "hold" : (t.status || "?");
+      return TASK_CATS.indexOf(s) >= 0 ? s : "other";
+    }
+
     function renderTasks(state) {
+      /* The sidebar's task list as collapsible STATUS CATEGORIES: one
+       * .side-cat section per category that has tasks after the
+       * filters — an EMPTY category is absent from the DOM entirely.
+       * Each header (a .cat-head) stamps a `cat-toggle` action the
+       * #tasks delegation routes to the shared collapse state
+       * (state.catsCollapsed, session-scoped) and carries the ▾/▸
+       * chevron. The rows themselves are unchanged. */
       if (!tasksEl) { return; }
       while (tasksEl.children.length) {
         tasksEl.removeChild(tasksEl.children[tasksEl.children.length - 1]);
@@ -2130,38 +2260,63 @@
       if (!shown.length && filtersActive(state)) {
         // Explicit empty-state: the filters hid everything (a plain
         // empty backlog stays silent, as before the filters existed).
-        tasksEl.appendChild(el("li", "tasks-empty", "no tasks match the filters"));
+        tasksEl.appendChild(el("div", "tasks-empty", "no tasks match the filters"));
       }
+      var groups = {};
       shown.forEach(function (t) {
-        var cls = "task status-" + (t.status || "?") +
-          (t.hold ? " hold" : "") +
-          (t.has_clarification ? " needs-input" : "") +
-          (t.pending_input_count ? " pending-input" : "") +
-          (t.blocking_dependencies && t.blocking_dependencies.length ? " blocked" : "") +
-          (t.id === state.selected ? " selected" : "");
-        var row = el("li", cls);
-        row.action = { op: "select", task: t.id };
-        row.appendChild(el("span", "task-id", "#" + t.id));
-        row.appendChild(el("span", "task-title", t.title || "(untitled)"));
-        row.appendChild(el("span", "task-status", t.hold ? "hold" : (t.status || "?")));
-        if (t.has_clarification) {
-          row.appendChild(el("span", "badge", "needs input"));
-        } else if (t.pending_input_count) {
-          row.appendChild(el("span", "badge", t.pending_input_count + " queued"));
-        }
-        var ops = el("div", "task-ops");
-        ops.appendChild(opButton("input", "input", t.id));
-        ops.appendChild(opButton(t.hold ? "resume" : "hold", "hold", t.id));
-        ops.appendChild(opButton("merge", "merge", t.id));
-        ops.appendChild(opButton("cancel", "cancel", t.id));
-        row.appendChild(ops);
-        tasksEl.appendChild(row);
+        var cat = taskCat(t);
+        (groups[cat] = groups[cat] || []).push(t);
+      });
+      TASK_CATS.concat(["other"]).forEach(function (cat) {
+        var list = groups[cat];
+        if (!list || !list.length) { return; } // empty → no section at all
+        var collapsed = !!state.catsCollapsed[cat];
+        var sec = el("section", "side-cat cat-" + cat +
+          (collapsed ? " collapsed" : ""));
+        var head = el("div", "side-sec-head cat-head");
+        head.action = { op: "cat-toggle", cat: cat };
+        head.appendChild(el("span", "cat-chevron", collapsed ? "▸" : "▾"));
+        head.appendChild(el("span", "cat-title", cat));
+        var ul = el("ul", "cat-list");
+        list.forEach(function (t) { ul.appendChild(taskRow(state, t)); });
+        sec.appendChild(head);
+        sec.appendChild(ul);
+        tasksEl.appendChild(sec);
       });
       if (inputRowEl) {
         inputRowEl.className = state.selected ? "active" : "";
       }
       renderDeps(state);
       renderCreateDeps(state);
+    }
+
+    function taskRow(state, t) {
+      /* One task row (unchanged shape: id, title, status chip, the
+       * clarification/pending badges and the four op buttons) — moved
+       * out of renderTasks when the flat list became categories. */
+      var cls = "task status-" + (t.status || "?") +
+        (t.hold ? " hold" : "") +
+        (t.has_clarification ? " needs-input" : "") +
+        (t.pending_input_count ? " pending-input" : "") +
+        (t.blocking_dependencies && t.blocking_dependencies.length ? " blocked" : "") +
+        (t.id === state.selected ? " selected" : "");
+      var row = el("li", cls);
+      row.action = { op: "select", task: t.id };
+      row.appendChild(el("span", "task-id", "#" + t.id));
+      row.appendChild(el("span", "task-title", t.title || "(untitled)"));
+      row.appendChild(el("span", "task-status", t.hold ? "hold" : (t.status || "?")));
+      if (t.has_clarification) {
+        row.appendChild(el("span", "badge", "needs input"));
+      } else if (t.pending_input_count) {
+        row.appendChild(el("span", "badge", t.pending_input_count + " queued"));
+      }
+      var ops = el("div", "task-ops");
+      ops.appendChild(opButton("input", "input", t.id));
+      ops.appendChild(opButton(t.hold ? "resume" : "hold", "hold", t.id));
+      ops.appendChild(opButton("merge", "merge", t.id));
+      ops.appendChild(opButton("cancel", "cancel", t.id));
+      row.appendChild(ops);
+      return row;
     }
 
     var ACT_ROLE_LABEL = {
@@ -2585,6 +2740,7 @@
       },
       renderTasks: renderTasks,
       renderGoals: renderGoals,
+      renderPrinciples: renderPrinciples,
       renderStatusbar: function (state) {
         /* The full rebuild of the status bar: clear the footer, then
          * lay out the four chips with their " · " separator spans, so
@@ -2768,7 +2924,14 @@
         while (node && node !== tasksEl && !node.action) { node = node.parentNode; }
         if (!node || !node.action) { return; }
         var a = node.action;
-        if (a.op === "select") {
+        if (a.op === "cat-toggle") {
+          // A status-category header: flip the SESSION-scoped collapse
+          // flag and re-render (the empty categories are absent from
+          // the DOM, the collapsed ones keep their rows but hide the
+          // list via the .collapsed class).
+          state.catsCollapsed[a.cat] = !state.catsCollapsed[a.cat];
+          state.dom.renderTasks(state);
+        } else if (a.op === "select") {
           selectTask(state, a.task);
           if (state.activityOpen) {
             loadActivity(state, rest, a.task);
@@ -2904,21 +3067,36 @@
         }
       });
     }
+    // The sidebar's «Goals» / «Principles» section heads: a click
+    // toggles the SESSION-scoped collapse (state.catsCollapsed, the
+    // same map the task status categories use); the re-render syncs
+    // the section class and the head chevron.
+    var goalsHeadBtn = document.getElementById("goals-head");
+    if (goalsHeadBtn) {
+      goalsHeadBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        state.catsCollapsed.goals = !state.catsCollapsed.goals;
+        state.dom.renderGoals(state);
+      });
+    }
+    var principlesHeadBtn = document.getElementById("principles-head");
+    if (principlesHeadBtn) {
+      principlesHeadBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        state.catsCollapsed.principles = !state.catsCollapsed.principles;
+        state.dom.renderPrinciples(state);
+      });
+    }
     // The task-list filters: the search box applies INSTANTLY (per
-    // keystroke, client-side over the already-loaded list), the
-    // status/kind selects re-issue GET /tasks with the query params;
-    // the reset button clears all three in one click and syncs the
+    // keystroke, client-side over the already-loaded list — the status
+    // dimension is the category grouping now, there is no status
+    // select), the kind select re-issues GET /tasks with the query
+    // param; the reset button clears both in one click and syncs the
     // controls back to their all/empty values.
     var filterText = document.getElementById("task-filter-text");
     if (filterText) {
       filterText.addEventListener("input", function () {
         setTaskFilter(state, rest, { text: filterText.value });
-      });
-    }
-    var filterStatus = document.getElementById("task-filter-status");
-    if (filterStatus) {
-      filterStatus.addEventListener("change", function () {
-        setTaskFilter(state, rest, { status: filterStatus.value });
       });
     }
     var filterKind = document.getElementById("task-filter-kind");
@@ -2933,7 +3111,6 @@
         e.preventDefault();
         clearTaskFilters(state, rest);
         if (filterText) { filterText.value = ""; }
-        if (filterStatus) { filterStatus.value = ""; }
         if (filterKind) { filterKind.value = ""; }
       });
     }
@@ -3136,6 +3313,7 @@
     wireForms(state, rest);
     loadTasks(state, rest);
     loadSidebarGoals(state, rest);
+    loadSidebarPrinciples(state, rest);
     loadStatusbar(state, rest);
     // The header's ticking status timer (active/testing only — see
     // tickHeader): one cheap re-render a second, no fetches.
@@ -3192,6 +3370,7 @@
     saveGoalPicker: saveGoalPicker,
     // sidebar «Goals» section (read-only goal tree)
     loadSidebarGoals: loadSidebarGoals,
+    loadSidebarPrinciples: loadSidebarPrinciples,
     // status bar (the bottom row of setting indicators)
     loadStatusbar: loadStatusbar,
     // the create-task panel (the MAIN area overlay)

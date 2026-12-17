@@ -32,16 +32,9 @@
       <input id="task-filter-text" placeholder="filter by #id or title…"
              aria-label="task search">
       <div class="filter-row">
-        <select id="task-filter-status" aria-label="filter by status">
-          <option value="">all statuses</option>
-          <option value="queued">queued</option>
-          <option value="draft">draft</option>
-          <option value="hold">hold</option>
-          <option value="active">active</option>
-          <option value="testing">testing</option>
-          <option value="completed">completed</option>
-          <option value="clarification">clarification</option>
-        </select>
+        <!-- No status filter select: the sidebar's task list IS grouped
+             into collapsible status categories now (see #tasks below) —
+             filtering by status happens by collapsing/expanding them. -->
         <select id="task-filter-kind" aria-label="filter by kind">
           <option value="">all kinds</option>
           <option value="feature">feature</option>
@@ -51,20 +44,30 @@
         <button id="task-filter-clear" type="button">reset</button>
       </div>
     </div>
-    <!-- The task list is the «Queue» SECTION of the sidebar (the
-         header names it; the list itself keeps the #tasks id the
-         reducer renders through). Under it — the read-only «Goals»
-         section: the project's goal tree from GET /goals, kept live
-         by the goals_changed WS frames; the goals are edited on the
-         settings screen, the sidebar only shows them (a click routes
-         there). -->
-    <section id="queue-section" aria-label="task queue">
-      <div id="queue-head" class="side-sec-head">Queue</div>
-      <ul id="tasks" aria-label="task queue"></ul>
+    <!-- The task list: instead of one flat «Queue» list, renderTasks
+         groups the tasks into collapsible STATUS CATEGORIES (one
+         .side-cat section per status that actually has tasks — an
+         EMPTY category is absent from the DOM entirely; the category
+         set mirrors the old filter select: queued / draft / hold /
+         active / testing / completed / clarification, plus an «other»
+         fallback for a status the set does not know). Each header
+         (a .cat-head) carries the ▾/▸ chevron; a header click toggles
+         the category — SESSION-scoped (state.catsCollapsed, like
+         state.depsHidden; nothing persisted to the settings). Under
+         the categories — the read-only «Goals» and «Principles»
+         sections, same collapse discipline: the goal tree from
+         GET /goals (kept live by the goals_changed WS frames) and the
+         principles registry from GET /principles (kept live by the
+         principles_changed frames) — titles + lifecycle status only,
+         editing lives on the settings screen. -->
+    <div id="tasks" aria-label="task queue"></div>
+    <section id="goals-section" aria-label="goals tree" class="empty">
+      <div id="goals-head" class="side-sec-head cat-head"><span class="cat-chevron">▾</span><span class="cat-title">Goals</span></div>
+      <ul id="goals" class="cat-list" aria-label="goals tree list"></ul>
     </section>
-    <section id="goals-section" aria-label="goals tree">
-      <div id="goals-head" class="side-sec-head">Goals</div>
-      <ul id="goals" aria-label="goals tree list"></ul>
+    <section id="principles-section" aria-label="principles" class="empty">
+      <div id="principles-head" class="side-sec-head cat-head"><span class="cat-chevron">▾</span><span class="cat-title">Principles</span></div>
+      <ul id="principles" class="cat-list" aria-label="principles list"></ul>
     </section>
     <div id="activity-panel" hidden aria-label="selected task activity">
       <div id="activity-head">

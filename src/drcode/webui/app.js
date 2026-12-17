@@ -2419,20 +2419,23 @@
         (t.id === state.selected ? " selected" : "");
       var row = el("li", cls);
       row.action = { op: "select", task: t.id };
-      /* Kind letter before the #id (R/F/B), colored like the TUI
-       * search dialog palette: bug red, research yellow, feature
-       * (and any other kind) green. */
+      /* Two-line layout: line 1 = kind letter + #id + status chip +
+       * badges, line 2 = the title. Kind letter before the #id (R/F/B),
+       * colored like the TUI search dialog palette: bug red, research
+       * yellow, feature (and any other kind) green. */
+      var line = el("div", "task-line");
       var kind = t.kind || "feature";
       var kindLetter = kind === "bug" ? "B" : kind === "research" ? "R" : "F";
-      row.appendChild(el("span", "task-kind kind-" + kind, kindLetter));
-      row.appendChild(el("span", "task-id", "#" + t.id));
-      row.appendChild(el("span", "task-title", t.title || "(untitled)"));
-      row.appendChild(el("span", "task-status", t.hold ? "hold" : (t.status || "?")));
+      line.appendChild(el("span", "task-kind kind-" + kind, kindLetter));
+      line.appendChild(el("span", "task-id", "#" + t.id));
+      line.appendChild(el("span", "task-status", t.hold ? "hold" : (t.status || "?")));
       if (t.has_clarification) {
-        row.appendChild(el("span", "badge", "needs input"));
+        line.appendChild(el("span", "badge", "needs input"));
       } else if (t.pending_input_count) {
-        row.appendChild(el("span", "badge", t.pending_input_count + " queued"));
+        line.appendChild(el("span", "badge", t.pending_input_count + " queued"));
       }
+      row.appendChild(line);
+      row.appendChild(el("span", "task-title", t.title || "(untitled)"));
       return row;
     }
 

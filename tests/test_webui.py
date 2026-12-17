@@ -1963,6 +1963,13 @@ def rows_of(dom: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def line_of(row: dict[str, Any]) -> dict[str, Any]:
+    """Line 1 of a task row: the .task-line wrapper holding the kind
+    letter, the #id, the status chip and the badges (the title is the
+    row's second line, outside the wrapper)."""
+    return row["children"][0]
+
+
 def task_summary_payload(
     task_id: str, title: str = "A task", status: str = "queued", **over: Any
 ) -> dict[str, Any]:
@@ -2560,10 +2567,13 @@ async def test_task_created_and_status_frames_drive_panel(tmp_path: Path) -> Non
     )
     first, second = rows_of(dom)
     assert first["class"] == "task status-queued"
-    assert first["children"][0]["text"] == "B"  # kind bug
-    assert first["children"][1]["text"] == "#t1"
-    assert first["children"][2]["text"] == "Fix it"
-    assert first["children"][3]["text"] == "queued"
+    # Two-line row: line 1 = kind letter + #id + status, line 2 = title.
+    (line,) = [c for c in first["children"] if c["class"] == "task-line"]
+    assert line["children"][0]["text"] == "B"  # kind bug
+    assert line["children"][1]["text"] == "#t1"
+    assert line["children"][2]["text"] == "queued"
+    (title,) = [c for c in first["children"] if c["class"] == "task-title"]
+    assert title["text"] == "Fix it"
     assert second["class"] == "task status-queued"
     # Every row carries the select op stamp — and NO op buttons: the
     # context-dependent actions live in the header strip's #task-toolbar
@@ -2582,7 +2592,8 @@ async def test_task_created_and_status_frames_drive_panel(tmp_path: Path) -> Non
     )
     (row,) = rows_of(dom)
     assert row["class"] == "task status-active"
-    assert row["children"][3]["text"] == "active"
+    (line,) = [c for c in row["children"] if c["class"] == "task-line"]
+    assert line["children"][2]["text"] == "active"
     # …including into hold (the hold flag follows the status).
     dom = run_webui(
         tmp_path,
@@ -2593,7 +2604,8 @@ async def test_task_created_and_status_frames_drive_panel(tmp_path: Path) -> Non
     )
     (row,) = rows_of(dom)
     assert row["class"] == "task status-hold hold"
-    assert row["children"][3]["text"] == "hold"
+    (line,) = [c for c in row["children"] if c["class"] == "task-line"]
+    assert line["children"][2]["text"] == "hold"
 
 
 @requires_node
@@ -2621,24 +2633,22 @@ async def test_task_row_prefixes_id_with_colored_kind_letter(
         (feature, "F", "feature"),
         (research, "R", "research"),
     ):
-        letter_el = row["children"][0]
+        letter_el = row["children"][0]["children"][0]
         assert letter_el["class"] == "task-kind kind-" + kind
         assert letter_el["text"] == letter
-        assert row["children"][1]["text"] == "#" + row["action"]["task"]
+        assert row["children"][0]["children"][1]["text"] == "#" + row["action"]["task"]
 
 
 @requires_node
 async def test_task_row_status_chip_right_aligns_on_id_line(
     tmp_path: Path,
 ) -> None:
-    # The status chip must NOT trail the title as a loose third inline
-    # item: it rides the SAME flex line as the #id, pinned to the right
-    # edge by .task-status { margin-left: auto } (the .conn pattern).
-    # The per-row op buttons are GONE (they live in the header strip's
-    # #task-toolbar now), so the row ends with the chip / badge — the
-    # DOM shim cannot compute flex layout, so the geometry is asserted
-    # as: chip after the title among the inline children + a textual
-    # scan of the shipped stylesheet.
+    # The row is TWO lines: line 1 = kind letter + #id + status chip
+    # (+ badges), pinned to the right edge by .task-status
+    # { margin-left: auto } (the .conn pattern); line 2 = the
+    # full-width title. The DOM shim cannot compute flex layout, so the
+    # geometry is asserted as: the line wrapper + title among the row's
+    # children + a textual scan of the shipped stylesheet.
     dom = run_webui(
         tmp_path,
         frames=[
@@ -2654,11 +2664,13 @@ async def test_task_row_status_chip_right_aligns_on_id_line(
     )
     (row,) = rows_of(dom)
     classes = [c["class"] for c in row["children"]]
-    # The single flex line: kind letter, #id, title, status chip — and
-    # NO ops toolbar anywhere in the row.
-    assert "task-status" in classes
-    assert classes.index("task-status") > classes.index("task-title")
+    # Line 1 wrapper first, full-width title second — and NO ops
+    # toolbar anywhere in the row.
+    assert classes[0] == "task-line"
+    assert classes[1] == "task-title"
     assert not [c for c in classes if c == "task-ops"], "rows carry no ops"
+    line_classes = [c["class"] for c in row["children"][0]["children"]]
+    assert line_classes == ["task-kind kind-bug", "task-id", "task-status"]
     css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
     status_rules = css_rules(css, ".task-status")
     assert status_rules, "no .task-status rule"
@@ -2691,7 +2703,8 @@ async def test_task_event_badges_clarification_and_pending_input(
     )
     (row,) = rows_of(merged)
     assert "needs-input" in row["class"]
-    (badge,) = [c for c in row["children"] if c["class"] == "badge"]
+    (line,) = [c for c in row["children"] if c["class"] == "task-line"]
+    (badge,) = [c for c in line["children"] if c["class"] == "badge"]
     assert badge["text"] == "needs input"
     # Pending (not-yet-consumed) input counts as the warning badge.
     merged = run_webui(
@@ -2705,7 +2718,8 @@ async def test_task_event_badges_clarification_and_pending_input(
     )
     (row,) = rows_of(merged)
     assert "pending-input" in row["class"]
-    assert row["children"][4]["text"] == "2 queued"
+    (line,) = [c for c in row["children"] if c["class"] == "task-line"]
+    assert line["children"][3]["text"] == "2 queued"
 
 
 @requires_node
@@ -2764,11 +2778,12 @@ async def test_load_tasks_populates_panel(tmp_path: Path) -> None:
         ops=[{"op": "loadTasks", "args": []}],
     )
     held, active = rows_of(dom)
-    assert held["children"][0]["text"] == "F"  # kind feature (default)
-    assert held["children"][1]["text"] == "#t2"
-    assert held["children"][2]["text"] == "Research stream"
+    assert line_of(held)["children"][0]["text"] == "F"  # kind feature (default)
+    assert line_of(held)["children"][1]["text"] == "#t2"
+    (title,) = [c for c in held["children"] if c["class"] == "task-title"]
+    assert title["text"] == "Research stream"
     assert "status-hold" in held["class"] and "hold" in held["class"].split()
-    assert active["children"][3]["text"] == "active"
+    assert line_of(active)["children"][2]["text"] == "active"
     assert [t["id"] for t in dom["state"]["tasks"]] == ["t2", "t1"]
     (call,) = dom["calls"]
     assert call == {"method": "GET", "path": "/tasks", "body": None}
@@ -2795,11 +2810,11 @@ async def test_create_task_posts_and_merges(tmp_path: Path) -> None:
         "body": {"text": "do the thing", "kind": "bug"},
     }
     (row,) = rows_of(dom)
-    assert (
-        row["children"][0]["text"] == "F"
-    )  # the mocked summary's kind is the default feature
-    assert row["children"][1]["text"] == "#t3"
-    assert row["children"][2]["text"] == "Fresh one"
+    assert line_of(row)["children"][0]["text"] == "F"
+    # the mocked summary's kind is the default feature
+    assert line_of(row)["children"][1]["text"] == "#t3"
+    (title,) = [c for c in row["children"] if c["class"] == "task-title"]
+    assert title["text"] == "Fresh one"
     assert row["class"] == "task status-queued"
     (toast,) = dom["toasts"]
     assert toast["class"] == "toast information"
@@ -2860,7 +2875,7 @@ async def test_send_input_targets_awaiting_clarification(tmp_path: Path) -> None
         "body": {"text": "the answer is 42"},
     }
     (row,) = rows_of(dom)
-    assert row["children"][3]["text"] == "queued"  # re-queued by the input
+    assert line_of(row)["children"][2]["text"] == "queued"  # re-queued by the input
     (toast,) = dom["toasts"]
     assert toast["class"] == "toast information"
     assert toast["children"][0]["text"] == "input sent"
@@ -3002,7 +3017,7 @@ async def test_mark_done_hits_the_done_endpoint(tmp_path: Path) -> None:
     (call,) = dom["calls"]
     assert call == {"method": "POST", "path": "/tasks/t1/done", "body": None}
     (row,) = rows_of(dom)
-    assert row["children"][3]["text"] == "testing"
+    assert line_of(row)["children"][2]["text"] == "testing"
     (toast,) = dom["toasts"]
     assert toast["class"] == "toast information"
     assert toast["children"][0]["text"] == "task done"
@@ -3028,7 +3043,7 @@ async def test_mark_done_error_degrades_to_error_toast(tmp_path: Path) -> None:
         ops=[{"op": "markDone", "args": ["t1"]}],
     )
     (row,) = rows_of(dom)
-    assert row["children"][3]["text"] == "queued"  # untouched
+    assert line_of(row)["children"][2]["text"] == "queued"  # untouched
     (toast,) = dom["toasts"]
     assert toast["class"] == "toast error"
     assert toast["children"][0]["text"] == "done failed"
@@ -4585,7 +4600,7 @@ async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
     # the sidebar is NOT filtered by the dialog's text query (the text
     # dimension is the dialog's private one — only the result list
     # narrows)
-    assert [r["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
+    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
     # client-side only: no second request, the full list stays in state
     assert [c["path"] for c in dom["calls"]] == ["/tasks"]
     assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2"]
@@ -4616,7 +4631,7 @@ async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
     assert dom["taskSearch"]["visible"] is False
     assert dom["state"]["filters"] == {"text": "", "status": "", "kind": ""}
     # the sidebar is back to the full list
-    assert [r["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
+    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
     # the close with only the client-side text filter active: no refetch
     assert [c["path"] for c in dom["calls"]] == ["/tasks"]
 
@@ -4727,7 +4742,7 @@ async def test_kind_filter_travels_as_query_param(tmp_path: Path) -> None:
         "/tasks?kind=feature",
         "/tasks",
     ]
-    assert [r["children"][1]["text"] for r in rows_of(dom2)] == ["#t1", "#t2"]
+    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom2)] == ["#t1", "#t2"]
 
 
 async def test_search_dialog_renders_the_tui_row_info(tmp_path: Path) -> None:
@@ -4901,7 +4916,7 @@ async def test_search_pick_selects_task_and_closes(tmp_path: Path) -> None:
     # the todos fetch rode the selection (GET /tasks/t1)
     assert any(c["path"] == "/tasks/t1" for c in dom["calls"])
     # the sidebar shows the FULL list again, with t1 selected
-    assert [r["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
+    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
     assert rows_of(dom)[0]["class"].count("selected") == 1
 
 
@@ -4979,7 +4994,11 @@ async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
             {"frame": frame("task_status", task="t2", old="queued", status="active")},
         ],
     )
-    assert [r["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t4", "#t2"]
+    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == [
+        "#t1",
+        "#t4",
+        "#t2",
+    ]
     # everything the last server response returned plus the WS merges
     # stays in the state — the filters are a VIEW, not a prune (t3 was
     # pruned by the SERVER-refetched kind-filtered snapshot itself)
@@ -5018,7 +5037,11 @@ async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
             {"settle": True},  # the close's unfiltered refetch lands
         ],
     )
-    assert [r["children"][1]["text"] for r in rows_of(dom2)] == ["#t1", "#t2", "#t3"]
+    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom2)] == [
+        "#t1",
+        "#t2",
+        "#t3",
+    ]
     assert [c["path"] for c in dom2["calls"]] == [
         "/tasks?kind=bug",
         "/tasks",
@@ -5074,7 +5097,7 @@ async def test_filtered_empty_result_shows_empty_state(tmp_path: Path) -> None:
         ],
     )
     (row,) = rows_of(dom)
-    assert row["children"][1]["text"] == "#t1"
+    assert line_of(row)["children"][1]["text"] == "#t1"
     # clearing the only task with no filters active: no empty-state row
     dom = run_webui(
         tmp_path,
@@ -6981,7 +7004,7 @@ async def test_side_status_categories_group_and_toggle(tmp_path: Path) -> None:
     assert head["children"][0]["class"] == "cat-chevron"
     assert head["children"][0]["text"] == "▾"
     assert head["children"][1]["text"] == "queued"
-    assert [r["children"][1]["text"] for r in ul["children"]] == ["#t1"]
+    assert [line_of(r)["children"][1]["text"] for r in ul["children"]] == ["#t1"]
     assert dom["state"]["catsCollapsed"] == {}
 
     # the header click collapses the category (chevron ▸, .collapsed
@@ -6997,7 +7020,9 @@ async def test_side_status_categories_group_and_toggle(tmp_path: Path) -> None:
     (sec,) = dom["tasks"]["children"]
     assert "collapsed" in sec["class"].split()
     assert sec["children"][0]["children"][0]["text"] == "▸"
-    assert [r["children"][1]["text"] for r in sec["children"][1]["children"]] == ["#t1"]
+    assert [
+        line_of(r)["children"][1]["text"] for r in sec["children"][1]["children"]
+    ] == ["#t1"]
     assert dom["state"]["catsCollapsed"] == {"queued": True}
     # a second click expands it back
     dom = run_webui(

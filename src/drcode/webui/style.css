@@ -741,13 +741,14 @@ body.drc-strip-live #app {
 }
 
 .task {
+  /* Two-line row: line 1 = kind/id/status/badges (.task-line),
+   * line 2 = the full-width title. */
   display: flex;
-  align-items: center;
-  gap: 0.4rem;
+  flex-direction: column;
+  gap: 0.1rem;
   padding: 0.35rem 0.6rem;
   border-bottom: 1px solid var(--border);
   cursor: pointer;
-  flex-wrap: wrap;
 }
 
 .task:hover { background: rgba(90, 167, 232, 0.08); }
@@ -767,12 +768,17 @@ body.drc-strip-live #app {
 
 .task-id { color: var(--muted); font-size: 0.8rem; }
 
+.task-line {
+  /* Line 1 of the row: kind letter, #id, status chip, badges — one
+   * flex line, the status pinned to the right edge. */
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
 .task-title {
-  /* flex-basis 0 (not auto): the ellipsized title must never present a
-   * huge hypothetical width to the wrap pass — otherwise a long title
-   * pushes the status chip (and the badges) onto a second line, away
-   * from the #id. It just grows/shrinks within its own line instead. */
-  flex: 1 1 0;
+  /* Line 2, full width: nowrap + overflow hidden + text-overflow
+   * ellipsis keeps a long title on its own line, clipped. */
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;

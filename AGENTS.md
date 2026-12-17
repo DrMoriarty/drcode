@@ -15,7 +15,7 @@ uv run pytest tests/test_desktop.py -n 0  # headless desktop-shell tests
 ```
 
 - No CI runs tests, no pre-commit hooks: local `ruff` + `pyright` + `pytest` is the only gate.
-- pytest has `addopts = "-n auto"` (xdist): a bare `uv run pytest` spawns one ~150 MB worker per core. Inside drcode you share the machine with the TUI, other slots and the tester — use `-n 0` for focused checks, `-n 4` for broad runs, never the implicit `-n auto`; run the full suite only when the change spans many modules or before handoff. `-p no:xdist` alone errors (unknown `-n`) — add `-o addopts=""`.
+- pytest has `addopts = "-n auto"` (xdist): a bare `uv run pytest` spawns one ~150 MB worker per core. Inside drcode you share the machine with the TUI, other slots and the tester — use `-n 0` for focused checks, `-n 12` for broad runs, never the implicit `-n auto`; run the full suite only when the change spans many modules or before handoff. `-p no:xdist` alone errors (unknown `-n`) — add `-o addopts=""`.
 - Slow machine: raise `DRCODE_TEST_WAIT_TIMEOUT` (seconds, default 30, used by `tests/network_mocks.wait_until`) instead of editing per-test timeouts.
 
 ## Version, packaging, releases

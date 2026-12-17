@@ -86,10 +86,11 @@ Four layers are verified:
   ``#id``/title/first-prompt, per keystroke), the kind select (the
   ``GET /tasks?kind=`` refetch) and a scrollable results list rendering
   the SAME per-row info as the TUI Ctrl-F dialog (``#id``,
-  ``[status/kind]``, the ❌/unfinished/merge-failed/error markers, the
-  completion-or-creation date, the ~200-char first-prompt snippet — fed
-  by the additive ``first_prompt`` / ``hook_merge_failed`` /
-  ``last_error`` / ``completed_at`` keys of ``task_summary``). The
+  ``[status/kind]``, the ❌/unfinished/merge-failed/⎇-unmerged/error
+  markers, the completion-or-creation date, the ~200-char first-prompt
+  snippet — fed by the additive ``first_prompt`` / ``hook_merge_failed``
+  / ``last_error`` / ``completed_at`` / ``unmerged`` keys of
+  ``task_summary``). The
   engine is the unchanged filter state (``setTaskFilter`` /
   ``taskMatchesFilters`` / ``visibleTasks``): the sidebar filters in
   parallel while the dialog is open, a row click selects the task and
@@ -4433,9 +4434,9 @@ async def test_kind_filter_travels_as_query_param(tmp_path: Path) -> None:
 async def test_search_dialog_renders_the_tui_row_info(tmp_path: Path) -> None:
     # One result row carries the same info as the TUI Ctrl-F dialog's
     # line (search_dialog._hit_line): #id, [status/kind], the markers
-    # (failed verification / unfinished / merge-failed / error), the
-    # date (completion when present, else creation) and the capped
-    # first-prompt snippet.
+    # (failed verification / unfinished / merge-failed / unmerged /
+    # error), the date (completion when present, else creation) and the
+    # capped first-prompt snippet.
     long_prompt = " ".join(["word"] * 60)  # 300+ chars → capped at 200 + …
     dom = run_webui(
         tmp_path,
@@ -4453,6 +4454,7 @@ async def test_search_dialog_renders_the_tui_row_info(tmp_path: Path) -> None:
                             verification="failed",
                             unfinished=True,
                             hook_merge_failed=True,
+                            unmerged=True,
                             last_error="tester failed: 3 checks red",
                             created_at="2025-06-01T10:30:00",
                             completed_at="2025-06-03T08:00:00",
@@ -4475,6 +4477,10 @@ async def test_search_dialog_renders_the_tui_row_info(tmp_path: Path) -> None:
     assert "❌" in texts
     assert "unfinished" in texts
     assert "merge-failed" in texts
+    assert "⎇ unmerged" in texts
+    # the unmerged marker wears the warning color, not the error one
+    unmerged_span = next(c for c in row["children"] if c["text"] == "⎇ unmerged")
+    assert "sr-warn" in (unmerged_span["class"] or "")
     assert "· tester failed: 3 checks red" in texts
     # the completion stamp wins over the creation one, ISO date only
     assert "2025-06-03" in texts
@@ -4501,6 +4507,49 @@ async def test_search_dialog_renders_the_tui_row_info(tmp_path: Path) -> None:
     (empty,) = search_rows(dom)
     assert empty["class"] == "task-search-empty"
     assert empty["text"] == "no tasks match the filters"
+
+
+async def test_search_dialog_keeps_the_unmerged_marker_across_merges(
+    tmp_path: Path,
+) -> None:
+    # The mutation responses' summaries do not carry the mergedness flag
+    # (it is the list refetch's batched git probe): a mergeTask with an
+    # `unmerged: null` summary keeps the last known value — the marker
+    # only disappears when a fresh GET /tasks says so.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload(
+                            "t1",
+                            title="Alpha",
+                            status="completed",
+                            unmerged=True,
+                        ),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {
+                "op": {
+                    "op": "mergeTask",
+                    "args": [
+                        task_summary_payload("t1", title="Alpha", status="completed")
+                    ],
+                }
+            },
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+        ],
+    )
+    (row,) = search_rows(dom)
+    assert "⎇ unmerged" in [c["text"] for c in row["children"]]
 
 
 async def test_search_pick_selects_task_and_closes(tmp_path: Path) -> None:
@@ -7615,8 +7664,11 @@ async def test_task_summary_carries_the_search_fields(
     assert summary["hook_merge_failed"] is False
     assert summary["last_error"] == ""
     assert summary["completed_at"] is None
+    # the mergedness probe never runs for a non-completed task: the
+    # flag stays None (the single-task responses never carry it)
+    assert summary["unmerged"] is None
     # the skeleton + the event log drive the richer fields
-    from drcode.models import TaskEvent
+    from drcode.models import TaskEvent, TaskStatus
 
     task_id = summary["id"]
     task = manager.get(task_id)
@@ -7626,11 +7678,20 @@ async def test_task_summary_carries_the_search_fields(
         TaskEvent(kind="system", text="tester FAILED: 2 checks red"),
     ]
     task.hook_merge_failed = True
+    # a completed sibling: the list refetch runs the batched mergedness
+    # probe (no git repo in the tmp project → degrades to "merged"),
+    # the non-completed row keeps its None
+    other = await client.post("/tasks", json={"text": "merge me"}, headers=AUTH)
+    other_id = (await other.json())["task"]["id"]
+    manager.get(other_id).status = TaskStatus.COMPLETED
     listed = await client.get("/tasks", headers=AUTH)
     row = next(t for t in (await listed.json())["tasks"] if t["id"] == task_id)
     assert row["first_prompt"] == "a very long brief"
     assert row["hook_merge_failed"] is True
     assert row["last_error"] == "tester FAILED: 2 checks red"
+    assert row["unmerged"] is None
+    done_row = next(t for t in (await listed.json())["tasks"] if t["id"] == other_id)
+    assert done_row["unmerged"] is False
 
 
 async def test_task_context_endpoint_breakdown(

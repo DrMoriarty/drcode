@@ -1564,6 +1564,9 @@ body.drc-strip-live #app {
 
 .task-search-row .sr-marker { color: var(--error); }
 
+/* the ⎇ unmerged marker — the TUI's orange, not an error red */
+.task-search-row .sr-marker.sr-warn { color: var(--warning); }
+
 .task-search-row .sr-date { color: var(--muted); font-size: 0.72rem; }
 
 .task-search-row .sr-snippet {

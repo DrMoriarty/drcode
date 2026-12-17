@@ -131,6 +131,7 @@ from ..task_overlap import (
     build_overlap_warning,
     find_file_overlaps,
 )
+from ..task_search import _unmerged_ids as _probe_unmerged_ids
 from ..transcript import last_context_tokens
 from . import auth
 from .blocks import StreamHub
@@ -452,10 +453,15 @@ def task_summary(task: Task, manager: TaskManager) -> dict[str, Any]:
         # creation one), the first-prompt snippet, the hook-merge-failed
         # marker and the last error-looking service event. Plain additive
         # keys — older clients ignore them, so no current consumer breaks.
+        # `unmerged` stays None here: the mergedness probe is a BLOCKING
+        # git call, so the list surface (list_tasks) fills it in for the
+        # completed rows in one batched, thread-offloaded pass; single-task
+        # responses leave it None and the client keeps its last value.
         "completed_at": _iso(task.completed_at),
         "first_prompt": _first_prompt_summary(task),
         "hook_merge_failed": task.hook_merge_failed,
         "last_error": _last_error_summary(task),
+        "unmerged": None,
     }
 
 
@@ -686,10 +692,31 @@ def _require_not_started(task: Task) -> None:
 # -- handlers --------------------------------------------------------------------
 
 
+async def _annotate_unmerged(ctx: WebContext, summaries: list[dict[str, Any]]) -> None:
+    """Fill the `unmerged` flag of the COMPLETED summaries in place — the
+    search-dialog marker the TUI computes via task_search.annotate_unmerged.
+    One batched blocking git probe for the whole list, run off the event
+    loop; any git failure degrades to "no markers" (the flags stay None) —
+    the marker is cosmetic, never fatal."""
+    completed = [
+        s["id"] for s in summaries if s["status"] == TaskStatus.COMPLETED.value
+    ]
+    if not completed:
+        return
+    unmerged = await asyncio.to_thread(
+        _probe_unmerged_ids, ctx.manager.storage.root, completed
+    )
+    for s in summaries:
+        if s["status"] == TaskStatus.COMPLETED.value:
+            s["unmerged"] = s["id"] in unmerged
+
+
 @_json_errors
 async def list_tasks(request: web.Request) -> web.Response:
     """GET /tasks — every task as a compact summary, `?status=`/`?kind=`
-    filtered (creation order, the manager's own stable order)."""
+    filtered (creation order, the manager's own stable order). The list
+    also feeds the task-search dialog's rows, so the completed tasks get
+    their `unmerged` mergedness flag filled in (one batched probe)."""
     ctx: WebContext = request.app[CTX_KEY]
     status_filter = (
         _parse_status(request.query["status"]) if "status" in request.query else None
@@ -703,6 +730,7 @@ async def list_tasks(request: web.Request) -> web.Response:
         if (status_filter is None or t.status is status_filter)
         and (kind_filter is None or t.kind is kind_filter)
     ]
+    await _annotate_unmerged(ctx, tasks)
     return web.json_response({"tasks": tasks, "total": len(tasks)})
 
 

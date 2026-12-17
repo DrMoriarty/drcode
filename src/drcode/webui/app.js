@@ -650,16 +650,23 @@
       updated_at: null,
       pending_input_count: 0,
       has_clarification: false,
+      unmerged: null,
     };
   }
 
   function mergeTask(state, summary) {
     /* Insert-or-replace by id, keeping the list order (server creation
-     * order; new tasks append). */
+     * order; new tasks append). The `unmerged` flag is the list
+     * refetch's batched git probe — the mutation summaries do not
+     * carry it (null), so a replacing summary keeps the last known
+     * value until the next GET /tasks refreshes it. */
     if (!summary || !summary.id) { return state; }
     bumpTaskRev(state);
     var existing = state.tasksById[summary.id];
     if (existing) {
+      if (summary.unmerged == null && existing.unmerged != null) {
+        summary.unmerged = existing.unmerged;
+      }
       state.tasks[state.tasks.indexOf(existing)] = summary;
     } else {
       state.tasks.push(summary);
@@ -2689,7 +2696,8 @@
         row.appendChild(el("span", "sr-status",
           "[" + (t.hold ? "hold" : (t.status || "?")) + "/" + kind + "]"));
         // The markers, in the TUI dialog's order: a failed verification,
-        // an unfinished run, a failed hook merge, the last error event.
+        // an unfinished run, a failed hook merge, an unmerged branch,
+        // the last error event.
         if (t.verification === "failed") {
           row.appendChild(el("span", "sr-marker sr-err", "❌"));
         }
@@ -2698,6 +2706,9 @@
         }
         if (t.hook_merge_failed) {
           row.appendChild(el("span", "sr-marker sr-err", "merge-failed"));
+        }
+        if (t.unmerged) {
+          row.appendChild(el("span", "sr-marker sr-warn", "⎇ unmerged"));
         }
         if (t.last_error) {
           row.appendChild(el("span", "sr-marker sr-err",

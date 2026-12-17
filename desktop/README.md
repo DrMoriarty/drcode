@@ -24,8 +24,24 @@ The payload runs as `drcode serve` with the project as `cwd`; the shell
 reads the base URL and the per-run token from its stdout (two flushed
 lines, the contract in `serve_session.py`) and the webview opens
 `<url>/?token=<token>` — the bundled webui served by the core itself
-(`src/drcode/webui/`). A serve exit closes the window; closing the
-window terminates the serve process.
+(`src/drcode/webui/`). The shell hosts SEVERAL projects at once: every
+tab of the window is its own serve process over its own project (see
+`tabs.py`); the last tab closing (or the last session exiting) closes
+the window and terminates the remaining processes. A serve exit closes
+its tab — only the LAST one closes the window. Closing the window
+terminates all live serve processes.
+
+**Tabs in the title bar** (the OpenCode look): on macOS the shell keeps
+the native titled window but blends the page under the title bar
+(transparent titlebar + full-size content view —
+`_enable_macos_titlebar_blend` in `app.py`), so the webui's tab strip
+renders IN the system title bar with the native traffic lights intact;
+empty strip areas drag the window via pywebview's
+`.pywebview-drag-region`. `frameless=True` is deliberately NOT used —
+pywebview 5.4's frameless branch hides the traffic lights. On Linux
+(WebKitGTK) the strip falls back to a row UNDER the system title bar;
+the decision per platform is made at runtime by
+`DesktopApi.desktop_state` (`titlebar: "custom" | "system"`).
 
 **Launching without `--project`** (double-click in Finder, `open -a`,
 the `.desktop` entry): before anything spawns the shell shows a native
@@ -37,13 +53,16 @@ used as the serve process's cwd — exactly the path an explicit
 `--project` takes — and is recorded as a recent. Cancelling the dialog
 (or a failed platform dialog) exits cleanly with code 0 and no console
 output: the frozen shell is built with `console=False`, so nothing is
-printed anywhere. An explicit `--project` skips the dialog entirely.
+printed anywhere. An explicit `--project` skips the dialog entirely;
+further tabs are opened from the strip's `+` button (the window-based
+native dialog).
 
 ## Layout
 
 | file | role |
 |---|---|
-| `app.py` | pywebview window + lifecycle: spawn the serve session, open the webui URL; native folder dialog, clipboard bridge, fullscreen/title/close |
+| `app.py` | pywebview window + lifecycle: the TAB POOL of serve sessions, open the webui URL; native folder dialog, clipboard bridge, fullscreen/title/close, the macOS title-bar blend |
+| `tabs.py` | the tab pool: one `drcode serve` session per open project tab; spawn/teardown, activation (the window navigates between the sessions' webui URLs), last-tab-closes-window |
 | `serve_session.py` | the serve-mode spawn: payload + `serve` as its own process group, the stdout contract parser (`drcode serve: <url>` / `drcode serve: token <token>`), readiness wait with the stderr tail for the failure report, group-SIGTERM teardown, payload resolution (`resolve_payload`) |
 | `spawn_env.py` | the child environment of the serve process (GUI-launch PATH augmentation, forced overrides) |
 | `projects.py` | recent projects (`~/.config/drcode-desktop.json`, XDG-aware) + font settings storage |

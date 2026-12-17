@@ -89,6 +89,142 @@ html, body {
   flex: 0 0 auto;
 }
 
+/* -- desktop tab strip (tabs.js; only inside the DrCodeDesktop shell) ---
+ *
+ * One tab = one project = one `drcode serve` session; the strip talks to
+ * the SHELL's pywebview bridge (window.pywebview.api.desktop_*), not to
+ * this page's server. Two placements (the shell's titlebar decision,
+ * desktop/tabs.py):
+ *   - "custom" (macOS): the window's content view is full-size and the
+ *     title bar transparent, so the strip IS the title bar — its left
+ *     edge reserves room for the native traffic lights, empty areas
+ *     (.drc-tabs-drag) drag the window;
+ *   - "system" (Linux/other): a strip row under the native frame.
+ * In a plain browser neither class is set and this block is inert. */
+
+#drc-tabs {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: stretch;
+  gap: 0.25rem;
+  height: 2.25rem;
+  padding: 0.25rem 0.5rem 0;
+  background: var(--panel);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.drc-tb-custom #app {
+  /* The strip takes the grid row above the header. */
+  grid-template-rows: auto auto 1fr;
+}
+
+body.drc-tb-system #app {
+  grid-template-rows: auto auto 1fr;
+}
+
+#drc-tabs.drc-tb-custom {
+  /* Title-bar height on macOS, plus the traffic-light inset on the
+   * left (~78px: close/mitigate/zoom end around x≈70). */
+  height: 2.375rem;
+  padding-top: 0;
+  padding-left: 5rem;
+  align-items: center;
+}
+
+.drc-tabs-items {
+  display: flex;
+  align-items: stretch;
+  gap: 0.25rem;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.drc-tabs-items::-webkit-scrollbar { display: none; }
+
+.drc-tab {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 11rem;
+  padding: 0 0.35rem 0 0.75rem;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 0.4rem 0.4rem 0 0;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 0.8rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.drc-tab:hover { color: var(--text); }
+
+.drc-tab.active {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--accent);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.drc-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.drc-tab-close {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+
+.drc-tab-close:hover { color: var(--error); background: var(--border); }
+
+.drc-tab-new {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  background: none;
+  color: var(--muted);
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+
+.drc-tab-new:hover { color: var(--accent); border-color: var(--accent); }
+.drc-tab-new.busy { color: var(--accent); border-color: var(--accent); opacity: 0.6; }
+.drc-tab-new:disabled { cursor: default; }
+
+.drc-tabs-msg {
+  align-self: center;
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drc-tabs-msg.error { color: var(--error); }
+
+/* The window-drag filler: everything empty right of the controls. */
+.drc-tabs-drag {
+  flex: 1 1 auto;
+  min-width: 2rem;
+  cursor: default;
+}
+
+
 #title {
   font-weight: bold;
   color: var(--accent);

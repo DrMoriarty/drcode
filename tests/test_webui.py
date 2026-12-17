@@ -450,6 +450,248 @@ async def test_merge_js_without_token_is_401(client: TestClient) -> None:
     assert resp.status == 401
 
 
+async def test_tabs_js_served(client: TestClient) -> None:
+    # The desktop shell's tab strip (one `drcode serve` session per
+    # project): a fourth bundled asset, under the same uniform guard.
+    resp = await client.get("/tabs.js", params={"token": TOKEN})
+    assert resp.status == 200
+    assert "javascript" in resp.content_type
+    body = await resp.text()
+    for marker in (
+        "desktop_state",
+        "desktop_activate_tab",
+        "desktop_close_tab",
+        "desktop_open_tab",
+        "pywebview-drag-region",
+        "__drcodeDesktop",
+    ):
+        assert marker in body, marker
+
+
+async def test_tabs_js_without_token_is_401(client: TestClient) -> None:
+    resp = await client.get("/tabs.js")
+    assert resp.status == 401
+
+
+async def test_index_carries_the_tabs_shim(client: TestClient) -> None:
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    # The boot shim loads tabs.js with the same token-carrying scheme as
+    # the other assets (src = "tabs.js" + suffix).
+    assert '"tabs.js"' in body
+    assert 'tabsScript.src = "tabs.js" + suffix' in body
+
+
+TABS_NODE_HARNESS = """\
+"use strict";
+const fs = require("fs");
+
+// A minimal DOM: exactly the surface drcode/webui/tabs.js uses
+// (createElement / getElementById("app") / body.classList / the element
+// property set of the strip builder) plus click dispatch for the tab
+// actions. No pywebview bridge: the actions record the rejection path.
+function classListOf(el) {
+  return {
+    add: (c) => { const s = new Set(el._cls.split(/\\s+/).filter(Boolean)); s.add(c); el._cls = [...s].join(" "); },
+    remove: (c) => { const s = new Set(el._cls.split(/\\s+/).filter(Boolean)); s.delete(c); el._cls = [...s].join(" "); },
+    toggle: (c, on) => { const s = new Set(el._cls.split(/\\s+/).filter(Boolean)); if (on === undefined) { on = !s.has(c); } if (on) { s.add(c); } else { s.delete(c); } el._cls = [...s].join(" "); },
+    contains: (c) => el._cls.split(/\\s+/).filter(Boolean).includes(c),
+  };
+}
+class El {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this._cls = "";
+    this.textContent = "";
+    this.attrs = {};
+    this.disabled = false;
+    this._listeners = {};
+    const self = this;
+    this.classList = classListOf(self);
+  }
+  get className() { return this._cls; }
+  set className(v) { this._cls = String(v); }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  appendChild(c) { if (c.parentNode) { c.parentNode.removeChild(c); } c.parentNode = this; this.children.push(c); return c; }
+  insertBefore(c, ref) {
+    if (c.parentNode) { c.parentNode.removeChild(c); }
+    c.parentNode = this;
+    const i = ref ? this.children.indexOf(ref) : -1;
+    if (i < 0) { this.children.push(c); } else { this.children.splice(i, 0, c); }
+    return c;
+  }
+  removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) { this.children.splice(i, 1); } c.parentNode = null; return c; }
+  get firstChild() { return this.children[0] || null; }
+  addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); }
+  fire(type, ev) {
+    ev = ev || {};
+    ev.target = ev.target || this;
+    ev.stopPropagation = ev.stopPropagation || (() => {});
+    ev.preventDefault = ev.preventDefault || (() => {});
+    (this._listeners[type] || []).forEach((fn) => fn(ev));
+  }
+}
+
+const app = new El("div");
+global.document = {
+  readyState: "complete",
+  getElementById: (id) => (id === "app" ? app : null),
+  createElement: (tag) => new El(tag),
+  addEventListener: () => {},
+  body: new El("body"),
+};
+global.window = { setTimeout, clearTimeout };
+
+const tabs = require(process.argv[2]);
+
+// 1. Browser mode / legacy shell: nothing is rendered.
+tabs.apply({ supported: false });
+const afterUnsupported = app.children.length;
+
+// 2. Supported state (the shell's desktop_state payload): the strip is
+//    the FIRST child of #app, custom-titlebar classes are applied, each
+//    tab renders its row with a close button, the active one marked.
+tabs.apply({
+  supported: true,
+  active: "t1",
+  titlebar: "custom",
+  tabs: [
+    { id: "t1", title: "alpha", project: "/tmp/alpha", active: true },
+    { id: "t2", title: "beta", project: "/tmp/beta", active: false },
+  ],
+});
+const strip = app.children[0];
+const tabRows = strip.children[0].children;
+const report = {
+  afterUnsupported,
+  stripFirst: !!strip && strip.id === "drc-tabs",
+  stripClass: strip._cls,
+  bodyClass: global.document.body._cls,
+  tabCount: tabRows.length,
+  activeIdx: tabRows.findIndex((r) => r.classList.contains("active")),
+  titles: tabRows.map((r) => r.children[0].textContent),
+  hasClose: tabRows.every((r) => r.children[1].tagName === "BUTTON"),
+  hasPlus: strip.children[1].tagName === "BUTTON" && strip.children[1]._cls.includes("drc-tab-new"),
+  hasDragFiller: strip.children.some((c) => c._cls.includes("pywebview-drag-region")),
+};
+
+// 3. The shell's push channel re-renders (a background tab died).
+global.window.__drcodeDesktop.onTabs({
+  supported: true,
+  active: "t1",
+  titlebar: "custom",
+  tabs: [{ id: "t1", title: "alpha", project: "/tmp/alpha", active: true }],
+});
+report.afterPushTabs = strip.children[0].children.length;
+
+// 4. Clicks route to the (absent) bridge WITHOUT throwing: the reject
+//    path degrades into the strip's error message.
+tabRows[0].fire("click");
+strip.children[1].fire("click");
+
+// 5. WITH a fake bridge mimicking the Python signatures (the js_api
+//    methods take a REQUIRED positional tab_id and would raise
+//    TypeError on an empty arg list): a click on tab t2 must forward
+//    the id to desktop_activate_tab, the × of t1 to desktop_close_tab,
+//    and the resolved states re-render the strip.
+setTimeout(function () {
+  var calls = [];
+  var twoTabs = [
+    { id: "t1", title: "alpha", project: "/tmp/alpha", active: false },
+    { id: "t2", title: "beta", project: "/tmp/beta", active: true },
+  ];
+  var onlyT2 = [twoTabs[1]];
+  global.window.pywebview = { api: {
+    desktop_activate_tab: function (tabId) {
+      if (arguments.length < 1) {
+        return Promise.reject(new TypeError("missing 1 required positional argument: 'tab_id'"));
+      }
+      calls.push({ m: "desktop_activate_tab", args: Array.prototype.slice.call(arguments) });
+      return Promise.resolve({ ok: true, state: { supported: true, active: "t2", titlebar: "custom", tabs: twoTabs } });
+    },
+    desktop_close_tab: function (tabId) {
+      if (arguments.length < 1) {
+        return Promise.reject(new TypeError("missing 1 required positional argument: 'tab_id'"));
+      }
+      calls.push({ m: "desktop_close_tab", args: Array.prototype.slice.call(arguments) });
+      return Promise.resolve({ ok: true, state: { supported: true, active: "t2", titlebar: "custom", tabs: onlyT2 } });
+    },
+  } };
+  tabs.apply({
+    supported: true,
+    active: "t1",
+    titlebar: "custom",
+    tabs: [
+      { id: "t1", title: "alpha", project: "/tmp/alpha", active: true },
+      { id: "t2", title: "beta", project: "/tmp/beta", active: false },
+    ],
+  });
+  var strip2 = app.children[0];
+  strip2.children[0].children[1].fire("click"); // switch to t2
+  setTimeout(function () {
+    var rows2 = strip2.children[0].children; // re-rendered from the resolved state
+    report.activeAfterSwitch = rows2.findIndex(function (r) {
+      return r.classList.contains("active");
+    });
+    rows2[0].children[1].fire("click"); // close t1 via its ×
+    setTimeout(function () {
+      report.msgAfterClicks = strip.children[2].textContent;
+      report.bridgeCalls = calls;
+      report.tabsAfterClose = strip2.children[0].children.length;
+      console.log(JSON.stringify(report));
+    }, 20);
+  }, 20);
+}, 30);
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node not available")
+def test_tabs_js_node_harness(tmp_path: Path) -> None:
+    """The REAL tabs.js over a DOM shim: the strip renders from the
+    shell's desktop_state payload (active marking, close buttons, the
+    drag filler, the custom-titlebar classes), the push channel
+    re-renders, and actions against an absent bridge degrade into the
+    strip's message instead of throwing."""
+    harness = tmp_path / "tabs_harness.js"
+    harness.write_text(TABS_NODE_HARNESS, encoding="utf-8")
+    assert NODE is not None
+    proc = subprocess.run(
+        [NODE, str(harness), str(WEBUI_DIR / "tabs.js")],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    report = json.loads(proc.stdout)
+    assert report["afterUnsupported"] == 0
+    assert report["stripFirst"] is True
+    assert "drc-tabs" in report["stripClass"]
+    assert "drc-tb-custom" in report["stripClass"]
+    assert "drc-tb-custom" in report["bodyClass"]
+    assert report["tabCount"] == 2
+    assert report["activeIdx"] == 0
+    assert report["titles"] == ["alpha", "beta"]
+    assert report["hasClose"] is True
+    assert report["hasPlus"] is True
+    assert report["hasDragFiller"] is True
+    # The push removed the dead tab.
+    assert report["afterPushTabs"] == 1
+    # Bridge-less clicks: degrade, never throw.
+    assert "could not" in report["msgAfterClicks"]
+    # With a bridge, the click actions FORWARD the tab id (the Python
+    # js_api methods take it as a required positional argument) and the
+    # resolved states re-render the strip.
+    assert report["bridgeCalls"] == [
+        {"m": "desktop_activate_tab", "args": ["t2"]},
+        {"m": "desktop_close_tab", "args": ["t1"]},
+    ]
+    assert report["activeAfterSwitch"] == 1
+    assert report["tabsAfterClose"] == 1
+
+
 async def test_index_carries_the_merge_screen(client: TestClient) -> None:
     resp = await client.get("/", params={"token": TOKEN})
     assert resp.status == 200

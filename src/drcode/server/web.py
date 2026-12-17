@@ -77,7 +77,8 @@ Endpoint map (§5):
                             frames + view_reset + task-status events,
                             replay of the current run on connect
 `/`, `/app.js`, `/style.css`  the bundled read-only web client
-                            plus `/merge.js` and `/settings.js`
+                            plus `/merge.js`, `/settings.js` and
+                            `/tabs.js`
                             (:mod:`drcode.webui` — the wave-W1 static
                             assets, served verbatim, no toolchain)
 ==========================  ============================================
@@ -881,6 +882,7 @@ _STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/app.js": ("app.js", "text/javascript"),
     "/merge.js": ("merge.js", "text/javascript"),
     "/settings.js": ("settings.js", "text/javascript"),
+    "/tabs.js": ("tabs.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 
@@ -1006,6 +1008,7 @@ def make_app(ctx: WebContext) -> web.Application:
     app.router.add_get("/app.js", static_asset)
     app.router.add_get("/merge.js", static_asset)
     app.router.add_get("/settings.js", static_asset)
+    app.router.add_get("/tabs.js", static_asset)
     app.router.add_get("/style.css", static_asset)
     app.router.add_get("/tasks/{task_id}", get_task)
     app.router.add_get("/tasks/{task_id}/messages", get_task_messages)

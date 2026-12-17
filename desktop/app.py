@@ -8,6 +8,14 @@ base URL and the per-run token from its stdout (two flushed lines —
 the contract in :mod:`serve_session`), and loads the bundled web
 client straight from that server. Zero drcode logic lives here.
 
+TABS: the window hosts several projects at once — one serve process
+per tab (the pool in :mod:`tabs`); the page's tab strip (webui
+``tabs.js``) drives the pool through the ``desktop_*`` bridge methods
+below, and switching tabs navigates the window to the other session's
+webui URL. On macOS the page blends under the system title bar (the
+native traffic lights stay); elsewhere the strip is a row under the
+native frame.
+
 LEGACY: the previous launch mode — a PTY bridge (``desktop/server.py`` +
 ``desktop/pty_session.py``) relaying terminal bytes to an xterm.js page
 served by the shell's own aiohttp server — lives on as the launch mode
@@ -36,6 +44,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, Protocol
 
@@ -43,10 +52,12 @@ try:  # package import (tests) or script import (PyInstaller / dev run)
     from . import fonts as fonts_mod
     from . import projects as projects_mod
     from .serve_session import ServeSession, resolve_payload
+    from .tabs import TabManager
 except ImportError:  # pragma: no cover - script/frozen entry
     import fonts as fonts_mod  # type: ignore[no-redef]
     import projects as projects_mod  # type: ignore[no-redef]
     from serve_session import ServeSession, resolve_payload  # type: ignore[no-redef]
+    from tabs import TabManager  # type: ignore[no-redef]
 
 if TYPE_CHECKING:  # pragma: no cover - typing only (legacy PTY mode)
     from server import ShellContext
@@ -62,6 +73,29 @@ except ImportError as exc:  # pragma: no cover
 APP_TITLE = "DrCodeDesktop"
 APP_TITLE_LEGACY = "DrCodeApp"
 WINDOW_DEFAULTS = {"width": 1100, "height": 760, "min_size": (480, 320)}
+
+
+class _TabUiAdapter:
+    """Adapt DesktopApi to the tab pool's TabUI protocol (the bridge
+    methods return status bools; the pool expects plain side effects)."""
+
+    def __init__(self, api: DesktopApi) -> None:
+        self._api = api
+
+    def choose_project(self) -> str | None:
+        return self._api.choose_project()
+
+    def load_url(self, url: str) -> None:
+        self._api.load_url(url)
+
+    def set_title(self, title: str) -> None:
+        self._api.set_title(title)
+
+    def notify_state(self, state: dict) -> None:
+        self._api.notify_state(state)
+
+    def close_window(self) -> None:
+        self._api.close_window()
 
 
 def _exit_process(code: int) -> NoReturn:
@@ -227,12 +261,21 @@ class DesktopApi:
     """
 
     def __init__(
-        self, window_holder: dict, ctx: _LiveProjectHost | None, payload: Path
+        self,
+        window_holder: dict,
+        ctx: _LiveProjectHost | None,
+        payload: Path,
+        *,
+        tabs: TabManager | None = None,
     ) -> None:
-        # ctx is the serve session (exposes live_project()); None in
-        # some direct-bridge unit tests that never touch it.
+        # ctx is the tab pool (exposes live_project()) or the legacy
+        # PTY ShellContext; None in some direct-bridge unit tests that
+        # never touch it. tabs is the pool behind the desktop_* tab
+        # bridge — None in the legacy mode and in those unit tests,
+        # where every desktop_* call degrades to "unsupported".
         self._window_holder = window_holder
         self._ctx = ctx
+        self._tabs = tabs
         self._payload = payload
 
     # -- project selection -------------------------------------------------
@@ -289,6 +332,81 @@ class DesktopApi:
         """Delete one entry from the recents; returns the updated list."""
         return projects_mod.remove_recent(project or "")
 
+    # -- tabs (one `drcode serve` session per open project) -----------------
+
+    def desktop_state(self) -> dict:
+        """The tab-strip state for the page's boot: tabs + titlebar mode.
+
+        ``supported: False`` in shells without the tab pool (legacy PTY
+        mode, direct-bridge tests) — the page then renders no strip.
+        ``titlebar`` tells the page where the strip lives: ``custom``
+        (the page blends under the system title bar, macOS full-size
+        content view) or ``system`` (a strip row under the native frame).
+        """
+        if self._tabs is None:
+            return {"supported": False}
+        return self._tabs.state()
+
+    def desktop_open_tab(self) -> dict:
+        """'+' in the strip: native folder dialog → new serve session."""
+        if self._tabs is None:
+            return {"ok": False, "error": "tabs are not available in this shell"}
+        return self._tabs.open_tab()
+
+    def desktop_close_tab(self, tab_id: str) -> dict:
+        """'×' on a tab: its serve session is terminated; the window
+        lives while at least one tab remains."""
+        if self._tabs is None:
+            return {"ok": False, "error": "tabs are not available in this shell"}
+        return self._tabs.close_tab(tab_id or "")
+
+    def desktop_activate_tab(self, tab_id: str) -> dict:
+        """Switch the window to another tab (a page load of that
+        session's webui URL)."""
+        if self._tabs is None:
+            return {"ok": False, "error": "tabs are not available in this shell"}
+        return self._tabs.activate_tab(tab_id or "")
+
+    # -- the TabUI adapter (what desktop/tabs.py drives) --------------------
+
+    def load_url(self, url: str) -> None:
+        """Navigate the window to another tab's webui URL.
+
+        Deferred by a beat: pywebview answers every js_api call from the
+        SAME thread with a blocking evaluate_js round trip (see
+        ``_exit_process``); navigating INSIDE the call would aim that
+        round trip at a page that is already being torn down.
+        """
+        window = self._window_holder.get("window")
+        if window is None:
+            return
+
+        def _go() -> None:
+            time.sleep(0.05)
+            try:
+                window.load_url(url)
+            except Exception:  # noqa: BLE001, S110 - window may already be gone
+                pass
+
+        threading.Thread(
+            target=_go, daemon=True, name="drcode-desktop-load-url"
+        ).start()
+
+    def notify_state(self, state: dict) -> None:
+        """Push the tab state to the live page (background tab changes:
+        a session died, a tab was closed from another surface)."""
+        window = self._window_holder.get("window")
+        if window is None:
+            return
+        try:
+            payload_json = json.dumps(state)
+            window.evaluate_js(
+                "window.__drcodeDesktop && "
+                f"window.__drcodeDesktop.onTabs({payload_json})"
+            )
+        except Exception:  # noqa: BLE001, S110 - window may already be gone
+            pass
+
     # -- window controls ---------------------------------------------------
 
     def toggle_fullscreen(self) -> bool:
@@ -302,7 +420,10 @@ class DesktopApi:
         window = self._window_holder.get("window")
         if window is None:
             return False
-        window.set_title(title or APP_TITLE)
+        setter = getattr(window, "set_title", None)
+        if setter is None:  # stub windows in headless tests
+            return False
+        setter(title or APP_TITLE)
         return True
 
     def close_window(self) -> bool:
@@ -468,18 +589,65 @@ def _serve(ctx: ShellContext, ready: threading.Event) -> None:
         loop.close()
 
 
+def _enable_macos_titlebar_blend(window_holder: dict) -> None:
+    """Blend the page UNDER the system title bar, traffic lights intact.
+
+    This is the macOS half of the tabs-in-the-title-bar decision (see
+    ``desktop/tabs.py``): NOT ``frameless=True`` — pywebview 5.4's
+    frameless branch HIDES the standard window buttons (the traffic
+    lights), which we must keep. Instead the titled window gets the
+    full-size content view style mask plus a transparent, text-less
+    title bar: the webview covers the whole window, the native traffic
+    lights stay visible on top of it, and the page's tab strip renders
+    in the title bar area (dragging via ``.pywebview-drag-region`` —
+    pywebview routes it through ``pywebviewMoveWindow`` in every
+    backend, frameless or not). Best-effort: any failure leaves the
+    stock titled window and the page's strip simply sits under it.
+    """
+    if sys.platform != "darwin":
+        return
+
+    def _patch() -> None:
+        window = window_holder.get("window")
+        if window is None:
+            return
+        try:
+            # The native handle exists once the GUI loop has shown the
+            # window; shown.wait() is pywebview's own thread-safe gate.
+            if not window.events.shown.wait(15):
+                return
+            native = getattr(window, "native", None)
+            nswindow = getattr(native, "window", None)
+            if nswindow is None:
+                return
+            import AppKit  # pyobjc ships with pywebview on macOS
+
+            nswindow.setTitlebarAppearsTransparent_(True)
+            hidden = int(getattr(AppKit, "NSWindowTitleHidden", 1))
+            nswindow.setTitleVisibility_(hidden)
+            full_size = int(
+                getattr(AppKit, "NSWindowStyleMaskFullSizeContentView", 1 << 15)
+            )
+            nswindow.setStyleMask_(nswindow.styleMask() | full_size)
+        except Exception:  # noqa: BLE001, S110 - cosmetic blend; degrade to stock title bar
+            pass
+
+    threading.Thread(target=_patch, daemon=True, name="drcode-desktop-titlebar").start()
+
+
 def _main_serve(args: argparse.Namespace, payload: Path) -> int:
     """The default launch mode: the payload as ``drcode serve``, the
     webview on the bundled webui served by it.
 
-    ``--project`` reaches the server as its working directory (``drcode
-    serve`` operates on ``Path.cwd()``), not through any shell-side
-    bridge. A launch WITHOUT ``--project`` (Finder double-click,
-    ``open -a``) gets a native folder dialog before anything spawns;
-    cancelling it exits cleanly with code 0. A clean exit of the serve
-    process closes the window — the core is gone, the thin client has
-    nothing left to show — and the shell exits with the serve process's
-    exit code.
+    Tabs: the shell hosts SEVERAL projects — one ``drcode serve``
+    process per tab (see :mod:`tabs`). ``--project`` opens the first
+    tab; a launch WITHOUT ``--project`` (Finder double-click, ``open
+    -a``) gets a native folder dialog before anything spawns; cancelling
+    it exits cleanly with code 0. Further tabs are opened from the
+    page's tab strip ('+'). The window lives while at least one tab is
+    open; the last tab closing (or the last session exiting) destroys
+    the window, and the shell mirrors a crashed session's non-zero exit
+    code.
     """
     picked: str | None = None
     if not args.project:
@@ -504,45 +672,26 @@ def _main_serve(args: argparse.Namespace, payload: Path) -> int:
         raise SystemExit(f"not a directory: {project}")
 
     window_holder: dict = {}
+    pool = TabManager(payload, app_title=APP_TITLE, session_factory=ServeSession)
+    api = DesktopApi(window_holder, pool, payload, tabs=pool)
+    pool.ui = _TabUiAdapter(api)  # the pool drives the window through DesktopApi
 
-    def _on_serve_exit(_code: int) -> None:
-        # The headless core exited — destroy the window so the GUI loop
-        # returns and main() can tear the process down. Best-effort: the
-        # window may already be gone.
-        window = window_holder.get("window")
-        if window is not None:
-            try:
-                window.destroy()
-            except Exception:  # noqa: BLE001, S110 - window may already be gone
-                pass
-
-    session = ServeSession(str(payload), project, on_exit=_on_serve_exit)
-    session.start()
-    ready = session.wait_ready()
-    if ready is None:
-        session.terminate()
-        message = "drcode serve did not report ready"
-        tail = session.stderr_tail().strip()
-        if tail:
-            message += f"; serve stderr tail:\n{tail[-2000:]}"
-        raise SystemExit(message)
-    base_url, token = ready
+    result = pool.launch_tab(project, navigate=False)
+    if not result.get("ok"):
+        raise SystemExit(result.get("error", "drcode serve failed to start"))
+    first_url = pool.active_url()
+    if first_url is None:  # pragma: no cover - launch_tab guarantees it
+        raise SystemExit("drcode serve did not report a webui URL")
     # The webui's auth rides in the query string on every asset (the
     # boot shim carries it over to /ws and the fetches).
-    url = f"{base_url}/?token={token}"
-    print(f"[desktop] serving on {base_url}, window url ready", flush=True)
-
-    # Recents: one successful launch per shell run (the server is up
-    # exactly once).
-    projects_mod.add_recent(project, title=projects_mod.project_title(project))
+    print(f"[desktop] serving on {project}, window url ready", flush=True)
 
     _fix_frozen_pywebview_js()
     _fix_cocoa_cmd_w()
 
-    api = DesktopApi(window_holder, session, payload)
     window = webview.create_window(
         APP_TITLE,
-        url=url,
+        url=first_url,
         js_api=api,
         width=WINDOW_DEFAULTS["width"],
         height=WINDOW_DEFAULTS["height"],
@@ -551,6 +700,12 @@ def _main_serve(args: argparse.Namespace, payload: Path) -> int:
     )
     window_holder["window"] = window
     print("[desktop] window created, starting GUI loop", flush=True)
+    # The window title reflects the active project (tab switches and
+    # tab openings re-set it through the pool).
+    title = pool.active_title()
+    if title:
+        api.set_title(title)
+    _enable_macos_titlebar_blend(window_holder)
 
     try:
         webview.start(debug=os.environ.get("DRCODE_DESKTOP_DEBUG") == "1")
@@ -558,15 +713,12 @@ def _main_serve(args: argparse.Namespace, payload: Path) -> int:
         print(f"[desktop] GUI loop crashed: {exc!r}", flush=True)
         raise
     finally:
-        # Whether the window was closed by the user or by the serve
-        # process exiting: the headless core must not outlive the shell.
-        # The shell's own exit code mirrors the serve process only when
-        # it exited on its own (a crash); a SIGTERM we initiated is not
-        # an error of the shell.
-        exited_on_its_own = not session.alive
-        session.terminate()
-        code = session.wait_exit(timeout=3)
-    return code if (exited_on_its_own and code is not None and code != 0) else 0
+        # Whether the window was closed by the user or by the last
+        # serve session exiting: no headless core may outlive the
+        # shell. A session that died ON ITS OWN with a non-zero code is
+        # the shell's error; a SIGTERM we initiated is not.
+        pool.shutdown()
+    return pool.last_own_exit_code or 0
 
 
 def _main_legacy_pty(args: argparse.Namespace, payload: Path) -> int:

@@ -455,6 +455,13 @@
   mergeScript.src = "merge.js" + suffix;
   mergeScript.async = false;
   document.head.appendChild(mergeScript);
+  // tabs.js is independent of app.js (it talks to the DESKTOP SHELL's
+  // pywebview bridge, not to this page's own server): it renders the
+  // tab strip only when the bridge answers desktop_state.
+  var tabsScript = document.createElement("script");
+  tabsScript.src = "tabs.js" + suffix;
+  tabsScript.async = false;
+  document.head.appendChild(tabsScript);
   var script = document.createElement("script");
   script.src = "app.js" + suffix;
   script.async = false;

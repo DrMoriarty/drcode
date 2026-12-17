@@ -1793,6 +1793,16 @@ def _fake_cocoa_module(monkeypatch: pytest.MonkeyPatch) -> tuple:
     fake.BrowserView = _FakeBrowserView  # type: ignore[attr-defined]
     fake.AppKit = types.SimpleNamespace(NSCommandKeyMask=1 << 20)  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "webview.platforms.cocoa", fake)
+    # `from webview.platforms import cocoa` prefers the PACKAGE attribute
+    # over sys.modules — if an earlier test imported the real backend
+    # (any main()-wiring test calls _fix_cocoa_cmd_w), the fake must be
+    # installed there too, or the patch silently lands on the real class.
+    try:
+        import webview.platforms as platforms_pkg
+
+        monkeypatch.setattr(platforms_pkg, "cocoa", fake, raising=False)
+    except ImportError:  # pragma: no cover - webview missing entirely
+        pass
     return fake, original_events, super_events
 
 

@@ -254,6 +254,11 @@
       todosTask: null,
       todos: [],
       todosReq: 0,
+      // -- deps column (the right column next to the timeline) --
+      // depsHidden: the SESSION-scoped toggle of the header's
+      // #deps-toggle button — never persisted to the settings, a fresh
+      // page starts with the column revealed.
+      depsHidden: false,
       // -- sidebar «Goals» section (the read-only goal display tree) --
       goals: [],
       // -- task header (the selected task's summary strip) --
@@ -1862,7 +1867,14 @@
         depsListEl.appendChild(empty);
       }
       if (depsEl) {
-        depsEl.className = t ? "active" : "";
+        // The session-scoped toggle rides ALONG the .active switch:
+        // .active = a task is selected (renderDeps's own rule),
+        // .hidden = the header's #deps-toggle collapsed the column —
+        // a re-render preserves it, the toggle is the only writer.
+        var cls = [];
+        if (t) { cls.push("active"); }
+        if (state.depsHidden) { cls.push("hidden"); }
+        depsEl.className = cls.join(" ");
       }
       if (depAddEl) {
         while (depAddEl.children.length) {
@@ -2923,6 +2935,24 @@
         e.preventDefault();
         openSettingsVia(settingsMod, state, rest);
         renderOverlays(state);
+      });
+    }
+    // The header's deps-column toggle: flips the SESSION-scoped
+    // state.depsHidden flag and mirrors it as the .hidden class on
+    // #task-deps (the CSS rule that beats .active). Nothing is
+    // persisted — a fresh page reveals the column again.
+    var depsToggleBtn = document.getElementById("deps-toggle");
+    if (depsToggleBtn) {
+      depsToggleBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        state.depsHidden = !state.depsHidden;
+        var depsEl = document.getElementById("task-deps");
+        if (depsEl) {
+          var parts = String(depsEl.className || "").split(" ")
+            .filter(function (s) { return s && s !== "hidden"; });
+          if (state.depsHidden) { parts.push("hidden"); }
+          depsEl.className = parts.join(" ");
+        }
       });
     }
   }

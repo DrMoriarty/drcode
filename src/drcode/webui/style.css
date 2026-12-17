@@ -775,6 +775,11 @@ body.drc-tb-system #app {
 
 #task-deps.active { display: flex; }
 
+/* The header toggle's session-scoped hide: one class over the .active
+ * switch (a re-render that drops .active still keeps .hidden, so the
+ * column stays collapsed until the toggle brings it back). */
+#task-deps.hidden { display: none; }
+
 #task-deps-head {
   font-size: 0.72rem;
   text-transform: uppercase;
@@ -1721,7 +1726,8 @@ body.drc-tb-system #app {
 
 #settings-refresh,
 #settings-close,
-#settings-open {
+#settings-open,
+#deps-toggle {
   background: transparent;
   color: var(--muted);
   border: 1px solid var(--border);
@@ -1734,7 +1740,8 @@ body.drc-tb-system #app {
 
 #settings-refresh:hover { color: var(--text); border-color: var(--accent); }
 #settings-close:hover { color: var(--text); border-color: var(--error); }
-#settings-open:hover { color: var(--text); border-color: var(--accent); }
+#settings-open:hover,
+#deps-toggle:hover { color: var(--text); border-color: var(--accent); }
 
 /* The header's settings entry is ICON-ONLY (a gear, no text label —
  * the header carries no wordy buttons); the svg inherits the button's
@@ -1748,6 +1755,19 @@ body.drc-tb-system #app {
 }
 
 #settings-open svg { display: block; }
+
+/* The header's deps-column toggle: same icon-only discipline as the
+ * gear (a panel-right glyph; currentColor + the shared hover rule
+ * above recolor it). */
+#deps-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.2rem;
+  line-height: 0;
+}
+
+#deps-toggle svg { display: block; }
 
 #settings-tabs {
   display: flex;

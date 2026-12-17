@@ -226,6 +226,23 @@ async def test_index_header_is_one_service_row(client: TestClient) -> None:
     assert 'class="conn ' in hdr
 
 
+async def test_index_header_carries_the_deps_toggle(client: TestClient) -> None:
+    """The right-column toggle lives in the header, RIGHT of the live
+    indicator #conn, and is icon-only like the gear."""
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    hdr = body[body.index('id="hdr"') : body.index("</header>")]
+    assert 'id="deps-toggle"' in hdr
+    assert body.index('id="conn"') < body.index('id="deps-toggle"')
+    start = body.index('id="deps-toggle"')
+    btn_start = body.rindex("<button", 0, start)
+    btn = body[btn_start : body.index("</button>", start) + len("</button>")]
+    assert "<svg" in btn, "the toggle must render the panel icon"
+    assert 'aria-label="toggle dependencies column"' in btn
+    assert "title=" in btn
+
+
 async def test_app_js_served(client: TestClient) -> None:
     resp = await client.get("/app.js", params={"token": TOKEN})
     assert resp.status == 200
@@ -1025,6 +1042,9 @@ const els = {
   "settings-panel": Object.assign(new El("div"), { hidden: true }),
   "settings-title": new El("span"),
   "settings-open": new El("button"),
+  // the header's deps-column toggle (the session-scoped hide of
+  // #task-deps; the click handler flips state.depsHidden)
+  "deps-toggle": new El("button"),
   "settings-refresh": new El("button"),
   "settings-close": new El("button"),
   "tab-project": new El("button"),
@@ -2401,6 +2421,71 @@ async def test_deps_block_renders_rows_and_filtered_picker(tmp_path: Path) -> No
     assert row["class"] == "dep-empty"
     (placeholder,) = dom["depAddOptions"]
     assert placeholder["value"] == ""
+
+
+@requires_node
+async def test_deps_toggle_click_hides_and_reveals_the_column(tmp_path: Path) -> None:
+    # The header's #deps-toggle: a click adds .hidden to #task-deps
+    # (the CSS rule that beats .active), the next click removes it —
+    # the SESSION-scoped state.depsHidden flag, nothing persisted.
+    routes = [
+        route(
+            "GET",
+            r"^/tasks$",
+            json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+        )
+    ]
+    sequence = [
+        {"op": {"op": "wireForms"}},
+        {"op": {"op": "loadTasks"}},
+        {"op": {"op": "selectTask", "args": ["t1"]}},
+    ]
+
+    # Base: the selected task reveals the column…
+    dom = run_webui(tmp_path, routes=routes, sequence=sequence)
+    assert dom["depsVisible"] == "active"
+
+    # …one click collapses it (…the class rides ALONG .active).
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=sequence + [{"click": "deps-toggle"}],
+    )
+    assert dom["depsVisible"] == "active hidden"
+
+    # …the second click reveals it again.
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=sequence + [{"click": "deps-toggle"}, {"click": "deps-toggle"}],
+    )
+    assert dom["depsVisible"] == "active"
+
+    # A re-render (re-selecting the task) PRESERVES the session choice:
+    # renderDeps rebuilds the class from state.depsHidden.
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=sequence
+        + [
+            {"click": "deps-toggle"},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+        ],
+    )
+    assert dom["depsVisible"] == "active hidden"
+
+    # With nothing selected the toggle still works: the column is
+    # hidden-only (no .active to beat).
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadTasks"}},
+            {"click": "deps-toggle"},
+        ],
+    )
+    assert dom["depsVisible"] == "hidden"
 
 
 @requires_node

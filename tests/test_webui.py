@@ -980,13 +980,30 @@ global.window = global;
 // `focus()`/`document.activeElement` back the confirm-dialog focus
 // discipline (a click focuses the target, like a real browser).
 let activeEl = null;
+// Faithful-to-the-DOM snapshot of an Element.children read: the real
+// browser returns a live HTMLCollection — indexable and carrying
+// .length, but with NO array methods (forEach/map/… belong to NodeList
+// and arrays). app.js must not call array methods on it; this shape
+// keeps the harness from masking that class of bug.
+function kidSnapshot(kids) {
+  const list = { length: kids.length };
+  kids.forEach((c, i) => { list[i] = c; });
+  return list;
+}
 class El {  constructor(tag) {
     this.tagName = tag.toUpperCase();
-    this.children = [];
+    this._kids = [];
     this.parentNode = null;
     this._cls = "";
     this._text = "";
     this._listeners = {};
+  }
+  get children() { return kidSnapshot(this._kids); }
+  getElementsByClassName(cls) {
+    // HTMLCollection-shaped (no array methods), like the real thing
+    return kidSnapshot(
+      this._kids.filter((c) => (" " + c._cls + " ").indexOf(" " + cls + " ") >= 0)
+    );
   }
   get className() { return this._cls; }
   set className(v) { this._cls = String(v); }
@@ -996,12 +1013,12 @@ class El {  constructor(tag) {
   appendChild(c) {
     if (c.parentNode) { c.parentNode.removeChild(c); }
     c.parentNode = this;
-    this.children.push(c);
+    this._kids.push(c);
     return c;
   }
   removeChild(c) {
-    const i = this.children.indexOf(c);
-    if (i >= 0) { this.children.splice(i, 1); }
+    const i = this._kids.indexOf(c);
+    if (i >= 0) { this._kids.splice(i, 1); }
     c.parentNode = null;
     return c;
   }
@@ -1302,7 +1319,7 @@ function findById(id) {
     (function walk(n) {
       if (found) { return; }
       if (n.id === id) { found = n; return; }
-      n.children.forEach(walk);
+      Array.from(n.children).forEach(walk);
     })(els[root]);
     if (found) { return found; }
   }
@@ -1441,7 +1458,7 @@ for (const step of seq) {
     (function walk(node) {
       if (found) { return; }
       if (node.action && node.action.op === step.clickRow) { found = node; return; }
-      node.children.forEach(walk);
+      Array.from(node.children).forEach(walk);
     })(els.tasks);
     if (found) { els.tasks.fire("click", { target: found }); }
     await tick();
@@ -1454,7 +1471,7 @@ for (const step of seq) {
     (function walk(node) {
       if (found) { return; }
       if (node.action && node.action.op === ci.op) { found = node; return; }
-      node.children.forEach(walk);
+      Array.from(node.children).forEach(walk);
     })(els[ci.id]);
     if (found) { els[ci.id].fire("click", { target: found }); }
     await tick();
@@ -1467,10 +1484,10 @@ for (const step of seq) {
       if (target) { return; }
       if (node.tagName === "ARTICLE" &&
           (" " + node.className + " ").indexOf(" " + step.clickBlock + " ") >= 0) {
-        target = node.children.find((c) => c.className === "block-head") || null;
+        target = Array.from(node.children).find((c) => c.className === "block-head") || null;
         return;
       }
-      node.children.forEach(walk);
+      Array.from(node.children).forEach(walk);
     })(els.timeline);
     if (target) { target.fire("click"); }
     await tick();
@@ -1500,7 +1517,7 @@ function dump(el) {
     text: el.textContent,
     action: el.action || null,
     value: el.value === undefined ? null : el.value,
-    children: el.children.map(dump),
+    children: Array.from(el.children).map(dump),
   };
 }
 process.stdout.write(JSON.stringify({

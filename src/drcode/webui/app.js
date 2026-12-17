@@ -2159,10 +2159,9 @@
        * render and carry their chevron inline). A missing head or a
        * head without the chevron span (older markup) degrades to a
        * no-op. */
-      if (!headEl || !headEl.children) { return; }
-      headEl.children.forEach(function (c) {
-        if (c.className === "cat-chevron") { c.textContent = collapsed ? "▸" : "▾"; }
-      });
+      if (!headEl) { return; }
+      var ch = headEl.getElementsByClassName("cat-chevron")[0];
+      if (ch) { ch.textContent = collapsed ? "▸" : "▾"; }
     }
 
     function renderGoals(state) {

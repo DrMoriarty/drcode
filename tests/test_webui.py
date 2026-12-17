@@ -214,6 +214,13 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
     body = await resp.text()
     for marker in (
         'id="tasks"',
+        # the sidebar's named sections: «Queue" (the task list) and
+        # the read-only «Goals" tree
+        'id="queue-section"',
+        'id="queue-head"',
+        'id="goals-section"',
+        'id="goals-head"',
+        'id="goals"',
         'id="task-form"',
         'id="task-text"',
         'id="task-title"',
@@ -513,6 +520,8 @@ const els = {
   taskline: new El("span"),
   toasts: new El("div"),
   tasks: new El("ul"),
+  // the sidebar's read-only «Goals» section (the goal display tree)
+  goals: new El("ul"),
   "task-input-row": new El("form"),
   "task-deps": new El("div"),
   "task-deps-list": new El("ul"),
@@ -890,6 +899,7 @@ function dump(el) {
 process.stdout.write(JSON.stringify({
   timeline: dump(els.timeline),
   tasks: dump(els.tasks),
+  goals: dump(els.goals),
   conn: { text: els.conn.textContent, class: els.conn.className },
   modelStatus: {
     text: els["model-status"].textContent,
@@ -1022,6 +1032,7 @@ process.stdout.write(JSON.stringify({
     activityEntries: st.activityEntries || [],
     todosTask: st.todosTask || null,
     todos: st.todos || [],
+    goals: st.goals || [],
     viewTask: st.viewTask || null,
     transcript: st.transcript || [],
     settings: st.settings || null,
@@ -2942,7 +2953,7 @@ async def test_activity_open_fetches_messages_of_selected_task(
                 "GET",
                 r"^/tasks/t1/messages$",
                 json_=transcript_payload("t1", serialized_transcript()),
-            )
+            ),
         ],
         sequence=[
             {"op": {"op": "mergeTask", "args": [task_summary_payload("t1", "Alpha")]}},
@@ -2983,7 +2994,7 @@ async def test_activity_toggle_collapses_without_refetch(tmp_path: Path) -> None
                 "GET",
                 r"^/tasks/t1/messages$",
                 json_=transcript_payload("t1", serialized_transcript()),
-            )
+            ),
         ],
         sequence=[
             {"op": {"op": "mergeTask", "args": [task_summary_payload("t1")]}},
@@ -3270,7 +3281,11 @@ async def test_todo_panel_renders_checklist_of_selected_task(
             {"wait": 0},
         ],
     )
-    (call,) = [c for c in dom["calls"] if c["method"] == "GET" and not c["path"].endswith("/messages")]
+    (call,) = [
+        c
+        for c in dom["calls"]
+        if c["method"] == "GET" and not c["path"].endswith("/messages")
+    ]
     assert call["path"] == "/tasks/t1"
     assert dom["todos"]["visible"] is True
     assert dom["todos"]["title"] == "todos 1/2"
@@ -3567,7 +3582,7 @@ async def test_select_task_shows_history_in_main_timeline(tmp_path: Path) -> Non
                 "GET",
                 r"^/tasks/t1/messages$",
                 json_=transcript_payload("t1", serialized_transcript()),
-            )
+            ),
         ],
         sequence=[
             {"op": {"op": "wireForms"}},
@@ -3603,7 +3618,9 @@ async def test_select_task_without_history_shows_empty_state(tmp_path: Path) -> 
     # the timeline is a viewer, not a control op).
     dom = run_webui(
         tmp_path,
-        routes=[route("GET", r"^/tasks/t1/messages$", json_={"task": "t1", "messages": []})],
+        routes=[
+            route("GET", r"^/tasks/t1/messages$", json_={"task": "t1", "messages": []})
+        ],
         sequence=[
             {"op": {"op": "wireForms"}},
             {"op": {"op": "selectTask", "args": ["t1"]}},
@@ -3648,14 +3665,22 @@ async def test_viewed_task_live_frames_append_below_history(tmp_path: Path) -> N
                 "GET",
                 r"^/tasks/t1/messages$",
                 json_=transcript_payload("t1", serialized_transcript()),
-            )
+            ),
         ],
         sequence=[
             {"op": {"op": "wireForms"}},
             {"op": {"op": "selectTask", "args": ["t1"]}},
             {"wait": 0},
-            {"frame": frame("block_new", task="t1", epoch=7, block="b1", kind="reasoning")},
-            {"frame": frame("block_append", task="t1", epoch=7, block="b1", text="stream")},
+            {
+                "frame": frame(
+                    "block_new", task="t1", epoch=7, block="b1", kind="reasoning"
+                )
+            },
+            {
+                "frame": frame(
+                    "block_append", task="t1", epoch=7, block="b1", text="stream"
+                )
+            },
             {"wait": 0},
         ],
     )
@@ -3681,14 +3706,22 @@ async def test_viewed_task_live_frames_append_below_history(tmp_path: Path) -> N
                 "GET",
                 r"^/tasks/t1/messages$",
                 json_=transcript_payload("t1", serialized_transcript()),
-            )
+            ),
         ],
         sequence=[
             {"op": {"op": "wireForms"}},
             {"op": {"op": "selectTask", "args": ["t1"]}},
             {"wait": 0},
-            {"frame": frame("block_new", task="t2", epoch=1, block="b9", kind="reasoning")},
-            {"frame": frame("block_append", task="t2", epoch=1, block="b9", text="foreign")},
+            {
+                "frame": frame(
+                    "block_new", task="t2", epoch=1, block="b9", kind="reasoning"
+                )
+            },
+            {
+                "frame": frame(
+                    "block_append", task="t2", epoch=1, block="b9", text="foreign"
+                )
+            },
             {"wait": 0},
         ],
     )
@@ -3727,9 +3760,7 @@ async def test_selection_switch_swaps_timeline_history(tmp_path: Path) -> None:
     blocks = timeline_blocks(dom)
     assert len(blocks) == 4
     assert blocks[0]["children"][1]["text"] == "fix the bug"
-    messages = [
-        c["path"] for c in dom["calls"] if c["path"].endswith("/messages")
-    ]
+    messages = [c["path"] for c in dom["calls"] if c["path"].endswith("/messages")]
     assert messages == ["/tasks/t1/messages", "/tasks/t2/messages"]
 
     # Re-selecting the task whose view is already open is a no-op (no
@@ -3742,7 +3773,7 @@ async def test_selection_switch_swaps_timeline_history(tmp_path: Path) -> None:
                 "GET",
                 r"^/tasks/t1/messages$",
                 json_={"task": "t1", "messages": []},
-            )
+            ),
         ],
         sequence=[
             {"op": {"op": "wireForms"}},
@@ -3752,9 +3783,7 @@ async def test_selection_switch_swaps_timeline_history(tmp_path: Path) -> None:
             {"wait": 0},
         ],
     )
-    messages = [
-        c["path"] for c in dom["calls"] if c["path"].endswith("/messages")
-    ]
+    messages = [c["path"] for c in dom["calls"] if c["path"].endswith("/messages")]
     assert messages == ["/tasks/t1/messages"]
 
 
@@ -3786,10 +3815,22 @@ async def test_viewed_task_status_transition_reloads_timeline(tmp_path: Path) ->
             {"op": {"op": "selectTask", "args": ["t1"]}},
             {"wait": 0},
             # the run streams a node while the view is open...
-            {"frame": frame("block_new", task="t1", epoch=3, block="b1", kind="assistant")},
-            {"frame": frame("block_append", task="t1", epoch=3, block="b1", text="live")},
+            {
+                "frame": frame(
+                    "block_new", task="t1", epoch=3, block="b1", kind="assistant"
+                )
+            },
+            {
+                "frame": frame(
+                    "block_append", task="t1", epoch=3, block="b1", text="live"
+                )
+            },
             # ...then the run settles: fresh transcript replaces the block.
-            {"frame": frame("task_status", task="t1", status="completed", old="active")},
+            {
+                "frame": frame(
+                    "task_status", task="t1", status="completed", old="active"
+                )
+            },
             {"wait": 0},
         ],
     )
@@ -3810,7 +3851,7 @@ async def test_viewed_task_status_transition_reloads_timeline(tmp_path: Path) ->
                 "GET",
                 r"^/tasks/t1/messages$",
                 json_={"task": "t1", "messages": []},
-            )
+            ),
         ],
         sequence=[
             {"op": {"op": "wireForms"}},
@@ -3820,9 +3861,7 @@ async def test_viewed_task_status_transition_reloads_timeline(tmp_path: Path) ->
             {"wait": 0},
         ],
     )
-    messages = [
-        c["path"] for c in dom["calls"] if c["path"].endswith("/messages")
-    ]
+    messages = [c["path"] for c in dom["calls"] if c["path"].endswith("/messages")]
     assert messages == ["/tasks/t1/messages"]
 
 
@@ -3857,9 +3896,7 @@ async def test_view_reset_of_viewed_task_rebuilds_history(tmp_path: Path) -> Non
         ],
     )
     # the foreign view_reset left the view untouched (one fetch so far)
-    messages = [
-        c["path"] for c in dom["calls"] if c["path"].endswith("/messages")
-    ]
+    messages = [c["path"] for c in dom["calls"] if c["path"].endswith("/messages")]
     assert messages == ["/tasks/t1/messages"]
     assert len(timeline_blocks(dom)) == 4
 
@@ -3871,15 +3908,23 @@ async def test_view_reset_of_viewed_task_rebuilds_history(tmp_path: Path) -> Non
                 "GET",
                 r"^/tasks/t1/messages$",
                 json_=transcript_payload("t1", serialized_transcript()),
-            )
+            ),
         ],
         sequence=[
             {"op": {"op": "wireForms"}},
             {"op": {"op": "selectTask", "args": ["t1"]}},
             {"wait": 0},
             {"frame": frame("view_reset", task="t1", epoch=9)},
-            {"frame": frame("block_new", task="t1", epoch=9, block="b2", kind="assistant")},
-            {"frame": frame("block_append", task="t1", epoch=9, block="b2", text="new run")},
+            {
+                "frame": frame(
+                    "block_new", task="t1", epoch=9, block="b2", kind="assistant"
+                )
+            },
+            {
+                "frame": frame(
+                    "block_append", task="t1", epoch=9, block="b2", text="new run"
+                )
+            },
             {"wait": 0},
         ],
     )
@@ -3892,9 +3937,7 @@ async def test_view_reset_of_viewed_task_rebuilds_history(tmp_path: Path) -> Non
     ]
     live = blocks[4]
     assert live["children"][1]["text"] == "new run"
-    messages = [
-        c["path"] for c in dom["calls"] if c["path"].endswith("/messages")
-    ]
+    messages = [c["path"] for c in dom["calls"] if c["path"].endswith("/messages")]
     assert messages == ["/tasks/t1/messages", "/tasks/t1/messages"]
 
 
@@ -3910,7 +3953,7 @@ async def test_removed_viewed_task_clears_timeline(tmp_path: Path) -> None:
                 "GET",
                 r"^/tasks/t1/messages$",
                 json_=transcript_payload("t1", serialized_transcript()),
-            )
+            ),
         ],
         sequence=[
             {"op": {"op": "wireForms"}},
@@ -4731,6 +4774,101 @@ async def test_settings_tab_switch(tmp_path: Path) -> None:
     # The agents fields render the dump too.
     assert s["fields"]["set-web_fetch_mode"]["value"] == "off"
     assert "review" in s["skills"]["children"][0]["children"][0]["text"]
+
+
+@requires_node
+async def test_sidebar_renders_queue_and_goals_sections(tmp_path: Path) -> None:
+    """The sidebar's two named sections: the read-only «Goals" tree
+    seeds itself from GET /goals at boot (the loadSidebarGoals op),
+    renders one row per goal of the display tree (depth classes for
+    the nesting), and a goals_changed WS frame patches it live — the
+    same update the settings screen's editable copy receives."""
+    nested = goal_payload(
+        "g1",
+        "Road",
+        children=[
+            goal_payload("g2", "Phase", parent_id="g1"),
+        ],
+    )
+    dom = run_webui(
+        tmp_path,
+        ops=[
+            {"op": "wireForms"},
+            {"op": "loadSidebarGoals"},
+        ],
+        routes=[route("GET", r"^/goals$", json_={"goals": [nested]})],
+    )
+    rows = dom["goals"]["children"]
+    assert len(rows) == 2
+    assert rows[0]["class"] == "goal depth-0"
+    assert "#g1 Road" in rows[0]["children"][0]["text"]
+    assert rows[0]["children"][1]["text"] == "goal"
+    assert rows[0]["children"][2]["text"] == "active"
+    assert rows[1]["class"] == "goal depth-1"
+    assert "#g2 Phase" in rows[1]["children"][0]["text"]
+    # the rows are read-only click targets, routed to the settings screen
+    assert rows[0]["action"] == {"op": "goal-open"}
+    assert dom["state"]["goals"][0]["id"] == "g1"
+
+    # A goals_changed WS frame replaces the tree without a refetch.
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"frame": frame("goals_changed", goals=[goal_payload("g9", "New")])},
+        ],
+        routes=[route("GET", r"^/goals$", json_={"goals": [nested]})],
+    )
+    rows = dom["goals"]["children"]
+    assert len(rows) == 1
+    assert "#g9 New" in rows[0]["children"][0]["text"]
+    # no second GET /goals after the frame
+    assert len(calls_to(dom, "GET", r"^/goals$")) == 1
+    # the settings screen's editable copy received the same patch
+    assert dom["state"]["settings"]["goals"][0]["id"] == "g9"
+
+
+@requires_node
+async def test_sidebar_goal_click_routes_to_settings_goals_tab(tmp_path: Path) -> None:
+    """A click on a sidebar goal row opens the settings screen on the
+    goals tab (the editor lives there) — via the same walk-up-the
+    .action dispatch the task ops use."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"clickIn": {"id": "goals", "op": "goal-open"}},
+        ],
+        routes=settings_routes(),
+    )
+    assert dom["settings"]["visible"] is True
+    assert dom["settings"]["tabs"]["goals"]["btn"] == "active"
+    assert dom["settings"]["tabs"]["goals"]["paneVisible"] is True
+    assert calls_to(dom, "GET", r"^/goals$")
+
+
+@requires_node
+async def test_sidebar_goals_empty_state_and_failed_fetch(tmp_path: Path) -> None:
+    """An empty registry renders the explicit empty-state row; a failed
+    GET /goals degrades into an error toast, the section stays empty."""
+    dom = run_webui(
+        tmp_path,
+        ops=[{"op": "wireForms"}, {"op": "loadSidebarGoals"}],
+        routes=[route("GET", r"^/goals$", json_={"goals": []})],
+    )
+    rows = dom["goals"]["children"]
+    assert len(rows) == 1
+    assert rows[0]["class"] == "goals-empty"
+
+    dom = run_webui(
+        tmp_path,
+        ops=[{"op": "wireForms"}, {"op": "loadSidebarGoals"}],
+        routes=[route("GET", r"^/goals$", status=500, json_={"error": "boom"})],
+    )
+    assert dom["goals"]["children"] == []
+    assert dom["toasts"][0]["children"][0]["text"] == "goals"
 
 
 async def test_settings_project_patch_sends_only_changed_fields(tmp_path: Path) -> None:

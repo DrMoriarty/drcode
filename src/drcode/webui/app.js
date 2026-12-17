@@ -79,6 +79,13 @@
  *     deduped refetch (opClaim + request ordinal), NO timer polling;
  *     the done/undone toggle is deliberately absent — the agent owns
  *     the list (same read-only discipline as the TUI sidebar panel);
+ *   loadSidebarGoals / renderGoals — the sidebar's read-only
+ *     «Goals» section over the EXISTING GET /goals surface (the
+ *     display tree: top_level + nested display_children). Loaded once
+ *     at boot and kept live by the goals_changed WS frames the server
+ *     already broadcasts per goal mutation (no polling); the rows show
+ *     title/type/status only — a click routes to the settings
+ *     screen's goals tab, where the editing lives;
  *   loadViewedTranscript / reloadTimeline — the MAIN timeline as the
  *     SELECTED task's history view (the fix for the click-a-task bug:
  *     #timeline used to render only the current run's WS frames, so a
@@ -216,6 +223,8 @@
       todosTask: null,
       todos: [],
       todosReq: 0,
+      // -- sidebar «Goals» section (the read-only goal display tree) --
+      goals: [],
       // -- main timeline (the selected task's history view) --
       // viewTask: the task whose history #timeline shows (null = the
       // default current-run view). transcript: the persistent dev
@@ -334,8 +343,17 @@
     if (ev === "settings_changed" && settingsMod) {
       return settingsMod.applySettingsFrame(state, frame);
     }
-    if (ev === "goals_changed" && settingsMod) {
-      return settingsMod.applyGoalsFrame(state, frame);
+    if (ev === "goals_changed") {
+      // The sidebar's «Goals» section first: the frame carries the
+      // fresh display tree — patch the read-only tree in place (no
+      // refetch). Then let the settings screen (if its module loaded)
+      // patch its own editable copy — the reducer case it owns.
+      if (frame.goals) {
+        state.goals = frame.goals;
+        state.dom.renderGoals(state);
+      }
+      if (settingsMod) { return settingsMod.applyGoalsFrame(state, frame); }
+      return state;
     }
     if (ev === "principles_changed" && settingsMod) {
       return settingsMod.applyPrinciplesFrame(state, frame);
@@ -1116,6 +1134,29 @@
     }
   }
 
+  async function loadSidebarGoals(state, rest) {
+    /* The sidebar's «Goals» section: GET /goals once (boot), the
+     * display tree stored verbatim and rendered by the adapter's
+     * renderGoals. Live updates ride the goals_changed WS frames (the
+     * reducer case) — this fetch is the initial seed only. A failed
+     * fetch degrades into an error toast like every other REST read;
+     * the section keeps whatever it had (an empty tree at boot). */
+    if (!rest) { return null; }
+    try {
+      var dump = await rest("GET", "/goals", null);
+      state.goals = (dump && dump.goals) || [];
+      state.dom.renderGoals(state);
+      return state.goals;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "goals",
+        message: e.message || String(e),
+      });
+      return null;
+    }
+  }
+
   async function createTask(state, rest, fields) {
     if (!opClaim(state, "create")) { return null; }
     try {
@@ -1341,6 +1382,7 @@
     var todoPanelEl = document.getElementById("todo-panel");
     var todoTitleEl = document.getElementById("todo-title");
     var todoListEl = document.getElementById("todo-list");
+    var goalsEl = document.getElementById("goals");
     var createPanelEl = document.getElementById("task-create-panel");
     var newOpenBtnEl = document.getElementById("task-new-open");
     var confirmReturnFocus = null;
@@ -1425,6 +1467,46 @@
           });
         }
       }
+    }
+
+    function goalRows(nodes, depth, out) {
+      /* The display tree → flat rows with their nesting depth (the
+       * same walk settings.js's flattenGoals does for the editable
+       * copy; children arrive nested from GET /goals). */
+      (nodes || []).forEach(function (g) {
+        out.push({ goal: g, depth: depth });
+        goalRows(g.children, depth + 1, out);
+      });
+      return out;
+    }
+
+    function renderGoals(state) {
+      /* The sidebar's «Goals» section: one read-only row per goal of
+       * the display tree (title + type/status badges, depth-classes
+       * for the nesting indentation). No op buttons — editing lives
+       * on the settings screen; the row carries a `goal-open` action
+       * the wiring routes there. An empty registry renders the
+       * explicit empty-state row. Same minimal element surface as
+       * every other renderer here. */
+      if (!goalsEl) { return; }
+      while (goalsEl.children.length) {
+        goalsEl.removeChild(goalsEl.children[goalsEl.children.length - 1]);
+      }
+      var rows = goalRows(state.goals, 0, []);
+      if (!rows.length) {
+        goalsEl.appendChild(el("li", "goals-empty", "(no goals)"));
+        return;
+      }
+      rows.forEach(function (row) {
+        var g = row.goal;
+        var li = el("li", "goal depth-" + row.depth);
+        li.action = { op: "goal-open" };
+        li.appendChild(el("span", "goal-title",
+          "#" + g.id + " " + (g.title || "(untitled)")));
+        li.appendChild(el("span", "badge", g.type || "idea"));
+        li.appendChild(el("span", "badge goal-status", g.status || "active"));
+        goalsEl.appendChild(li);
+      });
     }
 
     function renderTasks(state) {
@@ -1661,6 +1743,7 @@
         if (back && back.focus) { back.focus(); }
       },
       renderTasks: renderTasks,
+      renderGoals: renderGoals,
       renderActivity: renderActivity,
       renderTodos: renderTodos,
       renderCreate: function (state) {
@@ -1892,6 +1975,21 @@
         }
       });
     }
+    // The sidebar's «Goals» section: read-only rows — a click routes
+    // to the settings screen's goals tab (where the editing lives),
+    // through the same walk-up-the-.action dispatch as the task ops.
+    var goalsListEl = document.getElementById("goals");
+    if (goalsListEl) {
+      goalsListEl.addEventListener("click", function (e) {
+        var node = e.target;
+        while (node && node !== goalsListEl && !node.action) { node = node.parentNode; }
+        if (!node || !node.action || node.action.op !== "goal-open") { return; }
+        if (settingsMod) {
+          settingsMod.setSettingsTab(state, "goals");
+          settingsMod.openSettings(state, rest);
+        }
+      });
+    }
     // The task-list filters: the search box applies INSTANTLY (per
     // keystroke, client-side over the already-loaded list), the
     // status/kind selects re-issue GET /tasks with the query params;
@@ -2027,6 +2125,7 @@
     var rest = restClient(fetchTransport(token));
     wireForms(state, rest);
     loadTasks(state, rest);
+    loadSidebarGoals(state, rest);
     return state;
   }
 
@@ -2061,6 +2160,8 @@
     loadTodos: loadTodos,
     extractTodos: extractTodos,
     maybeRefreshTodos: maybeRefreshTodos,
+    // sidebar «Goals» section (read-only goal tree)
+    loadSidebarGoals: loadSidebarGoals,
     // the create-task panel (the MAIN area overlay)
     openCreate: openCreate,
     closeCreate: closeCreate,

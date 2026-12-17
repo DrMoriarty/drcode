@@ -306,8 +306,82 @@ html, body {
   list-style: none;
   margin: 0;
   padding: 0;
-  flex: 1 1 auto;
   overflow-y: auto;
+}
+
+/* The sidebar's two named sections. Queue (the task list + its
+ * filters above) takes the remaining height; Goals sits under it as a
+ * bounded, independently scrolling section (the tree never squeezes
+ * the queue away). */
+.side-sec-head {
+  flex: 0 0 auto;
+  padding: 0.35rem 0.6rem;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+
+#queue-section {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#goals-section {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  max-height: 40%;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+}
+
+#goals {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+}
+
+.goal {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+
+.goal:hover { background: rgba(90, 167, 232, 0.08); }
+
+.goal-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.8rem;
+}
+
+.goal-status { color: var(--muted); }
+
+/* The nesting indentation: one step per display-tree depth level
+ * (deeper levels than the listed ones just reuse the last step). */
+.goal.depth-1 { padding-left: 1.3rem; }
+.goal.depth-2 { padding-left: 2rem; }
+.goal.depth-3 { padding-left: 2.7rem; }
+.goal.depth-4 { padding-left: 3.4rem; }
+.goal.depth-5 { padding-left: 4.1rem; }
+
+.goals-empty {
+  padding: 0.4rem 0.6rem;
+  color: var(--muted);
+  font-style: italic;
+  font-size: 0.8rem;
 }
 
 .task {

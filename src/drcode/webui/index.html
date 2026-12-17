@@ -45,7 +45,21 @@
         <button id="task-filter-clear" type="button">reset</button>
       </div>
     </div>
-    <ul id="tasks" aria-label="task list"></ul>
+    <!-- The task list is the «Queue» SECTION of the sidebar (the
+         header names it; the list itself keeps the #tasks id the
+         reducer renders through). Under it — the read-only «Goals»
+         section: the project's goal tree from GET /goals, kept live
+         by the goals_changed WS frames; the goals are edited on the
+         settings screen, the sidebar only shows them (a click routes
+         there). -->
+    <section id="queue-section" aria-label="task queue">
+      <div id="queue-head" class="side-sec-head">Queue</div>
+      <ul id="tasks" aria-label="task queue"></ul>
+    </section>
+    <section id="goals-section" aria-label="goals tree">
+      <div id="goals-head" class="side-sec-head">Goals</div>
+      <ul id="goals" aria-label="goals tree list"></ul>
+    </section>
     <div id="task-deps" aria-label="selected task dependencies">
       <div id="task-deps-head">dependencies</div>
       <ul id="task-deps-list"></ul>

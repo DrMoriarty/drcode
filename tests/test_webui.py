@@ -565,7 +565,6 @@ async def test_index_toolbar_lives_in_the_header_strip(client: TestClient) -> No
     ctx_pos = body.index('id="th-ctx"')
     toolbar_start = body.index('id="task-toolbar"')
     for marker in (
-        'id="tb-input"',
         'id="tb-hold"',
         'id="tb-merge"',
         'id="tb-cancel"',
@@ -1226,7 +1225,6 @@ const els = {
   // replaced the per-row buttons + the bottom ops panel; the done /
   // retype ids are the ones the strip carries now)
   "task-toolbar": Object.assign(new El("span"), { hidden: true }),
-  "tb-input": new El("button"),
   "tb-hold": new El("button"),
   "tb-merge": new El("button"),
   "tb-cancel": new El("button"),
@@ -1734,7 +1732,6 @@ process.stdout.write(JSON.stringify({
     cost: { text: els["th-cost"].textContent, hidden: els["th-cost"].hidden },
   },
   toolbar: {
-    input: { hidden: els["tb-input"].hidden, action: els["tb-input"].action || null },
     hold: {
       hidden: els["tb-hold"].hidden,
       label: els["tb-hold"].textContent,
@@ -3950,7 +3947,7 @@ def toolbar_scenario(
 
 
 def assert_visible(tb: dict[str, Any], *ops: str) -> None:
-    for op in ("input", "hold", "merge", "cancel", "done", "retype"):
+    for op in ("hold", "merge", "cancel", "done", "retype"):
         assert tb[op]["hidden"] == (op not in ops), op
         if op not in ops:
             assert tb[op]["action"] is None, op
@@ -3959,18 +3956,18 @@ def assert_visible(tb: dict[str, Any], *ops: str) -> None:
 @requires_node
 async def test_toolbar_matrix_queued_and_testing(tmp_path: Path) -> None:
     # queued: everything but merge applies (hold, cancel, mark done,
-    # retype + the kind picker, input). testing: only input / cancel /
-    # mark done — a testing task can neither be held (set_hold's
+    # retype + the kind picker). testing: only cancel / mark done — a
+    # testing task can neither be held (set_hold's
     # holdable statuses are queued/clarification) nor re-typed, and the
     # tester owns its completion (mark done is still the user's
     # skip-the-wait exit).
     tb = toolbar_scenario(tmp_path, "queued")
-    assert_visible(tb, "input", "hold", "cancel", "done", "retype")
+    assert_visible(tb, "hold", "cancel", "done", "retype")
     assert tb["hold"]["label"] == "hold"
     assert tb["retype"]["kindHidden"] is False
 
     tb = toolbar_scenario(tmp_path, "testing")
-    assert_visible(tb, "input", "cancel", "done")
+    assert_visible(tb, "cancel", "done")
 
 
 @requires_node
@@ -3981,36 +3978,36 @@ async def test_toolbar_matrix_hold_and_clarification(tmp_path: Path) -> None:
     # status) but NOT re-typable (the not-started gate refuses a task
     # with a pending question — answer it first).
     tb = toolbar_scenario(tmp_path, "hold")
-    assert_visible(tb, "input", "hold", "cancel", "done", "retype")
+    assert_visible(tb, "hold", "cancel", "done", "retype")
     assert tb["hold"]["label"] == "resume"
 
     tb = toolbar_scenario(tmp_path, "clarification")
-    assert_visible(tb, "input", "hold", "cancel", "done")
+    assert_visible(tb, "hold", "cancel", "done")
     assert tb["hold"]["label"] == "hold"
 
 
 @requires_node
 async def test_toolbar_matrix_draft(tmp_path: Path) -> None:
-    # A draft has no run to receive input: the input button hides, the
-    # draft-conversion path (retype) and the destructive exits stay.
+    # A draft: only the draft-conversion path (retype) and the
+    # destructive exits stay.
     tb = toolbar_scenario(tmp_path, "draft")
     assert_visible(tb, "cancel", "done", "retype")
 
 
 @requires_node
 async def test_toolbar_matrix_completed(tmp_path: Path) -> None:
-    # A completed task: ONLY input stays (there is nothing left to
+    # A completed task: NOTHING stays (there is nothing left to
     # hold/cancel/done/retype), and merge appears ONLY when the task's
     # branch survived completion unmerged (the header payload's branch
     # chip — worktree removal keeps the branch exactly while it holds
     # unmerged commits).
     tb = toolbar_scenario(tmp_path, "completed")
-    assert_visible(tb, "input")
+    assert_visible(tb)
 
     tb = toolbar_scenario(
         tmp_path, "completed", {"branch": {"name": "drcode/t1", "worktree": False}}
     )
-    assert_visible(tb, "input", "merge")
+    assert_visible(tb, "merge")
     assert tb["merge"]["action"] == {"op": "tb-merge", "task": "t1"}
 
 
@@ -4028,12 +4025,12 @@ async def test_toolbar_matrix_cancelled_and_unmerged_elsewhere(tmp_path: Path) -
             "branch": {"name": "drcode/t1", "worktree": False},
         },
     )
-    assert_visible(tb, "input")
+    assert_visible(tb)
 
     tb = toolbar_scenario(
         tmp_path, "queued", {"branch": {"name": "drcode/t1", "worktree": True}}
     )
-    assert_visible(tb, "input", "hold", "cancel", "done", "retype")
+    assert_visible(tb, "hold", "cancel", "done", "retype")
 
 
 @requires_node
@@ -8381,7 +8378,7 @@ async def test_task_header_without_goal_shows_dot_not_text(tmp_path: Path) -> No
     # the grey dot is the chip's only content; the goal button stays
     # clickable (the assign/change entry point).
     assert dom["header"]["goalDot"]["hidden"] is False
-    assert dom["toolbar"]["input"]["hidden"] is False  # the strip is alive
+    assert dom["toolbar"]["hold"]["hidden"] is False  # the strip is alive
     assert dom["goalPicker"]["visible"] is False
 
     # The goal assigned: the dot hides, the title renders as before.

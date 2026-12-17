@@ -1192,7 +1192,6 @@
      * server's transition semantics of task_manager.py, mirrored
      * client-side — every button hides when its action cannot apply):
      *
-     * - input: always, except a draft (there is no run to receive it);
      * - hold: "hold" for queued / awaiting-clarification (set_hold's
      *   holdable statuses), "resume" for a held task, hidden otherwise;
      * - merge: completed (and not cancelled) AND an unmerged branch — the header payload's
@@ -1208,7 +1207,6 @@
     var cancelled = !!(header && header.cancelled);
     var finished = status === "completed" || cancelled;
     return {
-      input: !!status && status !== "draft",
       hold: status === "queued" || status === "clarification"
         ? "hold"
         : status === "hold" ? "resume" : null,
@@ -2046,7 +2044,6 @@
     var thCostEl = document.getElementById("th-cost");
     // The header strip's action toolbar (the context-dependent ops that
     // replaced the sidebar's per-row buttons + the bottom ops panel).
-    var tbInputEl = document.getElementById("tb-input");
     var tbHoldEl = document.getElementById("tb-hold");
     var tbMergeEl = document.getElementById("tb-merge");
     var tbCancelEl = document.getElementById("tb-cancel");
@@ -2517,11 +2514,6 @@
        * its op + task). */
       if (!header) { return; }
       var plan = toolbarPlan(header);
-      if (tbInputEl) {
-        tbInputEl.hidden = !plan.input;
-        tbInputEl.action = plan.input
-          ? { op: "tb-input", task: header.task } : null;
-      }
       if (tbHoldEl) {
         tbHoldEl.hidden = !plan.hold;
         tbHoldEl.textContent = plan.hold || "hold";
@@ -3273,14 +3265,6 @@
     // dialog. Visibility per status is renderHeader's job (the
     // toolbarPlan matrix) — the handlers fire only from a visible
     // button.
-    var tbInputBtn = document.getElementById("tb-input");
-    if (tbInputBtn) {
-      tbInputBtn.addEventListener("click", function (e) {
-        e.preventDefault();
-        var box = document.getElementById("task-input-text");
-        if (box) { box.focus(); }
-      });
-    }
     var tbHoldBtn = document.getElementById("tb-hold");
     if (tbHoldBtn) {
       tbHoldBtn.addEventListener("click", function (e) {

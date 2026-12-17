@@ -79,28 +79,27 @@ configuration (env vars,
 `~/.config/drcode/drcode.json`, per-project `.env` / `.drcode/drcode.json`) as the
 installed package.
 
-## DrCode Desktop
+## Desktop shells: DrCodeDesktop and DrCodeApp
 
-A native app shell that runs the existing drcode TUI binary inside an
-embedded terminal (`xterm.js` + PTY) in a real window — no GUI re-imagining,
-byte-for-byte the same TUI with full functional parity by construction: the
-window simply spawns the unmodified onedir bundle (above) with your chosen
-project folder as its working directory.
+Two desktop shells are built from the same `desktop/` tree around the same
+unmodified onedir payload (above) — neither contains any drcode logic;
+functional parity with the TUI holds by construction. The bundle's version
+inside a desktop build is the repo root `version` file (same `v*` tag).
 
-What the shell adds around the terminal:
-
-- native window with project picker (system folder dialog) and a
-  recent-projects list (`~/.config/drcode-desktop.json`);
-- OSC 52 interception — copying from the TUI lands in the system clipboard;
-- bundled Nerd font (no system font install needed), WebGL renderer with
-  graceful fallback, SGR mouse support, Cyrillic/IME;
-- window resize propagates to the PTY (Textual handles SIGWINCH itself);
-- drcode exits cleanly → the window closes; it crashes → a restart dialog;
-- fullscreen (F11) and session restart (⌘/Ctrl+Shift+R).
-
-Voice I/O (push-to-talk/TTS) lives inside the drcode process and works as
-usual. No tabs/multiple sessions — one window is one PTY session, on
-purpose.
+- **DrCodeDesktop** (current) — a thin pywebview client of the `drcode serve`
+  core: it spawns the bundle as a headless REST+WS server with your chosen
+  project folder as its working directory and loads the webui served by the
+  core itself (the OpenCode pattern — a client of the core's surface, not a
+  terminal emulator). A serve exit closes the window; closing the window
+  terminates the serve process. Launching without `--project` (double-click)
+  shows a native folder dialog first; the pick is recorded in the
+  recent-projects list (`~/.config/drcode-desktop.json`).
+- **DrCodeApp** (legacy) — the previous PTY-bridge client, kept buildable as
+  a separate target: a pywebview window whose webview loads an xterm.js page
+  served by the shell's own ws/pty server, with every tab spawning the
+  payload as the plain TUI in a PTY — byte-for-byte the same TUI in a real
+  terminal (bundled Nerd font, WebGL renderer, OSC 52 clipboard). One
+  window, one tab per project.
 
 Build (per platform; the drcode payload must exist first):
 
@@ -108,19 +107,32 @@ Build (per platform; the drcode payload must exist first):
 bash scripts/build-binary.sh                      # the payload: dist/drcode/
 uv sync --group desktop --group build
 
-# macOS: dist-desktop/DrCode.app + dist/drcode-desktop-<v>-<target>.zip
+# DrCodeDesktop (serve/webui shell):
+# macOS: dist-desktop/DrCodeDesktop.app + dist/drcode-desktop-<v>-<target>.zip
 uv run --group desktop --group build python -m desktop.packaging --target macos
 # Linux: AppImage (bundles WebKitGTK) — needs libwebkit2gtk-4.1-dev etc.
 uv run --group desktop --group build python -m desktop.packaging --target appimage
 # Linux: .deb (depends on the distro's WebKitGTK instead of bundling it)
 uv run --group desktop --group build python -m desktop.packaging --target deb
+
+# DrCodeApp (legacy PTY shell) — the same targets with --legacy:
+# macOS: dist-desktop/DrCodeApp.app + dist/drcode-app-<v>-<target>.zip
+uv run --group desktop --group build python -m desktop.packaging --target macos --legacy
+uv run --group desktop --group build python -m desktop.packaging --target appimage --legacy
+# .deb installs as package `drcode-app` → /opt/drcode-app/ + /usr/bin/drcode-app
+uv run --group desktop --group build python -m desktop.packaging --target deb --legacy
 ```
 
-Run the shell from source (dev mode; the payload resolves from
+Both flavors land in `dist-desktop/`/`build-desktop/` (NOT the repo root
+`dist/`): on macOS's case-insensitive filesystem, a shell output named like
+the payload (`drcode`) would collide with it and corrupt it.
+
+Run the shells from source (dev mode; the payload resolves from
 `desktop/resources/` or `dist/`):
 
 ```bash
-uv run --group desktop python desktop/app.py --project /path/to/project
+uv run --group desktop python desktop/app.py --project /path/to/project              # DrCodeDesktop
+uv run --group desktop python desktop/app.py --dev --legacy-pty --project /path/to/project   # legacy PTY mode
 ```
 
 Signing/notarization on macOS: local builds are ad-hoc signed (right-click →
@@ -128,7 +140,8 @@ Open on first launch); release builds pass `DRCODE_CODESIGN_IDENTITY` with a
 Developer ID Application certificate, then notarize the zip. Tag-driven
 releases (push a `v*` tag) build the desktop artifacts in CI alongside the
 terminal bundles and attach them to the same GitHub Release — see
-`desktop/README.md` for architecture notes.
+`desktop/README.md` for architecture notes and the "Legacy shell (DrCodeApp)"
+section for the legacy flavor's mechanics.
 
 ## Configuration
 

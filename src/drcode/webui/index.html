@@ -71,20 +71,15 @@
   </aside>
   <div id="main-col">
     <!-- The selected task's todo checklist lives in the MAIN area, as a
-         side column next to the history timeline (never in the
-         sidebar): same read-only panel, same element ids. -->
+         horizontal block BETWEEN the history timeline (#main-row) and
+         the input row (never in the sidebar): same read-only panel,
+         same element ids. -->
     <div id="main-row">
       <main id="timeline" aria-live="polite"></main>
-      <div id="todo-panel" hidden aria-label="selected task todos">
-        <div id="todo-head">
-          <span id="todo-title">todos</span>
-        </div>
-        <ul id="todo-list"></ul>
-      </div>
       <!-- The selected task's dependency editor lives in the MAIN area
-           too (a second side column next to the history timeline,
-           never in the sidebar): the same rows + add-picker as before,
-           same element ids. -->
+           too (a side column next to the history timeline, never in
+           the sidebar): the same rows + add-picker as before, same
+           element ids. -->
       <div id="task-deps" aria-label="selected task dependencies">
         <div id="task-deps-head">dependencies</div>
         <ul id="task-deps-list"></ul>
@@ -93,6 +88,12 @@
           <button id="task-dep-add-btn" type="button">add</button>
         </div>
       </div>
+    </div>
+    <div id="todo-panel" hidden aria-label="selected task todos">
+      <div id="todo-head">
+        <span id="todo-title">todos</span>
+      </div>
+      <ul id="todo-list"></ul>
     </div>
     <form id="task-input-row">
       <div id="task-input-form">

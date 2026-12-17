@@ -278,7 +278,8 @@ async def test_index_carries_the_create_panel_in_the_main_area(
 
 async def test_index_deps_editor_lives_in_the_main_area(client: TestClient) -> None:
     # The selected task's dependency editor is a MAIN-area panel (a
-    # sibling of the todo panel under #main-row), NOT a sidebar block —
+    # sibling of the scrolling #timeline under #main-row), NOT a
+    # sidebar block —
     # its markup must come after the aside closes.
     resp = await client.get("/", params={"token": TOKEN})
     assert resp.status == 200
@@ -363,6 +364,12 @@ async def test_index_carries_the_todo_panel(client: TestClient) -> None:
         'id="todo-list"',
     ):
         assert marker in body, marker
+    # Layout contract: the todo checklist is a horizontal block in
+    # #main-col BETWEEN the history band (#main-row) and the input
+    # row — not a side column inside #main-row.
+    row_end = body.index('</div>\n    <div id="todo-panel"')
+    assert body.index('id="main-row"') < row_end
+    assert row_end < body.index('id="task-input-row"')
 
 
 async def test_app_js_carries_the_todo_surface(client: TestClient) -> None:

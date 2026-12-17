@@ -56,11 +56,11 @@ html, body {
   min-width: 0;
 }
 
-/* The right column: the history timeline with the selected task's
- * todo checklist as a side column NEXT to it, and, pinned under both,
- * the selected task's input row (outside the scrolling #timeline, so
- * it stays fixed at the bottom of the main area while the history
- * scrolls above it). */
+/* The right column: the history timeline, with the selected task's
+ * todo checklist pinned BETWEEN it and the input row, and, at the
+ * bottom, the selected task's input row (outside the scrolling
+ * #timeline, so it stays fixed at the bottom of the main area while
+ * the history scrolls above it). */
 #main-col {
   display: flex;
   flex-direction: column;
@@ -69,8 +69,7 @@ html, body {
 }
 
 /* The horizontal band inside the main column: the scrolling history
- * (left) plus the todo side column (right, hidden without a
- * selection). */
+ * (plus the deps side column, hidden without a selection). */
 #main-row {
   display: flex;
   flex: 1 1 auto;
@@ -611,7 +610,7 @@ html, body {
 /* -- deps editor of the SELECTED task ------------------------------------------ */
 
 /* A side column INSIDE the main area (a sibling of the scrolling
- * #timeline and the #todo-panel under #main-row), not a sidebar block.
+ * #timeline under #main-row), not a sidebar block.
  * Same show/hide discipline as before the move: the .active class is
  * the single switch, driven by renderDeps (on while a task is
  * selected; an empty dependency list shows the empty state, not a
@@ -757,20 +756,22 @@ html, body {
 
 /* -- todo panel: the selected task's read-only checklist ------------------------- */
 
-/* The panel is a side column INSIDE the main area (a sibling of the
- * scrolling #timeline under #main-row), not a sidebar block. Same
- * show/hide discipline as #activity-panel: the `hidden` attribute is
- * the single switch, driven by renderTodos (on while a task is
- * selected; an empty checklist shows the empty state, not a hide). */
+/* The panel is a horizontal block inside #main-col BETWEEN the
+ * scrolling #timeline and the input row, not a sidebar block and not
+ * a side column. Same show/hide discipline as #activity-panel: the
+ * `hidden` attribute is the single switch, driven by renderTodos (on
+ * while a task is selected; an empty checklist shows the empty
+ * state, not a hide). A max-height keeps a long checklist from
+ * squeezing the history: the panel scrolls internally. */
 #todo-panel[hidden] { display: none; }
 
 #todo-panel {
-  flex: 0 0 15rem;
-  width: 15rem;
-  min-width: 0;
+  flex: 0 0 auto;
+  max-height: 35vh;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid var(--border);
+  border-top: 1px solid var(--border);
   background: var(--panel);
   padding: 0.6rem;
   overflow-y: auto;

@@ -25,6 +25,11 @@ html, body {
   color: var(--text);
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   height: 100%;
+  /* The app is a fixed-viewport grid: ALL scrolling happens inside the
+   * named scrollers (#timeline, #side, …). Body-level scroll (and the
+   * webview rubber-band bounce that comes with it) is disabled. */
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 
 /* The W2 layout: task panel (aside) left, the stream (main) right. */
@@ -33,6 +38,7 @@ html, body {
   grid-template-columns: 20rem 1fr;
   grid-template-rows: auto 1fr;
   height: 100vh;
+  overflow: hidden;
 }
 
 #hdr { grid-column: 1 / -1; }
@@ -118,6 +124,11 @@ html, body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  /* Wheel/touch scrolling must stay inside the timeline: never chain
+   * the excess scroll out to the (now unscrollable) body — that chain
+   * is what made the whole window rubber-band instead of scrolling
+   * the history. */
+  overscroll-behavior: contain;
   padding: 1rem;
   display: flex;
   flex-direction: column;

@@ -1439,6 +1439,34 @@
       return node;
     }
 
+    /* Stick-to-bottom: streaming blocks append/extend under the view,
+     * so a reader parked at the bottom of the #timeline must stay
+     * there; a reader scrolled up must NOT be yanked down. All three
+     * geometry reads tolerate a DOM shim without scroll properties
+     * (headless tests): unknown numbers simply report "not pinned". */
+    function timelinePinned() {
+      var sh = timeline.scrollHeight;
+      var st = timeline.scrollTop;
+      var ch = timeline.clientHeight;
+      if (typeof sh !== "number" || typeof st !== "number" || typeof ch !== "number") {
+        return false;
+      }
+      return sh - st - ch < 40;
+    }
+
+    function timelinePinToBottom() {
+      if (typeof timeline.scrollTop !== "number") { return; }
+      timeline.scrollTop = timeline.scrollHeight;
+    }
+
+    /* Runs a DOM mutation, then restores the bottom pin if the user
+     * was at (or near) the bottom before it. */
+    function withTimelinePin(fn) {
+      var pinned = timelinePinned();
+      fn();
+      if (pinned) { timelinePinToBottom(); }
+    }
+
     function handle(block) {
       var hd = handles[block.id];
       if (!hd) {
@@ -1744,7 +1772,11 @@
          * = role label + clock time), then the live run blocks of the
          * current view. Without a selection this is exactly the old
          * blocks-only render; an open view with no (yet) fetched
-         * history shows the explicit empty state. */
+         * history shows the explicit empty state. A rebuild that
+         * started from the bottom (or from an empty timeline — i.e.
+         * a fresh selection) lands back at the bottom, on the newest
+         * block; a rebuild from a scrolled-up position keeps it. */
+        var pinned = timeline.children.length === 0 || timelinePinned();
         handles = {};
         while (timeline.children.length) {
           timeline.removeChild(timeline.children[timeline.children.length - 1]);
@@ -1784,13 +1816,18 @@
           hd.root.className = blockClass(b);
           hd.body.textContent = b.text;
         });
+        if (pinned) { timelinePinToBottom(); }
       },
-      addBlock: function (block) { handle(block); },
-      paint: function (block) { handle(block).root.className = blockClass(block); },
+      addBlock: function (block) { withTimelinePin(function () { handle(block); }); },
+      paint: function (block) {
+        withTimelinePin(function () { handle(block).root.className = blockClass(block); });
+      },
       setText: function (block) {
-        var hd = handle(block);
-        hd.body.textContent = block.text;
-        if (hd.preview) { hd.preview.textContent = blockPreview(block); }
+        withTimelinePin(function () {
+          var hd = handle(block);
+          hd.body.textContent = block.text;
+          if (hd.preview) { hd.preview.textContent = blockPreview(block); }
+        });
       },
       setConn: function (state) {
         if (!connEl) { return; }

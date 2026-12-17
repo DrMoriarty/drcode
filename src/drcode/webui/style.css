@@ -482,26 +482,34 @@ body.drc-strip-live #app {
 
 /* -- the create-task panel (the MAIN area) -------------------------------------- */
 
-/* The sidebar entry button: always visible (no selection required),
- * highlighted while the create panel is open. */
+/* The sidebar entry strip: two compact icon buttons side by side —
+ * the plus (opens the create panel) and the magnifier (opens the
+ * search dialog); both always visible (no selection required), the
+ * plus highlighted while the create panel is open. */
 #side-new {
   padding: 0.5rem 0.6rem;
   border-bottom: 1px solid var(--border);
+  display: flex;
+  gap: 0.35rem;
 }
 
-#task-new-open {
-  width: 100%;
+#task-new-open,
+#task-search-open {
   background: transparent;
-  color: var(--accent);
+  color: var(--muted);
   border: 1px solid var(--border);
   border-radius: 4px;
-  font: inherit;
-  font-size: 0.8rem;
-  padding: 0.35rem 0.6rem;
+  padding: 0.3rem 0.45rem;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
-#task-new-open:hover { border-color: var(--accent); }
+#task-new-open { color: var(--accent); }
+
+#task-new-open:hover,
+#task-search-open:hover { border-color: var(--accent); }
 
 #task-new-open.active {
   background: rgba(90, 167, 232, 0.15);
@@ -852,29 +860,10 @@ body.drc-strip-live #app {
   cursor: pointer;
 }
 
-/* -- the task-search entry button (over the task list) --------------------------- */
+/* The search entry button shares the #side-new strip with the plus
+ * (see above); only the hover accent differs slightly. */
 
-/* The sidebar's magnifier strip: where the old inline #task-filters
- * block used to sit. One icon button — the click opens the search
- * dialog (#task-search-modal). */
-#side-search {
-  padding: 0.45rem 0.6rem;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-}
-
-#task-search-open {
-  background: transparent;
-  color: var(--muted);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0.25rem 0.5rem;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-}
-
-#task-search-open:hover { color: var(--accent); border-color: var(--accent); }
+#task-search-open:hover { color: var(--accent); }
 
 .tasks-empty {
   padding: 0.6rem;

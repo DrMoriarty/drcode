@@ -464,7 +464,7 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-search-results"',
         'id="task-filter-text"',
         'id="task-filter-kind"',
-        'id="side-search"',
+        'id="side-new"',
         # the confirm-dialog layer over the destructive lifecycle ops
         'id="confirm-layer"',
         'id="confirm-text"',

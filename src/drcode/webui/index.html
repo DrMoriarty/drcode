@@ -25,17 +25,14 @@
     <!-- The create form lives in the MAIN area (#task-create-panel, an
          overlay over the timeline); the sidebar only hosts the entry
          button — available whether or not a task is selected. -->
+    <!-- The sidebar entry strip: a compact plus icon button (the
+         create form itself lives in the MAIN area, #task-create-panel,
+         an overlay over the timeline) and the magnifier that opens the
+         search dialog (#task-search-modal) — available whether or not
+         a task is selected. -->
     <div id="side-new">
-      <button id="task-new-open" type="button">+ new task</button>
-    </div>
-    <!-- The task-search entry button: the magnifier opens the search
-         dialog (#task-search-modal) — the sidebar itself carries no
-         filter controls anymore (the old inline #task-filters block is
-         gone; filtering by #id / title / prompt substring and kind
-         lives in the dialog, the same client-side logic). -->
-    <div id="side-search">
-      <button id="task-search-open" type="button" aria-label="search tasks"
-              title="search tasks"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
+      <button id="task-new-open" type="button" aria-label="new task" title="new task"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+      <button id="task-search-open" type="button" aria-label="search tasks" title="search tasks"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
     </div>
     <!-- The task list: instead of one flat «Queue» list, renderTasks
          groups the tasks into collapsible STATUS CATEGORIES (one

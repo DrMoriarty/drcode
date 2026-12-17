@@ -55,26 +55,6 @@
       </div>
     </div>
     <ul id="tasks" aria-label="task list"></ul>
-    <form id="task-input-row">
-      <div id="task-input-form">
-        <input id="task-input-text" placeholder="send input to the selected task…"
-               aria-label="task input text">
-        <button id="task-input-send" type="submit">Send</button>
-      </div>
-      <div id="task-selected-ops">
-        <select id="task-retype-kind" aria-label="selected task kind">
-          <option value="feature">feature</option>
-          <option value="bug">bug</option>
-          <option value="research">research</option>
-          <option value="idea">idea</option>
-          <option value="goal">goal</option>
-          <option value="milestone">milestone</option>
-        </select>
-        <button id="task-retype" type="button">retype</button>
-        <button id="task-done" type="button">mark done</button>
-        <button id="task-activity" type="button">activity</button>
-      </div>
-    </form>
     <div id="task-deps" aria-label="selected task dependencies">
       <div id="task-deps-head">dependencies</div>
       <ul id="task-deps-list"></ul>
@@ -98,7 +78,29 @@
       <ul id="activity-list"></ul>
     </div>
   </aside>
-  <main id="timeline" aria-live="polite"></main>
+  <div id="main-col">
+    <main id="timeline" aria-live="polite"></main>
+    <form id="task-input-row">
+      <div id="task-input-form">
+        <input id="task-input-text" placeholder="send input to the selected task…"
+               aria-label="task input text">
+        <button id="task-input-send" type="submit">Send</button>
+      </div>
+      <div id="task-selected-ops">
+        <select id="task-retype-kind" aria-label="selected task kind">
+          <option value="feature">feature</option>
+          <option value="bug">bug</option>
+          <option value="research">research</option>
+          <option value="idea">idea</option>
+          <option value="goal">goal</option>
+          <option value="milestone">milestone</option>
+        </select>
+        <button id="task-retype" type="button">retype</button>
+        <button id="task-done" type="button">mark done</button>
+        <button id="task-activity" type="button">activity</button>
+      </div>
+    </form>
+  </div>
   <div id="settings-panel" hidden aria-label="settings screen">
     <div id="settings-head">
       <span id="settings-title">settings</span>

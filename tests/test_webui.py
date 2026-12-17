@@ -2321,6 +2321,47 @@ async def test_task_row_prefixes_id_with_colored_kind_letter(
 
 
 @requires_node
+async def test_task_row_status_chip_right_aligns_on_id_line(
+    tmp_path: Path,
+) -> None:
+    # The status chip must NOT trail the title as a loose third inline
+    # item: it rides the SAME flex line as the #id, pinned to the right
+    # edge by .task-status { margin-left: auto } (the .conn pattern),
+    # while the .task-ops toolbar keeps its own second line via
+    # flex-basis: 100%. The DOM shim cannot compute flex layout, so the
+    # geometry is asserted as: chip before .task-ops among the inline
+    # children + a textual scan of the shipped stylesheet.
+    dom = run_webui(
+        tmp_path,
+        frames=[
+            frame(
+                "task_created",
+                task="t1",
+                title="Bug",
+                kind="bug",
+                status="completed",
+                origin="rest",
+            ),
+        ],
+    )
+    (row,) = rows_of(dom)
+    classes = [c["class"] for c in row["children"]]
+    # First flex line: kind letter, #id, title, status chip (and any
+    # badge) — the ops toolbar wraps to the second line AFTER the chip.
+    assert "task-status" in classes
+    assert classes.index("task-status") > classes.index("task-title")
+    ops_positions = [i for i, c in enumerate(classes) if c == "task-ops"]
+    assert ops_positions and ops_positions[0] > classes.index("task-status")
+    css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
+    status_rules = css_rules(css, ".task-status")
+    assert status_rules, "no .task-status rule"
+    # `css_rules` also sweeps the descendant color overrides
+    # (.task.status-active .task-status …), so ANY base rule carrying
+    # the auto margin is the contract here.
+    assert any("margin-left: auto" in r for r in status_rules)
+
+
+@requires_node
 async def test_task_event_badges_clarification_and_pending_input(
     tmp_path: Path,
 ) -> None:

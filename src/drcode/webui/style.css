@@ -746,14 +746,25 @@ body.drc-strip-live #app {
 .task-id { color: var(--muted); font-size: 0.8rem; }
 
 .task-title {
-  flex: 1 1 auto;
+  /* flex-basis 0 (not auto): the ellipsized title must never present a
+   * huge hypothetical width to the wrap pass — otherwise a long title
+   * pushes the status chip (and the badges) onto a second line, away
+   * from the #id. It just grows/shrinks within its own line instead. */
+  flex: 1 1 0;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.task-status { font-size: 0.75rem; color: var(--muted); }
+.task-status {
+  /* Pinned to the right edge of the id line (same pattern as .conn /
+   * .block-time): the chip rides on the SAME flex line as the #id,
+   * not wandering after the title. */
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
 .task.status-active .task-status { color: var(--accent); }
 .task.status-testing .task-status { color: var(--warning); }
 .task.status-completed .task-status { color: var(--assistant); }

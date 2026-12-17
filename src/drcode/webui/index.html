@@ -74,8 +74,8 @@
          the per-agent context modal (#ctx-modal); the goal chip carries
          the assign/change button (#th-goal-btn → #goal-picker). The
          strip also hosts the selected task's dependency editor
-         (#th-deps: one chip per dependency + the compact add-picker —
-         the same element ids the right column used to carry). Every
+         (#th-deps: one chip per dependency + a dep button opening the
+         #dep-picker modal — the same pattern as the goal picker). Every
          child is optional at render time (a chip hides when its datum is
          absent), and the whole strip is hidden without a selection. -->
     <div id="task-header" hidden aria-label="selected task header">
@@ -98,9 +98,13 @@
       <span id="th-rounds" class="th-chip th-dim"></span>
       <span id="th-cost" class="th-chip th-dim"></span>
       <span id="th-deps" class="th-chip th-deps">
-        <span id="task-deps-list" class="th-deps-list"></span>
-        <select id="task-dep-add" aria-label="add dependency"></select>
-        <button id="task-dep-add-btn" type="button">add</button>
+        <!-- The chip list is hidden entirely while the task has no
+             dependencies (renderDeps owns the [hidden] flag); the dep
+             button opens the #dep-picker modal (the goal-button
+             pattern) — the old inline select+add combobox is gone. -->
+        <span id="task-deps-list" class="th-deps-list" hidden></span>
+        <button id="th-dep-add-btn" class="th-btn" type="button"
+                title="add a dependency">dep+</button>
       </span>
       <!-- The selected task's ACTION TOOLBAR: the context-dependent ops
            that used to live as per-row buttons in the sidebar (.task-ops)
@@ -457,6 +461,28 @@
       <div class="confirm-actions">
         <button id="goal-picker-cancel" type="button">cancel</button>
         <button id="goal-picker-save" type="button">assign</button>
+      </div>
+    </div>
+  </div>
+  <!-- The dependency picker (the header's add-dependency dialog), the
+       SAME .modal-backdrop/.modal-box pattern as #goal-picker: the
+       header's dep button opens it over the loaded task list (self,
+       already-listed deps, completed and on-hold tasks excluded), the
+       select's "add" PATCHes /tasks/{id} {"depends_on": […]} — the
+       same full-replacement array the old inline combobox sent. -->
+  <div id="dep-picker" hidden aria-label="add task dependency">
+    <div class="modal-backdrop" id="dep-picker-backdrop"></div>
+    <div class="modal-box dep-picker-box" role="dialog" aria-modal="true" aria-labelledby="dep-picker-title">
+      <div class="modal-head">
+        <span id="dep-picker-title">add dependency</span>
+        <button id="dep-picker-close" type="button" aria-label="close dependency picker">×</button>
+      </div>
+      <div class="dep-add-row">
+        <select id="dep-picker-select" aria-label="dependency"></select>
+      </div>
+      <div class="confirm-actions">
+        <button id="dep-picker-cancel" type="button">cancel</button>
+        <button id="dep-picker-save" type="button">add</button>
       </div>
     </div>
   </div>

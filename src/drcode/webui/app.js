@@ -58,8 +58,11 @@
  *     from the merged summary before the PATCH) — the REST control
  *     layer, transport-injected (browser wiring passes fetchTransport,
  *     the tests a canned mock). The SELECTED task's dependency editor
- *     (renderDeps) lives in the MAIN area — a second side column next
- *     to the history timeline (#main-row), never in the sidebar; the
+ *     (renderDeps) lives in the task header strip (#th-deps) — chips
+ *     only while dependencies exist, plus the dep button opening the
+ *     dep-picker modal (openDepPicker / closeDepPicker / saveDepPicker,
+ *     the goal-picker pattern; renderDepPicker over the eligible
+ *     candidates); the
  *     CREATE panel carries its own client-side picker (renderCreateDeps
  *     over state.createDeps) whose selection rides the POST /tasks
  *     payload as `depends_on`;
@@ -321,6 +324,9 @@
       ctxModal: { open: false, task: null, data: null, tab: null, req: 0 },
       // -- goal picker (the header's assign/change-goal dialog) --
       goalPicker: { open: false, task: null },
+      // -- dependency picker (the header's add-dependency dialog, the
+      // goal-picker pattern) --
+      depPicker: { open: false, task: null },
       // -- main timeline (the selected task's history view) --
       // viewTask: the task whose history #timeline shows (null = the
       // default current-run view). transcript: the persistent dev
@@ -1909,6 +1915,43 @@
     return setDeps(state, rest, taskId, deps);
   }
 
+  // -- dep picker (the header's add-dependency dialog) ------------------------------
+
+  /* The header's dep button opens a small modal listing the loaded
+   * task list MINUS the ineligible candidates: the task itself, the
+   * already-listed dependencies, and every completed or on-hold task
+   * (a dependency on a finished or held task would stall the chain).
+   * "add" runs the SAME addDep path the old inline combobox used —
+   * one PATCH with the full recomputed depends_on array. */
+
+  function openDepPicker(state) {
+    if (!state.selected) { return state; }
+    state.depPicker = { open: true, task: state.selected };
+    state.dom.renderDepPicker(state);
+    return state;
+  }
+
+  function closeDepPicker(state) {
+    var wasOpen = state.depPicker && state.depPicker.open;
+    state.depPicker = { open: false, task: null };
+    if (wasOpen) { state.dom.renderDepPicker(state); }
+    return state;
+  }
+
+  async function saveDepPicker(state, rest) {
+    /* The picker's save: the select's current value ("" = nothing
+     * picked, no request). A successful add closes the picker, a
+     * failure leaves it open over the error toast. */
+    var pick = state.depPicker;
+    if (!pick.open || !pick.task) { return null; }
+    var select = document.getElementById("dep-picker-select");
+    var depId = select ? select.value : "";
+    if (!depId) { return null; }
+    var added = await addDep(state, rest, pick.task, depId);
+    if (added) { closeDepPicker(state); }
+    return added;
+  }
+
   function removeDep(state, rest, taskId, depId) {
     /* The per-row × button: drop ONE id, PATCH the rest. */
     var t = state.tasksById[taskId];
@@ -1934,7 +1977,8 @@
     var inputRowEl = document.getElementById("task-input-row");
     var depsEl = document.getElementById("task-deps");
     var depsListEl = document.getElementById("task-deps-list");
-    var depAddEl = document.getElementById("task-dep-add");
+    var depPickerEl = document.getElementById("dep-picker");
+    var depPickerSelectEl = document.getElementById("dep-picker-select");
     var createDepsListEl = document.getElementById("task-create-deps-list");
     var createDepAddEl = document.getElementById("task-create-dep-add");
     var confirmLayerEl = document.getElementById("confirm-layer");
@@ -2097,18 +2141,20 @@
     function renderDeps(state) {
       /* The selected task's dependency editor, living IN the task
        * header strip (#th-deps): one chip per current depends_on id
-       * ("#id title" + a × remove button stamped with the op action)
-       * plus the compact add-picker — every OTHER task of the
-       * already-loaded list (self and the already-listed deps
-       * excluded), same source as before, no extra fetch. With no
-       * dependencies the chip list stays EMPTY (a compact strip, no
-       * placeholder row). */
+       * ("#id title" + a × remove button stamped with the op action).
+       * The LIST is visible only while dependencies exist (an empty
+       * strip carries just the dep button — no placeholder row); the
+       * add flow moved into the #dep-picker modal (renderDepPicker).
+       * Candidates come from the already-loaded list, same source as
+       * before, no extra fetch. */
       if (!depsListEl) { return; }
       var t = state.tasksById[state.selected];
       while (depsListEl.children.length) {
         depsListEl.removeChild(depsListEl.children[depsListEl.children.length - 1]);
       }
-      if (t && t.depends_on && t.depends_on.length) {
+      var hasDeps = !!(t && t.depends_on && t.depends_on.length);
+      depsListEl.hidden = !hasDeps;
+      if (hasDeps) {
         t.depends_on.forEach(function (dep) {
           var depTask = state.tasksById[dep];
           var chip = el("li", "th-dep-chip");
@@ -2131,23 +2177,6 @@
         if (t) { cls.push("active"); }
         if (state.depsHidden) { cls.push("hidden"); }
         depsEl.className = cls.join(" ");
-      }
-      if (depAddEl) {
-        while (depAddEl.children.length) {
-          depAddEl.removeChild(depAddEl.children[depAddEl.children.length - 1]);
-        }
-        var placeholder = el("option", "", "add dependency…");
-        placeholder.value = "";
-        depAddEl.appendChild(placeholder);
-        if (t) {
-          state.tasks.forEach(function (c) {
-            if (c.id === t.id) { return; }
-            if (t.depends_on && t.depends_on.indexOf(c.id) >= 0) { return; }
-            var opt = el("option", "", "#" + c.id + " " + (c.title || "(untitled)"));
-            opt.value = c.id;
-            depAddEl.appendChild(opt);
-          });
-        }
       }
     }
 
@@ -2681,6 +2710,37 @@
       goalPickerSelectEl.value = current;
     }
 
+    function renderDepPicker(state) {
+      /* The dependency picker: visibility + the option list over the
+       * loaded task list — the picker task itself, its already-listed
+       * dependencies and every completed / on-hold task excluded (a
+       * dep on a finished or held task would stall the chain). No
+       * placeholder option: the save with an empty selection is a
+       * no-op. A missing shell (the DOM shim of a scenario that does
+       * not exercise the dialog) degrades to a no-op. */
+      if (!depPickerEl) { return; }
+      var pick = state.depPicker || { open: false };
+      depPickerEl.hidden = !pick.open;
+      if (!pick.open || !depPickerSelectEl) { return; }
+      while (depPickerSelectEl.children.length) {
+        depPickerSelectEl.removeChild(
+          depPickerSelectEl.children[depPickerSelectEl.children.length - 1]
+        );
+      }
+      var t = state.tasksById[pick.task];
+      if (!t) { return; }
+      state.tasks.forEach(function (c) {
+        if (c.id === t.id) { return; }
+        if (t.depends_on && t.depends_on.indexOf(c.id) >= 0) { return; }
+        if (c.status === "completed" || c.hold) { return; }
+        var opt = document.createElement("option");
+        opt.value = c.id;
+        opt.textContent = "#" + c.id + " " + (c.title || "(untitled)");
+        depPickerSelectEl.appendChild(opt);
+      });
+      depPickerSelectEl.value = "";
+    }
+
     function renderTaskSearch(state) {
       /* The task-search dialog: the shell's visibility, the controls
        * synced back from the filter state (an opening dialog shows the
@@ -2958,6 +3018,7 @@
       renderHeader: renderHeader,
       renderCtxModal: renderCtxModal,
       renderGoalPicker: renderGoalPicker,
+      renderDepPicker: renderDepPicker,
       renderTaskSearch: renderTaskSearch,
       renderCreateDeps: renderCreateDeps,
       renderCreate: function (state) {
@@ -3206,10 +3267,11 @@
         }
       });
     }
-    // The deps editor of the selected task now lives in the task
-    // header strip (#th-deps): delegated clicks on the chips' ×
-    // buttons (action stamps, same discipline as #tasks) rooted at the
-    // chip list, and the add button reading the picker's current value.
+    // The deps editor of the selected task lives in the task header
+    // strip (#th-deps): delegated clicks on the chips' × buttons
+    // (action stamps, same discipline as #tasks) rooted at the chip
+    // list, and the dep button opening the #dep-picker modal — the
+    // goal-picker pattern (open/close/save, Escape + backdrop close).
     var depsListWireEl = document.getElementById("task-deps-list");
     if (depsListWireEl) {
       depsListWireEl.addEventListener("click", function (e) {
@@ -3222,15 +3284,38 @@
         }
       });
     }
-    var depAddBtn = document.getElementById("task-dep-add-btn");
-    var depAddSel = document.getElementById("task-dep-add");
-    if (depAddBtn && depAddSel) {
-      depAddBtn.addEventListener("click", function (e) {
+    var depOpenBtn = document.getElementById("th-dep-add-btn");
+    if (depOpenBtn) {
+      depOpenBtn.addEventListener("click", function (e) {
         e.preventDefault();
-        if (state.selected && depAddSel.value) {
-          addDep(state, rest, state.selected, depAddSel.value);
-          depAddSel.value = "";
-        }
+        openDepPicker(state);
+      });
+    }
+    var depPickerCloseBtn = document.getElementById("dep-picker-close");
+    if (depPickerCloseBtn) {
+      depPickerCloseBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        closeDepPicker(state);
+      });
+    }
+    var depPickerCancelBtn = document.getElementById("dep-picker-cancel");
+    if (depPickerCancelBtn) {
+      depPickerCancelBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        closeDepPicker(state);
+      });
+    }
+    var depPickerBackdrop = document.getElementById("dep-picker-backdrop");
+    if (depPickerBackdrop) {
+      depPickerBackdrop.addEventListener("click", function () {
+        closeDepPicker(state);
+      });
+    }
+    var depPickerSaveBtn = document.getElementById("dep-picker-save");
+    if (depPickerSaveBtn) {
+      depPickerSaveBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        saveDepPicker(state, rest);
       });
     }
     // The create panel's dependency picker: purely CLIENT-side state
@@ -3380,13 +3465,17 @@
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
         // The Escape ladder: the topmost modal wins (context modal →
-        // goal picker → the confirm dialog).
+        // goal picker → dep picker → the confirm dialog).
         if (state.ctxModal && state.ctxModal.open) {
           closeCtxModal(state);
           return;
         }
         if (state.goalPicker && state.goalPicker.open) {
           closeGoalPicker(state);
+          return;
+        }
+        if (state.depPicker && state.depPicker.open) {
+          closeDepPicker(state);
           return;
         }
         if (!state.confirm) { return; }
@@ -3588,6 +3677,9 @@
     openGoalPicker: openGoalPicker,
     closeGoalPicker: closeGoalPicker,
     setGoal: setGoal,
+    // dep picker (the header's add-dependency dialog)
+    openDepPicker: openDepPicker,
+    closeDepPicker: closeDepPicker,
     saveGoalPicker: saveGoalPicker,
     // sidebar «Goals» section (read-only goal tree)
     loadSidebarGoals: loadSidebarGoals,

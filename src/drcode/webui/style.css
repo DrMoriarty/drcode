@@ -946,42 +946,15 @@ body.drc-strip-live #app {
   gap: 0.4rem;
 }
 
-/* The compact add-picker now lives in the task header strip (#th-deps):
- * capped width so a long option label cannot push the strip apart. */
-#task-dep-add {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 9rem;
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0.25rem 0.4rem;
-  font: inherit;
-  font-size: 0.75rem;
-}
-
-#task-dep-add-btn {
-  flex: 0 0 auto;
-  background: transparent;
-  color: var(--muted);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  font: inherit;
-  font-size: 0.72rem;
-  padding: 0.15rem 0.5rem;
-  cursor: pointer;
-}
-
-#task-dep-add-btn:hover { color: var(--text); border-color: var(--accent); }
-
 /* -- deps editor IN the task header strip (#th-deps) ------------------------------ */
 
-/* The selected task's dependency editor moved INTO the header strip:
+/* The selected task's dependency editor lives IN the header strip:
  * one chip per dependency («#id title ×» with a clickable removal
- * button) plus the compact add-picker, all between the info chips and
- * the right-pinned #th-ctx. The chips mirror the create panel's rows
- * (.dep-label / .dep-remove shared styles above). */
+ * button), visible ONLY while dependencies exist (renderDeps owns the
+ * [hidden] flag), plus the dep button (#th-dep-add-btn, the
+ * goal-button styling) opening the #dep-picker modal. The chips mirror
+ * the create panel's rows (.dep-label / .dep-remove shared styles
+ * above). */
 #th-deps {
   display: inline-flex;
   align-items: center;
@@ -1001,6 +974,8 @@ body.drc-strip-live #app {
   min-width: 0;
   overflow: hidden;
 }
+
+#task-deps-list[hidden] { display: none; }
 
 .th-dep-chip {
   display: inline-flex;
@@ -1378,6 +1353,7 @@ body.drc-strip-live #app {
  * the run view (the ctx-modal discipline), not a full-area panel. */
 #ctx-modal,
 #goal-picker,
+#dep-picker,
 #task-search-modal,
 #settings-panel {
   position: fixed;
@@ -1390,6 +1366,7 @@ body.drc-strip-live #app {
 
 #ctx-modal[hidden],
 #goal-picker[hidden],
+#dep-picker[hidden],
 #task-search-modal[hidden],
 #settings-panel[hidden] { display: none; }
 
@@ -1523,6 +1500,8 @@ body.drc-strip-live #app {
 
 .goal-picker-box { width: min(24rem, 92vw); }
 
+.dep-picker-box { width: min(24rem, 92vw); }
+
 /* -- the task-search dialog (the magnifier button's modal) ----------------------- */
 
 /* The Ctrl-F-like dialog over the task list: the filter controls on
@@ -1648,6 +1627,45 @@ body.drc-strip-live #app {
 }
 
 #goal-picker-save:hover { background: rgba(90, 167, 232, 0.3); }
+
+/* The dependency picker: the goal-picker chrome, the add-shaped verbs. */
+#dep-picker-select {
+  width: 100%;
+  font: inherit;
+  font-size: 0.85rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.25rem;
+}
+
+#dep-picker .confirm-actions { margin-top: 0.75rem; }
+
+#dep-picker-cancel,
+#dep-picker-save {
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.7rem;
+  cursor: pointer;
+}
+
+#dep-picker-cancel {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+#dep-picker-cancel:hover { color: var(--text); border-color: var(--accent); }
+
+#dep-picker-save {
+  background: rgba(90, 167, 232, 0.15);
+  color: var(--text);
+  border: 1px solid var(--accent);
+}
+
+#dep-picker-save:hover { background: rgba(90, 167, 232, 0.3); }
 
 #confirm-ok {
   background: var(--error);

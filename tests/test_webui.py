@@ -448,8 +448,10 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-toolbar"',
         'id="task-deps"',
         'id="task-deps-list"',
-        'id="task-dep-add"',
-        'id="task-dep-add-btn"',
+        'id="th-dep-add-btn"',
+        'id="dep-picker"',
+        'id="dep-picker-select"',
+        'id="dep-picker-save"',
         # the task-search dialog (the magnifier button + the modal that
         # hosts the filter controls; the old inline #task-filters block
         # is gone)
@@ -509,9 +511,10 @@ async def test_index_carries_the_create_panel_in_the_main_area(
 
 
 async def test_index_deps_editor_lives_in_the_main_area(client: TestClient) -> None:
-    # The selected task's dependency editor moved INTO the task header
+    # The selected task's dependency editor lives IN the task header
     # strip (#th-deps, before the right-pinned #th-ctx): the chips list
-    # and the compact add-picker are #task-header children. The right
+    # (hidden while the task has no dependencies) + the dep button and
+    # the #dep-picker modal it opens. The right
     # column #task-deps remains in the markup but ALWAYS EMPTY — a
     # placeholder under the future «running task info» block.
     resp = await client.get("/", params={"token": TOKEN})
@@ -520,19 +523,23 @@ async def test_index_deps_editor_lives_in_the_main_area(client: TestClient) -> N
     for marker in (
         'id="task-deps"',
         'id="task-deps-list"',
-        'id="task-dep-add"',
-        'id="task-dep-add-btn"',
+        'id="th-dep-add-btn"',
+        'id="dep-picker"',
     ):
         assert marker in body, marker
+    # The old inline combobox (select + add button) is gone.
+    for stale in ('id="task-dep-add"', 'id="task-dep-add-btn"'):
+        assert stale not in body, stale
     hdr_start = body.index('id="task-header"')
     ctx_pos = body.index('id="th-ctx"')
     for marker in (
         'id="task-deps-list"',
-        'id="task-dep-add"',
-        'id="task-dep-add-btn"',
+        'id="th-dep-add-btn"',
     ):
         # Inside the strip, LEFT of the right-pinned context counter.
         assert hdr_start < body.index(marker) < ctx_pos, marker
+    # The modal is a sibling of the other overlays, outside the strip.
+    assert body.index('id="dep-picker"') > body.index('id="th-ctx"')
     # The right column: present after the aside, but empty (a bare div
     # with no editor leftovers inside).
     aside_end = body.index("</aside>")
@@ -1201,9 +1208,17 @@ const els = {
   principles: new El("ul"),
   "task-input-row": new El("form"),
   "task-deps": new El("div"),
-  "task-deps-list": new El("ul"),
-  "task-dep-add": new El("select"),
-  "task-dep-add-btn": new El("button"),
+  "task-deps-list": Object.assign(new El("ul"), { hidden: true }),
+  // the dep button (the goal-button styling) + the #dep-picker modal it
+  // opens (the goal-picker pattern: backdrop/head/close/select/actions)
+  "th-dep-add-btn": new El("button"),
+  "dep-picker": Object.assign(new El("div"), { hidden: true }),
+  "dep-picker-title": new El("span"),
+  "dep-picker-close": new El("button"),
+  "dep-picker-backdrop": new El("div"),
+  "dep-picker-select": Object.assign(new El("select"), { value: "" }),
+  "dep-picker-cancel": new El("button"),
+  "dep-picker-save": new El("button"),
   "task-done": new El("button"),
   // the header strip's action toolbar (the context-dependent ops that
   // replaced the per-row buttons + the bottom ops panel; the done /
@@ -1683,8 +1698,10 @@ process.stdout.write(JSON.stringify({
   taskline: els.taskline.textContent,
   inputRowClass: els["task-input-row"].className,
   depsVisible: els["task-deps"].className,
+  // the chip list hides itself while the task has no dependencies
+  // (renderDeps owns the [hidden] flag)
+  depsListHidden: els["task-deps-list"].hidden,
   deps: dump(els["task-deps-list"]),
-  depAddOptions: dump(els["task-dep-add"]).children,
   createDeps: dump(els["task-create-deps-list"]),
   createDepAddOptions: dump(els["task-create-dep-add"]).children,
   todos: {
@@ -1741,6 +1758,11 @@ process.stdout.write(JSON.stringify({
     visible: !els["goal-picker"].hidden,
     options: dump(els["goal-picker-select"]).children.map((o) => o.value),
     selected: els["goal-picker-select"].value,
+  },
+  depPicker: {
+    visible: !els["dep-picker"].hidden,
+    options: dump(els["dep-picker-select"]).children.map((o) => o.value),
+    selected: els["dep-picker-select"].value,
   },
   taskSearch: {
     visible: !els["task-search-modal"].hidden,
@@ -3075,12 +3097,12 @@ async def test_set_kind_validation_error_degrades_to_error_toast(
 
 @requires_node
 async def test_deps_block_renders_rows_and_filtered_picker(tmp_path: Path) -> None:
-    # The selected task's dependency editor (now living in the task
-    # header strip, #th-deps): one chip per current depends_on id (with
-    # a remove button stamped with the drop action) and an add-picker
-    # built from the already-loaded list — self and already-listed deps
-    # excluded. No dependencies → the chip list stays EMPTY (no
-    # placeholder row in the strip).
+    # The selected task's dependency editor (living in the task header
+    # strip, #th-deps): one chip per current depends_on id (with a
+    # remove button stamped with the drop action). The chip LIST is
+    # visible ONLY while dependencies exist — with none (or with no
+    # task selected) it hides itself, the strip carries just the dep
+    # button; the add flow lives in the #dep-picker modal now.
     dom = run_webui(
         tmp_path,
         routes=[
@@ -3102,8 +3124,7 @@ async def test_deps_block_renders_rows_and_filtered_picker(tmp_path: Path) -> No
         ],
     )
     assert dom["depsVisible"] == "active"
-    # The chip list was rebuilt on selection: only the real dep chips
-    # remain (the editor lives in the header strip's #task-deps-list).
+    assert dom["depsListHidden"] is False
     (dep_chip,) = dom["deps"]["children"]
     assert dep_chip["class"] == "th-dep-chip"
     label, btn = dep_chip["children"]
@@ -3111,17 +3132,9 @@ async def test_deps_block_renders_rows_and_filtered_picker(tmp_path: Path) -> No
     assert label["text"] == "#t2 Beta"
     assert btn["class"] == "task-op dep-remove"
     assert btn["action"] == {"op": "dep-remove", "task": "t1", "dep": "t2"}
-    # The picker: a placeholder plus ONLY t3 (self t1 and the listed t2
-    # are excluded).
-    placeholder, option = dom["depAddOptions"]
-    assert placeholder["tag"] == "OPTION"
-    assert placeholder["value"] == ""
-    assert option["tag"] == "OPTION"
-    assert option["value"] == "t3"
-    assert option["text"] == "#t3 Gamma"
 
-    # A second run with nothing selected: the strip's chip list stays
-    # empty (and the picker only carries the placeholder).
+    # A second run with nothing selected: the strip's chip list is
+    # HIDDEN (not just empty).
     dom = run_webui(
         tmp_path,
         routes=[
@@ -3134,9 +3147,31 @@ async def test_deps_block_renders_rows_and_filtered_picker(tmp_path: Path) -> No
         ops=[{"op": "loadTasks"}],
     )
     assert dom["depsVisible"] == ""
+    assert dom["depsListHidden"] is True
     assert dom["deps"]["children"] == []
-    (placeholder,) = dom["depAddOptions"]
-    assert placeholder["value"] == ""
+
+    # A selected task with NO dependencies hides the list too.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha"),
+                        task_summary_payload("t2", title="Beta"),
+                    ]
+                },
+            )
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+        ],
+    )
+    assert dom["depsListHidden"] is True
+    assert dom["deps"]["children"] == []
 
 
 @requires_node
@@ -3183,42 +3218,125 @@ async def test_deps_chip_click_removes_the_dependency(tmp_path: Path) -> None:
 
 @requires_node
 async def test_deps_add_button_click_rides_the_patch_path(tmp_path: Path) -> None:
-    # The compact add control in the header strip: setting the picker's
-    # value and clicking #task-dep-add-btn takes the SAME addDep path
-    # as the old column's button — one PATCH with the appended id.
+    # The header's dep button opens the #dep-picker modal; picking a
+    # candidate and clicking #dep-picker-save takes the SAME addDep
+    # path the old inline combobox used — one PATCH with the appended
+    # id — and the picker closes on success.
+    routes = [
+        route(
+            "GET",
+            r"^/tasks$",
+            json_={
+                "tasks": [
+                    task_summary_payload("t1", title="Alpha"),
+                    task_summary_payload("t2", title="Beta"),
+                ]
+            },
+        ),
+        route(
+            "PATCH",
+            r"^/tasks/t1$",
+            json_={
+                "task": task_summary_payload("t1", title="Alpha", depends_on=["t2"])
+            },
+        ),
+    ]
+    base = [
+        {"op": {"op": "wireForms"}},
+        {"op": {"op": "loadTasks"}},
+        {"op": {"op": "selectTask", "args": ["t1"]}},
+    ]
+
+    # The button opens the modal over the eligible candidates.
+    dom = run_webui(
+        tmp_path, routes=routes, sequence=base + [{"click": "th-dep-add-btn"}]
+    )
+    assert dom["depPicker"]["visible"] is True
+    assert dom["depPicker"]["options"] == ["t2"]
+    assert dom["depPicker"]["selected"] == ""
+
+    # Pick t2 and save: exactly one PATCH with the appended id, the
+    # summary merged back, the picker closed.
     dom = run_webui(
         tmp_path,
-        routes=[
-            route(
-                "GET",
-                r"^/tasks$",
-                json_={
-                    "tasks": [
-                        task_summary_payload("t1", title="Alpha"),
-                        task_summary_payload("t2", title="Beta"),
-                    ]
-                },
-            ),
-            route(
-                "PATCH",
-                r"^/tasks/t1$",
-                json_={
-                    "task": task_summary_payload("t1", title="Alpha", depends_on=["t2"])
-                },
-            ),
-        ],
-        sequence=[
-            {"op": {"op": "wireForms"}},
-            {"op": {"op": "loadTasks"}},
-            {"op": {"op": "selectTask", "args": ["t1"]}},
-            {"set": {"id": "task-dep-add", "value": "t2"}},
-            {"click": "task-dep-add-btn"},
+        routes=routes,
+        sequence=base
+        + [
+            {"click": "th-dep-add-btn"},
+            {"set": {"id": "dep-picker-select", "value": "t2"}},
+            {"click": "dep-picker-save"},
+            {"wait": 0},
         ],
     )
     patches = [c for c in dom["calls"] if c["method"] == "PATCH"]
     assert [(c["path"], c["body"]["depends_on"]) for c in patches] == [
         ("/tasks/t1", ["t2"])
     ]
+    assert dom["depPicker"]["visible"] is False
+
+
+@requires_node
+async def test_dep_picker_filters_completed_and_hold_tasks(tmp_path: Path) -> None:
+    # The modal's candidate list: the picker task itself, the
+    # already-listed dependencies and every COMPLETED or ON-HOLD task
+    # are excluded (a dep on a finished or held task would stall the
+    # chain); Escape and the empty selection send nothing.
+    routes = [
+        route(
+            "GET",
+            r"^/tasks$",
+            json_={
+                "tasks": [
+                    task_summary_payload("t1", title="Alpha", depends_on=["t2"]),
+                    task_summary_payload("t2", title="Beta"),
+                    task_summary_payload("t3", title="Gamma", status="completed"),
+                    task_summary_payload("t4", title="Delta", status="hold"),
+                    task_summary_payload("t5", title="Epsilon"),
+                    task_summary_payload("t6", title="Zeta", status="active"),
+                ]
+            },
+        ),
+    ]
+    base = [
+        {"op": {"op": "wireForms"}},
+        {"op": {"op": "loadTasks"}},
+        {"op": {"op": "selectTask", "args": ["t1"]}},
+    ]
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=base + [{"click": "th-dep-add-btn"}],
+    )
+    # Only the eligible candidates: t5 and t6 (self t1, the listed t2,
+    # the completed t3 and the held t4 are all filtered out).
+    assert dom["depPicker"]["visible"] is True
+    assert dom["depPicker"]["options"] == ["t5", "t6"]
+
+    # Escape closes the modal without any request.
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=base + [{"click": "th-dep-add-btn"}, {"key": "Escape"}],
+    )
+    assert dom["depPicker"]["visible"] is False
+    assert not [c for c in dom["calls"] if c["method"] == "PATCH"]
+
+    # The cancel button is a close like Escape; a save with NOTHING
+    # picked (the select starts empty) is a no-op too.
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=base
+        + [
+            {"click": "th-dep-add-btn"},
+            {"click": "dep-picker-cancel"},
+            {"click": "th-dep-add-btn"},
+            {"click": "dep-picker-save"},
+            {"wait": 0},
+        ],
+    )
+    assert dom["depPicker"]["visible"] is True
+    assert not [c for c in dom["calls"] if c["method"] == "PATCH"]
 
 
 @requires_node
@@ -3291,36 +3409,37 @@ async def test_add_dep_patches_the_full_depends_on_array(tmp_path: Path) -> None
     # Adding to a task that ALREADY depends on t2: the PATCH carries the
     # full replacement array ["t2", "t3"] (the endpoint's contract, not
     # a delta), and the returned summary merges back into the panel.
+    routes = [
+        route(
+            "GET",
+            r"^/tasks$",
+            json_={
+                "tasks": [
+                    task_summary_payload("t1", title="Alpha", depends_on=["t2"]),
+                    task_summary_payload("t2", title="Beta"),
+                    task_summary_payload("t3", title="Gamma"),
+                    task_summary_payload("t4", title="Delta"),
+                ]
+            },
+        ),
+        route(
+            "PATCH",
+            r"^/tasks/t1$",
+            json_={
+                "task": task_summary_payload(
+                    "t1", title="Alpha", depends_on=["t2", "t3"]
+                )
+            },
+        ),
+    ]
+    base = [
+        {"op": {"op": "loadTasks"}},
+        {"op": {"op": "selectTask", "args": ["t1"]}},
+    ]
     dom = run_webui(
         tmp_path,
-        routes=[
-            route(
-                "GET",
-                r"^/tasks$",
-                json_={
-                    "tasks": [
-                        task_summary_payload("t1", title="Alpha", depends_on=["t2"]),
-                        task_summary_payload("t2", title="Beta"),
-                        task_summary_payload("t3", title="Gamma"),
-                        task_summary_payload("t4", title="Delta"),
-                    ]
-                },
-            ),
-            route(
-                "PATCH",
-                r"^/tasks/t1$",
-                json_={
-                    "task": task_summary_payload(
-                        "t1", title="Alpha", depends_on=["t2", "t3"]
-                    )
-                },
-            ),
-        ],
-        sequence=[
-            {"op": {"op": "loadTasks"}},
-            {"op": {"op": "selectTask", "args": ["t1"]}},
-            {"op": {"op": "addDep", "args": ["t1", "t3"]}},
-        ],
+        routes=routes,
+        sequence=base + [{"op": {"op": "addDep", "args": ["t1", "t3"]}}],
     )
     patch_calls = [c for c in dom["calls"] if c["method"] == "PATCH"]
     assert patch_calls == [
@@ -3337,8 +3456,17 @@ async def test_add_dep_patches_the_full_depends_on_array(tmp_path: Path) -> None
     assert toast["children"][1]["text"] == "#t1 depends on #t2, #t3"
     # The picker no longer offers t3 — it is now a listed dependency;
     # the untouched t4 remains.
-    values = [o["value"] for o in dom["depAddOptions"]]
-    assert values == ["", "t4"]
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=base
+        + [
+            {"op": {"op": "addDep", "args": ["t1", "t3"]}},
+            {"op": {"op": "openDepPicker"}},
+        ],
+    )
+    assert dom["depPicker"]["visible"] is True
+    assert dom["depPicker"]["options"] == ["t4"]
 
 
 @requires_node
@@ -3347,35 +3475,34 @@ async def test_remove_dep_patches_the_full_depends_on_array(
 ) -> None:
     # Dropping ONE id of ["t2", "t3"]: the PATCH still carries the full
     # remaining array; the summary merge updates the panel.
+    routes = [
+        route(
+            "GET",
+            r"^/tasks$",
+            json_={
+                "tasks": [
+                    task_summary_payload("t1", title="Alpha", depends_on=["t2", "t3"]),
+                    task_summary_payload("t2", title="Beta"),
+                    task_summary_payload("t3", title="Gamma"),
+                ]
+            },
+        ),
+        route(
+            "PATCH",
+            r"^/tasks/t1$",
+            json_={
+                "task": task_summary_payload("t1", title="Alpha", depends_on=["t3"])
+            },
+        ),
+    ]
+    base = [
+        {"op": {"op": "loadTasks"}},
+        {"op": {"op": "selectTask", "args": ["t1"]}},
+    ]
     dom = run_webui(
         tmp_path,
-        routes=[
-            route(
-                "GET",
-                r"^/tasks$",
-                json_={
-                    "tasks": [
-                        task_summary_payload(
-                            "t1", title="Alpha", depends_on=["t2", "t3"]
-                        ),
-                        task_summary_payload("t2", title="Beta"),
-                        task_summary_payload("t3", title="Gamma"),
-                    ]
-                },
-            ),
-            route(
-                "PATCH",
-                r"^/tasks/t1$",
-                json_={
-                    "task": task_summary_payload("t1", title="Alpha", depends_on=["t3"])
-                },
-            ),
-        ],
-        sequence=[
-            {"op": {"op": "loadTasks"}},
-            {"op": {"op": "selectTask", "args": ["t1"]}},
-            {"op": {"op": "removeDep", "args": ["t1", "t2"]}},
-        ],
+        routes=routes,
+        sequence=base + [{"op": {"op": "removeDep", "args": ["t1", "t2"]}}],
     )
     patch_calls = [c for c in dom["calls"] if c["method"] == "PATCH"]
     assert patch_calls == [
@@ -3392,9 +3519,19 @@ async def test_remove_dep_patches_the_full_depends_on_array(
     assert toast["children"][1]["text"] == "#t1 depends on #t3"
     (dep_chip,) = [r for r in dom["deps"]["children"] if r["class"] == "th-dep-chip"]
     assert dep_chip["children"][0]["text"] == "#t3 Gamma"
-    # t2 stopped being a dependency — the picker offers it again.
-    values = [o["value"] for o in dom["depAddOptions"]]
-    assert values == ["", "t2"]
+    # t2 stopped being a dependency — the picker offers it again (the
+    # remove is re-applied in this run, the canned GET still lists the
+    # old depends_on).
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=base
+        + [
+            {"op": {"op": "removeDep", "args": ["t1", "t2"]}},
+            {"op": {"op": "openDepPicker"}},
+        ],
+    )
+    assert dom["depPicker"]["options"] == ["t2"]
 
 
 @requires_node

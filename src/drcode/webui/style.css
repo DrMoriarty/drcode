@@ -722,6 +722,25 @@ body.drc-strip-live #app {
 
 .goal-status { color: var(--muted); }
 
+/* The TUI-parity utility rows of the «Goals» section («→ all goals…»,
+ * «+ add goal»): dim action lines under the tree, no badges — the
+ * click hover matches the goal rows'. */
+.goal-util {
+  display: flex;
+  align-items: center;
+  padding: 0.25rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.goal-util:hover { background: rgba(90, 167, 232, 0.08); }
+
+.goal-util-label {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-style: italic;
+}
+
 /* The nesting indentation: one step per display-tree depth level
  * (deeper levels than the listed ones just reuse the last step). */
 .goal.depth-1 { padding-left: 1.3rem; }

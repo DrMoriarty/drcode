@@ -2278,6 +2278,17 @@
       if (ch) { ch.textContent = collapsed ? "▸" : "▾"; }
     }
 
+    function goalUtilRow(cls, text, op) {
+      /* A TUI-parity utility row of the «Goals» section («→ all
+       * goals…», «+ add goal»): a dim action line, no badges — the
+       * click dispatches through the shared .action walk in the
+       * #goals wiring. */
+      var li = el("li", cls);
+      li.action = { op: op };
+      li.appendChild(el("span", "goal-util-label", text));
+      return li;
+    }
+
     function renderGoals(state) {
       /* The sidebar's «Goals» section: one read-only row per goal of
        * the display tree (title + type/status badges, depth-classes
@@ -2287,7 +2298,14 @@
        * section (the .empty class — no "(no goals)" placeholder row),
        * the collapsed state comes from the session-scoped
        * state.catsCollapsed. Same minimal element surface as every
-       * other renderer here. */
+       * other renderer here.
+       *
+       * Under the tree — the TUI-parity utility rows (the
+       * sidebar_view's "→ all goals…" / "+ add goal" pair): "all
+       * goals" routes to the settings screen's goals tab (the full
+       * registry list), "add goal" opens the same tab focused on the
+       * creation form. The tree rows render first, exactly as
+       * before. */
       if (!goalsEl) { return; }
       while (goalsEl.children.length) {
         goalsEl.removeChild(goalsEl.children[goalsEl.children.length - 1]);
@@ -2309,6 +2327,18 @@
         li.appendChild(el("span", "badge goal-status", g.status || "active"));
         goalsEl.appendChild(li);
       });
+      // The utility rows sit under the tree (the TUI layout: both are
+      // members of the expanded section, below the goal lines) and show
+      // only WITH the tree: an empty registry hides the whole section
+      // (the .empty class above — no placeholder rows), so the rows
+      // would dangle invisibly in the DOM; the TUI gates "→ all
+      // goals…" on a non-empty registry the same way.
+      if (rows.length) {
+        goalsEl.appendChild(
+          goalUtilRow("goal-util goal-open-row", "→ all goals…", "goal-open"));
+        goalsEl.appendChild(
+          goalUtilRow("goal-util goal-add-row", "+ add goal", "goal-add"));
+      }
     }
 
     function renderPrinciples(state) {
@@ -3389,15 +3419,25 @@
     // The sidebar's «Goals» section: read-only rows — a click routes
     // to the settings screen's goals tab (where the editing lives),
     // through the same walk-up-the-.action dispatch as the task ops.
+    // The utility rows share the dispatch: "→ all goals…" carries the
+    // same `goal-open` op as the tree rows (the full registry list),
+    // "+ add goal" carries `goal-add` — the same tab focused on the
+    // creation form's title input (the TUI's GoalScreen add mode).
     var goalsListEl = document.getElementById("goals");
     if (goalsListEl) {
       goalsListEl.addEventListener("click", function (e) {
         var node = e.target;
         while (node && node !== goalsListEl && !node.action) { node = node.parentNode; }
-        if (!node || !node.action || node.action.op !== "goal-open") { return; }
-        if (settingsMod) {
-          settingsMod.setSettingsTab(state, "goals");
-          settingsMod.openSettings(state, rest);
+        if (!node || !node.action) { return; }
+        if (node.action.op !== "goal-open" && node.action.op !== "goal-add") {
+          return;
+        }
+        if (!settingsMod) { return; }
+        settingsMod.setSettingsTab(state, "goals");
+        settingsMod.openSettings(state, rest);
+        if (node.action.op === "goal-add") {
+          var newTitle = document.getElementById("goal-new-title");
+          if (newTitle) { newTitle.focus(); }
         }
       });
     }

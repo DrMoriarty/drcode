@@ -6897,7 +6897,7 @@ async def test_sidebar_renders_queue_and_goals_sections(tmp_path: Path) -> None:
         routes=[route("GET", r"^/goals$", json_={"goals": [nested]})],
     )
     rows = dom["goals"]["children"]
-    assert len(rows) == 2
+    assert len(rows) == 4
     assert rows[0]["class"] == "goal depth-0"
     assert "#g1 Road" in rows[0]["children"][0]["text"]
     assert rows[0]["children"][1]["text"] == "goal"
@@ -6907,6 +6907,15 @@ async def test_sidebar_renders_queue_and_goals_sections(tmp_path: Path) -> None:
     # the rows are read-only click targets, routed to the settings screen
     assert rows[0]["action"] == {"op": "goal-open"}
     assert dom["state"]["goals"][0]["id"] == "g1"
+    # under the tree — the TUI-parity utility rows (both members of the
+    # expanded section, dim action lines): "→ all goals…" carries the
+    # same goal-open op as the tree rows, "+ add goal" carries goal-add.
+    assert rows[2]["class"] == "goal-util goal-open-row"
+    assert rows[2]["children"][0]["text"] == "→ all goals…"
+    assert rows[2]["action"] == {"op": "goal-open"}
+    assert rows[3]["class"] == "goal-util goal-add-row"
+    assert rows[3]["children"][0]["text"] == "+ add goal"
+    assert rows[3]["action"] == {"op": "goal-add"}
 
     # A goals_changed WS frame replaces the tree without a refetch.
     dom = run_webui(
@@ -6919,7 +6928,7 @@ async def test_sidebar_renders_queue_and_goals_sections(tmp_path: Path) -> None:
         routes=[route("GET", r"^/goals$", json_={"goals": [nested]})],
     )
     rows = dom["goals"]["children"]
-    assert len(rows) == 1
+    assert len(rows) == 3
     assert "#g9 New" in rows[0]["children"][0]["text"]
     # no second GET /goals after the frame
     assert len(calls_to(dom, "GET", r"^/goals$")) == 1
@@ -6945,6 +6954,42 @@ async def test_sidebar_goal_click_routes_to_settings_goals_tab(tmp_path: Path) -
     assert dom["settings"]["tabs"]["goals"]["btn"] == "active"
     assert dom["settings"]["tabs"]["goals"]["paneVisible"] is True
     assert calls_to(dom, "GET", r"^/goals$")
+
+
+@requires_node
+async def test_sidebar_goal_utility_rows_route_like_tui(tmp_path: Path) -> None:
+    """The «Goals» section's TUI-parity utility rows: "→ all goals…"
+    opens the settings screen's goals tab (the full registry list —
+    the same destination the tree rows share), "+ add goal" opens the
+    same tab with the focus on the creation form's title input (the
+    GoalScreen add mode)."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"clickIn": {"id": "goals", "op": "goal-open"}},
+        ],
+        routes=settings_routes(),
+    )
+    assert dom["settings"]["visible"] is True
+    assert dom["settings"]["tabs"]["goals"]["paneVisible"] is True
+
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"clickIn": {"id": "goals", "op": "goal-add"}},
+        ],
+        routes=settings_routes(),
+    )
+    assert dom["settings"]["visible"] is True
+    assert dom["settings"]["tabs"]["goals"]["paneVisible"] is True
+    # the creation form is focused, ready for the title (the TUI's add
+    # mode drops the user straight into the input)
+    assert dom["active"]["tag"] == "INPUT"
+    assert dom["active"]["text"] == ""
 
 
 @requires_node
@@ -7126,7 +7171,9 @@ async def test_sidebar_goals_head_toggles_collapse(tmp_path: Path) -> None:
     )
     assert "collapsed" in dom["sideSections"]["goals"].split()
     assert dom["sideSections"]["goalsHead"]["children"][0]["text"] == "▸"
-    assert len(dom["goals"]["children"]) == 1
+    # the tree row + the two TUI-parity utility rows stay in the DOM
+    # (the CSS does the hiding)
+    assert len(dom["goals"]["children"]) == 3
 
 
 def statusbar_payload(**over: Any) -> dict[str, Any]:

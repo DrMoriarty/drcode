@@ -2135,9 +2135,16 @@
           }
         } else if (kind !== "assistant") {
           var head = el("div", "block-head");
-          head.appendChild(
-            el("span", "block-title", block.head || kindLabel(block.kind))
-          );
+          /* System event blocks carry NO title text: the "event" label
+           * read as noise in the timeline (the block's look already
+           * separates it — headless tone, near-invisible border). The
+           * timestamp chip, when present, still fills the head row;
+           * with neither a label nor a clock the row is skipped. */
+          if (kind !== "system") {
+            head.appendChild(
+              el("span", "block-title", block.head || kindLabel(block.kind))
+            );
+          }
           var preview = null;
           if (collapsible) {
             preview = el("span", "block-preview");
@@ -2150,7 +2157,7 @@
             });
           }
           if (block.at) { head.appendChild(el("span", "block-time", block.at)); }
-          root.appendChild(head);
+          if (kind !== "system" || block.at) { root.appendChild(head); }
         }
         body = el("div", "block-text");
         root.appendChild(body);

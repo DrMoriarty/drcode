@@ -421,10 +421,15 @@ body.drc-strip-live #app {
  * they melt into the scroll surface like the thinking blocks (the
  * #timeline dark background, no panel chip) and their head + body sit
  * in the dedicated --system tone — brighter than the machinery grey,
- * still subdued. Head strip (the "event" label + clock chip) is the
- * standard non-collapsible one; no toggle. */
+ * still subdued. No title text in the head strip (the "event" label
+ * is dropped, app.js handle()); a clock chip fills the row when the
+ * event carries a timestamp — no chip, no row at all. No toggle. */
 .block.system {
   background: var(--bg);
+  /* Near-invisible frame: a shade just lighter than --bg (#12141a) but
+   * far darker than --border (#2a3040) — the event block reads as part
+   * of the scroll surface, not a panel chip. */
+  border-color: #1a1d26;
 }
 .block.system > .block-head { color: var(--muted); }
 .block.system > .block-text { color: var(--system); }

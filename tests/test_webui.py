@@ -5612,9 +5612,10 @@ async def test_select_task_shows_history_in_main_timeline(tmp_path: Path) -> Non
 async def test_transcript_system_events_render_in_timeline(tmp_path: Path) -> None:
     # The task's recorded service/lifecycle events (the "events" array
     # of GET /tasks/{id}/messages — Task.events) join the transcript
-    # entries in the history timeline as muted "system" blocks with the
-    # standard head strip (the "event" label + clock chip), interleaved
-    # chronologically with the transcript roles.
+    # entries in the history timeline as muted "system" blocks with a
+    # label-less head strip (clock chip only — the "event" title is
+    # dropped, app.js handle()), interleaved chronologically with the
+    # transcript roles.
     dom = run_webui(
         tmp_path,
         routes=[
@@ -5659,19 +5660,19 @@ async def test_transcript_system_events_render_in_timeline(tmp_path: Path) -> No
     ]
     system = [b for b in blocks if b["class"] == "block system begun finished"]
     assert len(system) == 2
-    # The head strip: the "event" label + the clock-time chip (HH:MM,
+    # The head strip: no title text, only the clock-time chip (HH:MM,
     # the same granularity every other block shows).
-    for block, (label, stamp, text) in zip(
+    for block, (stamp, text) in zip(
         system,
         [
-            ("event", "10:00", "run aborted"),
-            ("event", "10:02", "merge prepared"),
+            ("10:00", "run aborted"),
+            ("10:02", "merge prepared"),
         ],
     ):
         head = block["children"][0]
         assert head["class"] == "block-head"
-        assert head["children"][0]["text"] == label
-        assert head["children"][-1]["text"] == stamp
+        assert [c["class"] for c in head["children"]] == ["block-time"]
+        assert head["children"][0]["text"] == stamp
         assert block["children"][-1]["text"] == text
 
 
@@ -5699,9 +5700,12 @@ async def test_timeline_unknown_entry_role_degrades_not_crashes(
     ]
     # the unknown role renders headless plain text, body intact...
     assert blocks[0]["children"][0]["text"] == "from the future"
-    # ...and the known system entry keeps its "event" head strip.
+    # ...and the known system entry keeps its head strip — label-less
+    # now (the "event" title is dropped), the clock chip is the sole
+    # head child.
     head = blocks[1]["children"][0]
-    assert head["children"][0]["text"] == "event"
+    assert [c["class"] for c in head["children"]] == ["block-time"]
+    assert head["children"][0]["text"] == "10:01"
     assert blocks[1]["children"][-1]["text"] == "a known system entry"
 
 

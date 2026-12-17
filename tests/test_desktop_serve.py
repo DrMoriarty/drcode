@@ -190,7 +190,9 @@ def test_main_serve_mode_loads_webui_url_with_token(
 
     assert rc == 0
     assert created["started"] is True
-    assert created["title"] == app_mod.APP_TITLE
+    # The initial title is passed straight into webview.create_window:
+    # the active tab's project-derived title, not the bare app name.
+    assert created["title"] == "proj — " + app_mod.APP_TITLE
     url = created["url"]
     assert url is not None
     base, query = url.split("?", 1)

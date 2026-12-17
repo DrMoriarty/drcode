@@ -216,6 +216,37 @@ async def test_style_css_served(client: TestClient) -> None:
     assert resp.content_type == "text/css"
 
 
+def test_style_css_timeline_scroll_discipline() -> None:
+    """The #timeline scroll geometry contract (the desktop-shell "no
+    scroll / squashed blocks" bug): scrolling is confined to #timeline,
+    and the .block flex items of its column-flex scroll container must
+    never shrink — with overflow:hidden their automatic minimum size is
+    0, so the flex shrink pass squashes every block flat (content
+    invisible, no usable scrollbar) once the history outgrows the
+    viewport instead of overflowing it. Regression guard: a plain
+    text scan of the real stylesheet, the same file the server ships
+    (a node DOM shim cannot compute flex layout)."""
+    css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
+
+    def rules(selector: str) -> list[str]:
+        out = []
+        start = css.find(selector + " {")
+        while start >= 0:
+            body = css[start + len(selector) + 1 :]
+            out.append(body[: body.index("}")])
+            start = css.find(selector + " {", start + 1)
+        return out
+
+    # The named-scroller discipline of the b10277c fix stays in place.
+    timeline = [r for r in rules("#timeline") if "overflow-y" in r]
+    assert timeline, "no #timeline scroll rule"
+    assert all("overflow-y: auto" in r and "min-height: 0" in r for r in timeline)
+    # ...and the block items opt out of the shrink pass.
+    block = rules(".block")
+    assert block, "no .block rule"
+    assert all("flex-shrink: 0" in r for r in block)
+
+
 async def test_static_without_token_is_401(client: TestClient) -> None:
     # The uniform-guard invariant: no unauthenticated endpoint, static
     # assets included (the client passes the token via the query string).

@@ -273,6 +273,12 @@ body.drc-tb-system #app {
   border-radius: 6px;
   background: var(--panel);
   overflow: hidden;
+  /* A flex item of the scrolling #timeline column must NEVER shrink:
+   * overflow:hidden zeroes its automatic minimum size, so the flex
+   * shrink pass would squash every block flat (content invisible,
+   * "no scroll") once the history outgrows the viewport. Overflow,
+   * not compression, is the contract here. */
+  flex-shrink: 0;
 }
 
 .block-head {

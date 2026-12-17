@@ -241,6 +241,34 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         assert marker in body, marker
 
 
+async def test_index_carries_the_create_panel_in_the_main_area(
+    client: TestClient,
+) -> None:
+    # The create form lives in the MAIN area now (an overlay over the
+    # timeline), the sidebar hosts only the always-available entry
+    # button.
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        'id="task-new-open"',
+        'id="task-create-panel"',
+        'id="task-create-title"',
+        'id="task-create-close"',
+        'id="task-form"',
+        'id="task-text"',
+        'id="task-title"',
+        'id="task-kind"',
+        'id="task-create"',
+    ):
+        assert marker in body, marker
+    # The form is no longer inside the sidebar aside: the panel's
+    # markup must come after the aside closes.
+    aside_end = body.index("</aside>")
+    panel_start = body.index('id="task-create-panel"')
+    assert panel_start > aside_end
+
+
 async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None:
     resp = await client.get("/app.js", params={"token": TOKEN})
     assert resp.status == 200
@@ -515,6 +543,12 @@ const els = {
   "todo-panel": Object.assign(new El("div"), { hidden: true }),
   "todo-title": new El("span"),
   "todo-list": new El("ul"),
+  // the create-task panel (the MAIN area overlay over the timeline):
+  // the sidebar entry button, the panel + its head/close
+  "task-new-open": new El("button"),
+  "task-create-panel": Object.assign(new El("div"), { hidden: true }),
+  "task-create-title": new El("span"),
+  "task-create-close": new El("button"),
   // the task-list filters (search box + status/kind selects + reset)
   "task-filter-text": Object.assign(new El("input"), { value: "" }),
   "task-filter-status": Object.assign(new El("select"), { value: "" }),
@@ -730,7 +764,7 @@ const STATE_OPS = {
   setSettingsTab: true, addSkill: true, removeSkill: true,
   startGoalEdit: true, cancelGoalEdit: true,
   startPrincipleEdit: true, cancelPrincipleEdit: true,
-  closeSettings: true,
+  closeSettings: true, openCreate: true, closeCreate: true,
 };
 // The scenario: either frames-then-ops (the common shape) or one
 // interleaved `sequence` of {frame: …} / {op: …} steps.
@@ -875,6 +909,11 @@ process.stdout.write(JSON.stringify({
     visible: !els["todo-panel"].hidden,
     title: els["todo-title"].textContent,
     list: dump(els["todo-list"]),
+  },
+  create: {
+    visible: !els["task-create-panel"].hidden,
+    title: els["task-create-title"].textContent,
+    newBtnClass: els["task-new-open"].className,
   },
   confirm: {
     visible: !els["confirm-layer"].hidden,
@@ -2336,6 +2375,117 @@ async def test_double_submit_create_form_sends_one_post(tmp_path: Path) -> None:
         }
     ]
     assert dom["state"]["inflight"] == {}
+
+
+@requires_node
+async def test_create_panel_opens_from_sidebar_and_closes(tmp_path: Path) -> None:
+    # The sidebar's "+ new task" button opens the MAIN-area overlay
+    # (state.view = "create", the button carries .active); the × closes
+    # it back to the run view.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadTasks"}},
+            {"click": "task-new-open"},
+        ],
+    )
+    assert dom["create"]["visible"] is True
+    assert dom["state"]["view"] == "create"
+    assert dom["create"]["newBtnClass"] == "active"
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"click": "task-new-open"},
+            {"click": "task-create-close"},
+        ],
+    )
+    assert dom["create"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+    assert dom["create"]["newBtnClass"] == ""
+
+
+@requires_node
+async def test_create_submit_selects_the_created_task(tmp_path: Path) -> None:
+    # A successful submit turns the main area into the created task's
+    # run view: the panel closes, the task is selected (its history
+    # view + todos follow the selection) and the form fields clear.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks$",
+                json_={"task": task_summary_payload("t9", title="New")},
+            ),
+            route("GET", r"^/tasks/t9$", json_={"todos": []}),
+            route("GET", r"^/tasks/t9/messages$", json_={"messages": []}),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"click": "task-new-open"},
+            {"set": {"id": "task-text", "value": "do a thing"}},
+            {"submit": "task-form"},
+            {"wait": 50},
+        ],
+    )
+    assert dom["create"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+    assert dom["state"]["selected"] == "t9"
+    assert dom["state"]["viewTask"] == "t9"
+    assert dom["create"]["newBtnClass"] == ""
+    # The draft clears only on success (a failed create keeps it) —
+    # asserted through the recorded POST body.
+    create_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert create_calls == [
+        {
+            "method": "POST",
+            "path": "/tasks",
+            "body": {"text": "do a thing", "kind": "feature"},
+        }
+    ]
+
+
+@requires_node
+async def test_selecting_a_task_collapses_the_create_panel(tmp_path: Path) -> None:
+    # Clicking a task in the sidebar while the create panel is open
+    # collapses the panel — the main area becomes that task's view.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openCreate"}},
+            {"clickRow": "select"},
+        ],
+    )
+    assert dom["create"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+    assert dom["state"]["selected"] == "t1"
 
 
 @requires_node

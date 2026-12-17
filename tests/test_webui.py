@@ -2070,6 +2070,73 @@ async def test_block_lifecycle_renders_reasoning_stream(tmp_path: Path) -> None:
 
 
 @requires_node
+async def test_open_thinking_block_does_not_render_preview(tmp_path: Path) -> None:
+    """The open/collapsed preview contract of a collapsible block: a
+    COLLAPSED block carries the one-line preview in its head; an OPEN
+    block renders the full text in its body and the preview node must
+    be EMPTY (the head row stays visible in both states, so a filled
+    preview shows the same content twice — the earlier CSS-only fix
+    missed because its selector assumed a direct .block child, while
+    the span lives inside .block-head). Toggling back restores the
+    preview."""
+    frames = [
+        frame("view_reset", task="t1", epoch=2),
+        frame(
+            "block_new",
+            task="t1",
+            epoch=2,
+            block="b7",
+            kind="reasoning",
+            at="2026-12-16T10:00:00+00:00",
+        ),
+        frame("block_append", task="t1", epoch=2, block="b7", text="thinking"),
+        frame("block_finish", task="t1", epoch=2, block="b7"),
+    ]
+
+    def preview_of(article: dict[str, Any]) -> dict[str, Any]:
+        head = article["children"][0]
+        assert head["class"] == "block-head"
+        return head["children"][1]
+
+    # One click opens the block: the class flips to .open, the preview
+    # empties, the body keeps the full text.
+    dom = run_webui(
+        tmp_path,
+        sequence=[{"frame": f} for f in frames] + [{"clickBlock": "reasoning"}],
+    )
+    (article,) = blocks_of(dom)
+    assert "open" in article["class"].split()
+    preview = preview_of(article)
+    assert preview["class"] == "block-preview"
+    assert preview["text"] == ""
+    assert article["children"][1]["text"] == "thinking"
+
+    # A second click collapses again: the preview is refilled.
+    dom = run_webui(
+        tmp_path,
+        sequence=[{"frame": f} for f in frames]
+        + [{"clickBlock": "reasoning"}, {"clickBlock": "reasoning"}],
+    )
+    (article,) = blocks_of(dom)
+    assert "collapsed" in article["class"].split()
+    assert preview_of(article)["text"] == "thinking"
+
+
+def test_style_css_open_block_hides_preview() -> None:
+    """The stylesheet backstop for the open-block preview: the hiding
+    rule must match the ACTUAL DOM shape — the preview span lives
+    inside .block-head, so a DESCENDANT selector is required (the
+    earlier `.block.open > .block-preview` direct-child form never
+    matched and the preview stayed visible in open blocks)."""
+    css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
+    rules = css_rules(css, ".block.open .block-preview")
+    assert rules, "no .block.open preview-hiding rule"
+    assert all("display: none" in r for r in rules)
+    # the never-matching direct-child form must not come back
+    assert not css_rules(css, ".block.open > .block-preview")
+
+
+@requires_node
 async def test_tool_call_block_is_one_frame(tmp_path: Path) -> None:
     dom = run_webui(
         tmp_path,
@@ -2123,7 +2190,9 @@ async def test_collapsible_blocks_toggle_and_survive_live_updates(
     # the OTHER block keeps its own collapsed state
     assert tool["class"] == "block tool_call collapsible collapsed"
 
-    # a live append does not reset the toggle, the preview follows the text
+    # a live append does not reset the toggle; while OPEN the preview
+    # stays EMPTY (the full text lives in the body — the head row is
+    # visible in both states, a filled preview would show it twice)
     dom = run_webui(
         tmp_path,
         sequence=[
@@ -2139,6 +2208,24 @@ async def test_collapsible_blocks_toggle_and_survive_live_updates(
     reasoning, tool = blocks_of(dom)
     assert reasoning["class"] == "block reasoning collapsible open"
     assert tool["class"] == "block tool_call collapsible collapsed"
+    preview = reasoning["children"][0]["children"][1]
+    assert preview["text"] == ""
+    assert reasoning["children"][1]["text"] == "let me look more"
+
+    # while COLLAPSED the preview follows the streamed text
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            *[{"frame": f} for f in frames],
+            {
+                "frame": frame(
+                    "block_append", task="t1", epoch=1, block="b1", text=" more"
+                )
+            },
+        ],
+    )
+    reasoning, tool = blocks_of(dom)
+    assert reasoning["class"] == "block reasoning collapsible collapsed"
     preview = reasoning["children"][0]["children"][1]
     assert preview["text"] == "let me look more"
 
@@ -4915,7 +5002,9 @@ async def test_history_block_toggle_survives_timeline_rebuild(
     assert reasoning[0]["class"] == "block reasoning begun finished collapsible open"
     title, preview, stamp = reasoning[0]["children"][0]["children"]
     assert title["text"] == "thinking"
-    assert preview["text"] == "let me look"
+    # the block is OPEN: the preview stays empty (the full text lives
+    # in the body — the head row is visible in both states)
+    assert preview["text"] == ""
     # the timestamp sits in its own right-edge span
     assert stamp["class"] == "block-time"
     assert stamp["text"] == "10:01"

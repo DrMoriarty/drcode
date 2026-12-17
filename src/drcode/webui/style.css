@@ -375,7 +375,12 @@ body.drc-strip-live #app {
 }
 
 /* Collapsible blocks (thinking / tool calling): collapsed by default,
- * a head click toggles (app.js stamps .open/.collapsed on the block). */
+ * a head click toggles (app.js stamps .open/.collapsed on the block).
+ * The preview span lives INSIDE .block-head (not a direct child of
+ * .block), so the open-state hiding must be a DESCENDANT selector —
+ * the earlier direct-child form (`>`) never matched and the preview
+ * stayed visible in open blocks. app.js also empties the preview text
+ * when open; the rule is the stylesheet-side backstop. */
 .block.collapsible > .block-head { cursor: pointer; user-select: none; }
 .block-preview {
   flex: 1;
@@ -386,7 +391,7 @@ body.drc-strip-live #app {
   text-transform: none;
   letter-spacing: normal;
 }
-.block.open > .block-preview { display: none; }
+.block.open .block-preview { display: none; }
 .block.collapsed > .block-text { display: none; }
 
 /* Thinking blocks melt into the scroll surface: their background is

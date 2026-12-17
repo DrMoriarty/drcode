@@ -251,6 +251,18 @@
     return line;
   }
 
+  function syncPreview(block, node) {
+    /* The preview text lives in the DOM only while the block is
+     * COLLAPSED: an open block shows the full text in its body, and
+     * the head row stays visible in both states — a filled preview
+     * node would render the same content twice. Called on every
+     * open/collapsed restamp (creation, head click, paint,
+     * setText, renderTimeline). */
+    if (node) {
+      node.textContent = blockOpen[block.id] ? "" : blockPreview(block);
+    }
+  }
+
   // -- state (frame reducer) ---------------------------------------------------
 
   function createState(dom) {
@@ -2061,12 +2073,13 @@
           );
           var preview = null;
           if (collapsible) {
-            preview = el("span", "block-preview", blockPreview(block));
+            preview = el("span", "block-preview");
+            syncPreview(block, preview);
             head.appendChild(preview);
             head.addEventListener("click", function () {
               blockOpen[block.id] = !blockOpen[block.id];
               root.className = blockClass(block);
-              preview.textContent = blockPreview(block);
+              syncPreview(block, preview);
             });
           }
           if (block.at) { head.appendChild(el("span", "block-time", block.at)); }
@@ -2836,19 +2849,24 @@
           }
           var hd = handle(b);
           hd.root.className = blockClass(b);
+          syncPreview(b, hd.preview);
           hd.body.textContent = b.text;
         });
         if (pinned) { timelinePinToBottom(); }
       },
       addBlock: function (block) { withTimelinePin(function () { handle(block); }); },
       paint: function (block) {
-        withTimelinePin(function () { handle(block).root.className = blockClass(block); });
+        withTimelinePin(function () {
+          var hd = handle(block);
+          hd.root.className = blockClass(block);
+          syncPreview(block, hd.preview);
+        });
       },
       setText: function (block) {
         withTimelinePin(function () {
           var hd = handle(block);
           hd.body.textContent = block.text;
-          if (hd.preview) { hd.preview.textContent = blockPreview(block); }
+          syncPreview(block, hd.preview);
         });
       },
       setConn: function (state) {

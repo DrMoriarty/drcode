@@ -362,7 +362,17 @@ body.drc-tb-system #app {
 .block.open > .block-preview { display: none; }
 .block.collapsed > .block-text { display: none; }
 
-.block.reasoning > .block-head { color: var(--reasoning); }
+/* Thinking blocks melt into the scroll surface: their background is
+ * the #timeline dark background (inherited from body's --bg, not the
+ * .block --panel chip), and head + body text stay in the muted grey —
+ * the reasoning stream reads as ambient narration, not a message chip.
+ * Toggle behavior is untouched (head click stamps .open/.collapsed;
+ * an open block hides its one-line preview). */
+.block.reasoning {
+  background: var(--bg);
+}
+.block.reasoning > .block-head { color: var(--muted); }
+.block.reasoning > .block-text { color: var(--muted); }
 .block.tool_call > .block-head { color: var(--tool); }
 
 .block-text {

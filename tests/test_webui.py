@@ -342,6 +342,33 @@ def test_style_css_user_block_keeps_frame_no_head_rule() -> None:
     assert not css_rules(css, ".block.user > .block-head")
 
 
+def test_style_css_reasoning_block_melts_into_timeline() -> None:
+    """The thinking block recolors to match the scroll surface: its
+    background is the #timeline dark background (--bg, not the .block
+    --panel chip) and its head + body text use the muted grey — no
+    var(--reasoning) head color left. Toggle mechanics (collapsible
+    head click, .open hides the preview) are verified elsewhere; this
+    is a plain scan of the real stylesheet the server ships."""
+    css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
+
+    override = css_rules(css, ".block.reasoning")
+    assert override, "no .block.reasoning recolor override"
+    assert all("background: var(--bg)" in r for r in override)
+    for selector in (
+        ".block.reasoning > .block-head",
+        ".block.reasoning > .block-text",
+    ):
+        rules = css_rules(css, selector)
+        assert rules, f"no {selector} color rule"
+        assert all("color: var(--muted)" in r for r in rules)
+    # the reasoning accent survives only where it is not the timeline
+    # block head color (activity feed edges, testing status, …)
+    head_rules = css_rules(css, ".block.reasoning > .block-head") + [
+        r for r in css_rules(css, ".block.reasoning") if "block-head" in r
+    ]
+    assert all("var(--reasoning)" not in r for r in head_rules)
+
+
 async def test_static_without_token_is_401(client: TestClient) -> None:
     # The uniform-guard invariant: no unauthenticated endpoint, static
     # assets included (the client passes the token via the query string).

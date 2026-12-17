@@ -60,14 +60,6 @@
       <div id="goals-head" class="side-sec-head">Goals</div>
       <ul id="goals" aria-label="goals tree list"></ul>
     </section>
-    <div id="task-deps" aria-label="selected task dependencies">
-      <div id="task-deps-head">dependencies</div>
-      <ul id="task-deps-list"></ul>
-      <div class="dep-add-row">
-        <select id="task-dep-add" aria-label="add dependency"></select>
-        <button id="task-dep-add-btn" type="button">add</button>
-      </div>
-    </div>
     <div id="activity-panel" hidden aria-label="selected task activity">
       <div id="activity-head">
         <span id="activity-title">activity</span>
@@ -88,6 +80,18 @@
           <span id="todo-title">todos</span>
         </div>
         <ul id="todo-list"></ul>
+      </div>
+      <!-- The selected task's dependency editor lives in the MAIN area
+           too (a second side column next to the history timeline,
+           never in the sidebar): the same rows + add-picker as before,
+           same element ids. -->
+      <div id="task-deps" aria-label="selected task dependencies">
+        <div id="task-deps-head">dependencies</div>
+        <ul id="task-deps-list"></ul>
+        <div class="dep-add-row">
+          <select id="task-dep-add" aria-label="add dependency"></select>
+          <button id="task-dep-add-btn" type="button">add</button>
+        </div>
       </div>
     </div>
     <form id="task-input-row">
@@ -128,6 +132,18 @@
           <option value="goal">goal</option>
           <option value="milestone">milestone</option>
         </select>
+      </div>
+      <!-- The dependency picker of the NOT-YET-CREATED task: the
+           selected ids ride the POST /tasks payload (`depends_on` at
+           creation is the overlap-prevention contract of the
+           endpoint). -->
+      <div id="task-create-deps" aria-label="new task dependencies">
+        <div id="task-create-deps-head">dependencies</div>
+        <ul id="task-create-deps-list"></ul>
+        <div class="dep-add-row">
+          <select id="task-create-dep-add" aria-label="new task dependency"></select>
+          <button id="task-create-dep-add-btn" type="button">add</button>
+        </div>
       </div>
       <button id="task-create" type="submit">Create task</button>
     </form>

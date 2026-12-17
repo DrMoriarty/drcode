@@ -573,15 +573,25 @@ html, body {
 
 /* -- deps editor of the SELECTED task ------------------------------------------ */
 
-/* Same show/hide discipline as #task-input-row: the block appears only
-   while a task is selected. */
+/* A side column INSIDE the main area (a sibling of the scrolling
+ * #timeline and the #todo-panel under #main-row), not a sidebar block.
+ * Same show/hide discipline as before the move: the .active class is
+ * the single switch, driven by renderDeps (on while a task is
+ * selected; an empty dependency list shows the empty state, not a
+ * hide). */
 #task-deps {
   display: none;
-  border-top: 1px solid var(--border);
+  flex: 0 0 13rem;
+  width: 13rem;
+  min-width: 0;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--panel);
   padding: 0.6rem;
+  overflow-y: auto;
 }
 
-#task-deps.active { display: block; }
+#task-deps.active { display: flex; }
 
 #task-deps-head {
   font-size: 0.72rem;
@@ -653,6 +663,60 @@ html, body {
 }
 
 #task-dep-add-btn:hover { color: var(--text); border-color: var(--accent); }
+
+/* -- deps picker of the CREATE panel --------------------------------------------- */
+
+/* A plain form block inside #task-form (between the kind row and the
+ * submit button): the local selection list + the add-picker — the
+ * ids ride the POST /tasks payload as `depends_on`. Reuses the
+ * .dep-row / .dep-remove / .dep-empty row styles of the selected-task
+ * editor above. */
+#task-create-deps {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+#task-create-deps-head {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 0.3rem;
+}
+
+#task-create-deps-list {
+  list-style: none;
+  margin: 0 0 0.4rem;
+  padding: 0;
+}
+
+#task-create-dep-add {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.25rem 0.4rem;
+  font: inherit;
+  font-size: 0.75rem;
+}
+
+#task-create-dep-add-btn {
+  flex: 0 0 auto;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+}
+
+#task-create-dep-add-btn:hover { color: var(--text); border-color: var(--accent); }
 
 /* -- todo panel: the selected task's read-only checklist ------------------------- */
 

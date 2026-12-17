@@ -49,7 +49,12 @@
  *     addDep / removeDep wrappers computing the FULL depends_on array
  *     from the merged summary before the PATCH) — the REST control
  *     layer, transport-injected (browser wiring passes fetchTransport,
- *     the tests a canned mock);
+ *     the tests a canned mock). The SELECTED task's dependency editor
+ *     (renderDeps) lives in the MAIN area — a second side column next
+ *     to the history timeline (#main-row), never in the sidebar; the
+ *     CREATE panel carries its own client-side picker (renderCreateDeps
+ *     over state.createDeps) whose selection rides the POST /tasks
+ *     payload as `depends_on`;
  *   browserDom() — the real-DOM adapter (including the confirm-dialog
  *     layer of index.html, with the modal's focus discipline);
  *   askConfirm / confirmResolve — the client-side confirm gate over the
@@ -237,8 +242,11 @@
       // -- the create-task panel (the MAIN area overlay) --
       // The routing key is state.view ("run" | "merge" | "settings" |
       // "create"), shared with the merge/settings screens — opening
-      // one collapses the others.
+      // one collapses the others. createDeps: the dependency ids
+      // picked BEFORE the POST /tasks (the form's local selection,
+      // sent as the `depends_on` field and cleared on success/open).
       view: "run",
+      createDeps: [],
     };
     if (mergeMod) { mergeMod.initMergeState(state); }
     if (settingsMod) { settingsMod.initSettingsState(state); }
@@ -506,6 +514,9 @@
   }
 
   function openCreate(state) {
+    // Every open starts the dependency selection from scratch: the
+    // panel is a fresh task, not a resumable draft.
+    state.createDeps = [];
     state.view = "create";
     return renderOverlays(state);
   }
@@ -1372,6 +1383,8 @@
     var depsEl = document.getElementById("task-deps");
     var depsListEl = document.getElementById("task-deps-list");
     var depAddEl = document.getElementById("task-dep-add");
+    var createDepsListEl = document.getElementById("task-create-deps-list");
+    var createDepAddEl = document.getElementById("task-create-dep-add");
     var confirmLayerEl = document.getElementById("confirm-layer");
     var confirmTextEl = document.getElementById("confirm-text");
     var confirmOkEl = document.getElementById("confirm-ok");
@@ -1469,6 +1482,57 @@
       }
     }
 
+    function renderCreateDeps(state) {
+      /* The create panel's dependency picker: the local selection list
+       * (state.createDeps — ids chosen BEFORE the POST /tasks, one row
+       * per id with a × remove button) plus an add-picker over the
+       * already-loaded task list (the picked ids excluded). Rendered
+       * on view switches (renderCreate) and task-list updates
+       * (renderTasks) — the options always mirror the freshest list.
+       * Same minimal element surface as every other renderer here. */
+      if (createDepsListEl) {
+        while (createDepsListEl.children.length) {
+          createDepsListEl.removeChild(
+            createDepsListEl.children[createDepsListEl.children.length - 1]
+          );
+        }
+        var picked = state.createDeps || [];
+        if (!picked.length) {
+          createDepsListEl.appendChild(
+            el("li", "dep-empty", "(no dependencies)")
+          );
+        }
+        picked.forEach(function (dep) {
+          var depTask = state.tasksById[dep];
+          var row = el("li", "dep-row");
+          row.appendChild(el("span", "dep-label",
+            "#" + dep + (depTask && depTask.title ? " " + depTask.title : "")));
+          var btn = el("button", "task-op dep-remove", "×");
+          btn.action = { op: "create-dep-remove", dep: dep };
+          row.appendChild(btn);
+          createDepsListEl.appendChild(row);
+        });
+      }
+      if (createDepAddEl) {
+        while (createDepAddEl.children.length) {
+          createDepAddEl.removeChild(
+            createDepAddEl.children[createDepAddEl.children.length - 1]
+          );
+        }
+        var placeholder = el("option", "", "add dependency…");
+        placeholder.value = "";
+        createDepAddEl.appendChild(placeholder);
+        var chosen = state.createDeps || [];
+        state.tasks.forEach(function (c) {
+          if (chosen.indexOf(c.id) >= 0) { return; }
+          var opt = el("option", "",
+            "#" + c.id + " " + (c.title || "(untitled)"));
+          opt.value = c.id;
+          createDepAddEl.appendChild(opt);
+        });
+      }
+    }
+
     function goalRows(nodes, depth, out) {
       /* The display tree → flat rows with their nesting depth (the
        * same walk settings.js's flattenGoals does for the editable
@@ -1549,6 +1613,7 @@
         inputRowEl.className = state.selected ? "active" : "";
       }
       renderDeps(state);
+      renderCreateDeps(state);
     }
 
     var ACT_ROLE_LABEL = {
@@ -1746,14 +1811,18 @@
       renderGoals: renderGoals,
       renderActivity: renderActivity,
       renderTodos: renderTodos,
+      renderCreateDeps: renderCreateDeps,
       renderCreate: function (state) {
         /* The create-task overlay: shown only while state.view is
          * "create" (the merge/settings renderers own the other views).
-         * The sidebar entry button carries the .active state. */
+         * The sidebar entry button carries the .active state. The
+         * panel's dependency picker re-renders with the overlay (the
+         * fresh open has cleared the selection). */
         if (createPanelEl) { createPanelEl.hidden = state.view !== "create"; }
         if (newOpenBtnEl) {
           newOpenBtnEl.className = state.view === "create" ? "active" : "";
         }
+        renderCreateDeps(state);
       },
       renderMerge: function (state) {
         if (mergeAdapter) { mergeAdapter.renderMerge(state); }
@@ -1854,18 +1923,26 @@
         var fields = { text: text };
         if (titleEl && titleEl.value.trim()) { fields.title = titleEl.value.trim(); }
         if (kindEl && kindEl.value) { fields.kind = kindEl.value; }
+        // The pre-submit dependency selection rides the POST (the
+        // endpoint's overlap-prevention contract: `depends_on` at
+        // creation). An empty selection sends nothing (the server
+        // defaults to []).
+        if (state.createDeps && state.createDeps.length) {
+          fields.depends_on = state.createDeps.slice();
+        }
         // The success path turns the main area into the created task's
         // run view: close the panel, select the task (the reducer
         // switches the timeline to its history + live stream and the
         // bottom input row follows the selection). A null result (the
         // in-flight guard refused a double submit, or the POST failed)
-        // leaves the panel open.
+        // leaves the panel open — and the dependency selection intact.
         createTask(state, rest, fields).then(function (created) {
           if (created) {
             closeCreate(state);
             selectTask(state, created.id);
             if (textEl) { textEl.value = ""; }
             if (titleEl) { titleEl.value = ""; }
+            state.createDeps = [];
           }
         });
       });
@@ -1973,6 +2050,44 @@
           addDep(state, rest, state.selected, depAddSel.value);
           depAddSel.value = "";
         }
+      });
+    }
+    // The create panel's dependency picker: purely CLIENT-side state
+    // (state.createDeps) until the form is submitted — add pushes the
+    // picker's current value, the rows' × buttons drop one id, and the
+    // whole selection rides the POST /tasks payload as `depends_on`.
+    var createDepAddBtn = document.getElementById("task-create-dep-add-btn");
+    var createDepAddSel = document.getElementById("task-create-dep-add");
+    var createDepsListWireEl = document.getElementById("task-create-deps-list");
+    if (createDepAddBtn && createDepAddSel) {
+      createDepAddBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (!createDepAddSel.value) { return; }
+        if (!state.createDeps) { state.createDeps = []; }
+        if (state.createDeps.indexOf(createDepAddSel.value) < 0) {
+          state.createDeps.push(createDepAddSel.value);
+          state.dom.renderCreateDeps(state);
+        }
+        createDepAddSel.value = "";
+      });
+    }
+    if (createDepsListWireEl) {
+      // The remove delegation sits on the LIST element (the rows'
+      // parent — the same discipline as #tasks): the walk-up-the-.action
+      // dispatch from e.target.
+      createDepsListWireEl.addEventListener("click", function (e) {
+        var node = e.target;
+        while (node && node !== createDepsListWireEl && !node.action) {
+          node = node.parentNode;
+        }
+        if (!node || !node.action || node.action.op !== "create-dep-remove") {
+          return;
+        }
+        if (!state.createDeps) { return; }
+        state.createDeps = state.createDeps.filter(function (d) {
+          return d !== node.action.dep;
+        });
+        state.dom.renderCreateDeps(state);
       });
     }
     // The sidebar's «Goals» section: read-only rows — a click routes

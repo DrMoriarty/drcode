@@ -276,6 +276,24 @@ async def test_index_carries_the_create_panel_in_the_main_area(
     assert panel_start > aside_end
 
 
+async def test_index_deps_editor_lives_in_the_main_area(client: TestClient) -> None:
+    # The selected task's dependency editor is a MAIN-area panel (a
+    # sibling of the todo panel under #main-row), NOT a sidebar block —
+    # its markup must come after the aside closes.
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        'id="task-deps"',
+        'id="task-deps-list"',
+        'id="task-dep-add"',
+        'id="task-dep-add-btn"',
+    ):
+        assert marker in body, marker
+    aside_end = body.index("</aside>")
+    assert body.index('id="task-deps"') > aside_end
+
+
 async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None:
     resp = await client.get("/app.js", params={"token": TOKEN})
     assert resp.status == 200
@@ -558,6 +576,12 @@ const els = {
   "task-create-panel": Object.assign(new El("div"), { hidden: true }),
   "task-create-title": new El("span"),
   "task-create-close": new El("button"),
+  // the create panel's dependency picker (the client-side pre-submit
+  // selection; rides the POST /tasks payload as depends_on)
+  "task-create-deps": new El("div"),
+  "task-create-deps-list": new El("ul"),
+  "task-create-dep-add": Object.assign(new El("select"), { value: "" }),
+  "task-create-dep-add-btn": new El("button"),
   // the task-list filters (search box + status/kind selects + reset)
   "task-filter-text": Object.assign(new El("input"), { value: "" }),
   "task-filter-status": Object.assign(new El("select"), { value: "" }),
@@ -910,6 +934,8 @@ process.stdout.write(JSON.stringify({
   depsVisible: els["task-deps"].className,
   deps: dump(els["task-deps-list"]),
   depAddOptions: dump(els["task-dep-add"]).children,
+  createDeps: dump(els["task-create-deps-list"]),
+  createDepAddOptions: dump(els["task-create-dep-add"]).children,
   activity: {
     visible: !els["activity-panel"].hidden,
     title: els["activity-title"].textContent,
@@ -1032,6 +1058,7 @@ process.stdout.write(JSON.stringify({
     activityEntries: st.activityEntries || [],
     todosTask: st.todosTask || null,
     todos: st.todos || [],
+    createDeps: st.createDeps || [],
     goals: st.goals || [],
     viewTask: st.viewTask || null,
     transcript: st.transcript || [],
@@ -2470,6 +2497,117 @@ async def test_create_submit_selects_the_created_task(tmp_path: Path) -> None:
             "body": {"text": "do a thing", "kind": "feature"},
         }
     ]
+
+
+@requires_node
+async def test_create_panel_deps_ride_the_post_payload(tmp_path: Path) -> None:
+    # The create panel's dependency picker: add two ids, drop one via
+    # the row's × button, submit — the POST /tasks body carries the
+    # REMAINING selection as `depends_on` (the endpoint's
+    # overlap-prevention contract), and a success clears the picker.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha"),
+                        task_summary_payload("t2", title="Beta"),
+                    ]
+                },
+            ),
+            route(
+                "POST",
+                r"^/tasks$",
+                status=201,
+                json_={
+                    "task": task_summary_payload("t9", "With deps", depends_on=["t2"])
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadTasks"}},
+            {"click": "task-new-open"},
+            {"filter": {"id": "task-create-dep-add", "value": "t1"}},
+            {"click": "task-create-dep-add-btn"},
+            {"filter": {"id": "task-create-dep-add", "value": "t2"}},
+            {"click": "task-create-dep-add-btn"},
+            {"clickIn": {"id": "task-create-deps-list", "op": "create-dep-remove"}},
+            {"set": {"id": "task-text", "value": "do a thing"}},
+            {"submit": "task-form"},
+            {"wait": 50},
+        ],
+    )
+    create_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert create_calls == [
+        {
+            "method": "POST",
+            "path": "/tasks",
+            "body": {"text": "do a thing", "kind": "feature", "depends_on": ["t2"]},
+        }
+    ]
+    # The picker cleared on success (fresh open starts from scratch).
+    assert dom["state"]["createDeps"] == []
+
+
+@requires_node
+async def test_create_panel_dep_picker_excludes_picked_ids(tmp_path: Path) -> None:
+    # The picker's options mirror the loaded list minus the already
+    # picked ids; the picked rows render with the remove action stamps.
+    # An empty selection renders the explicit empty-state row.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha"),
+                        task_summary_payload("t2", title="Beta"),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "openCreate"}},
+            {"filter": {"id": "task-create-dep-add", "value": "t2"}},
+            {"click": "task-create-dep-add-btn"},
+        ],
+    )
+    (row,) = dom["createDeps"]["children"]
+    assert row["class"] == "dep-row"
+    label, btn = row["children"]
+    assert label["class"] == "dep-label"
+    assert label["text"] == "#t2 Beta"
+    assert btn["class"] == "task-op dep-remove"
+    assert btn["action"] == {"op": "create-dep-remove", "dep": "t2"}
+    placeholder, t1_opt = dom["createDepAddOptions"]
+    assert placeholder["value"] == ""
+    # t2 is picked (excluded from the picker); the untouched t1 remains.
+    assert t1_opt["value"] == "t1"
+    # A fresh open resets the selection (an empty list again).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            )
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "openCreate"}},
+        ],
+    )
+    (row,) = dom["createDeps"]["children"]
+    assert row["class"] == "dep-empty"
 
 
 @requires_node

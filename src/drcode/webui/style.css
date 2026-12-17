@@ -155,10 +155,12 @@ body.drc-tb-system #app {
 
 #drc-tabs.drc-tb-custom {
   /* Title-bar height on macOS, plus the traffic-light inset on the
-   * left (~78px: close/mitigate/zoom end around x≈70). */
+   * left: the close/minimize/zoom cluster ends around x≈66–70, so
+   * 72px (4.5rem) clears it with a couple of px to spare — the tab's
+   * own 0.75rem left padding keeps its label off the buttons. */
   height: 2.375rem;
   padding-top: 0;
-  padding-left: 5rem;
+  padding-left: 4.5rem;
   align-items: center;
 }
 

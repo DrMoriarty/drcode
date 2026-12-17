@@ -355,6 +355,62 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+#: The first-prompt snippet cap of the task-search row (the same ~200
+#: chars the TUI Ctrl-F dialog shows, see tui/search_dialog._PROMPT_CAP).
+_FIRST_PROMPT_CAP = 200
+#: The error-marker cap (tui/search_dialog._ERROR_CAP).
+_LAST_ERROR_CAP = 50
+#: The coarse keyword filter over service-event texts that marks one as
+#: error-looking (shared semantics with task_search._ERROR_EVENT_HINTS).
+_ERROR_EVENT_HINTS = (
+    "fail",
+    "error",
+    "ошибк",
+    "прерван",
+    "не удал",
+    "aborted",
+)
+
+
+def _first_prompt_summary(task: Task) -> str:
+    """The flattened, hard-capped beginning of the task's initial user
+    input (the search-dialog snippet). The cheap source is the metadata
+    skeleton's stored prompts (never the megabyte transcript); a task
+    never run falls back to its first queued pending_input text."""
+    skeleton = task.skeleton if isinstance(task.skeleton, dict) else {}
+    prompts = skeleton.get("prompts")
+    text = ""
+    if isinstance(prompts, list) and prompts:
+        text = str(prompts[0])
+    else:
+        for entry in task.pending_input or []:
+            candidate = getattr(entry, "text", None)
+            if isinstance(candidate, str) and candidate.strip():
+                text = candidate
+                break
+    flat = " ".join(text.split())
+    if len(flat) > _FIRST_PROMPT_CAP:
+        flat = flat[:_FIRST_PROMPT_CAP] + "…"
+    return flat
+
+
+def _last_error_summary(task: Task) -> str:
+    """The flattened, capped text of the LAST error-looking service
+    event, or "" when the log holds none (the search-dialog error
+    marker; the same coarse keyword filter as task_search)."""
+    for event in reversed(task.events or []):
+        text = getattr(event, "text", None)
+        if not isinstance(text, str):
+            continue
+        low = text.lower()
+        if any(hint in low for hint in _ERROR_EVENT_HINTS):
+            flat = " ".join(text.split())
+            if len(flat) > _LAST_ERROR_CAP:
+                flat = flat[:_LAST_ERROR_CAP] + "…"
+            return flat
+    return ""
+
+
 def task_summary(task: Task, manager: TaskManager) -> dict[str, Any]:
     """The compact JSON projection of one task (the list surface). The
     detail surface reuses the MCP `get_task` payload wholesale."""
@@ -390,6 +446,16 @@ def task_summary(task: Task, manager: TaskManager) -> dict[str, Any]:
         "isolation_pinned": task.isolation_pinned,
         "pending_input_count": len(task.pending_input),
         "has_clarification": task.clarification is not None,
+        # The task-search-dialog fields (the web client's Ctrl-F-like
+        # modal renders the same per-row info as the TUI search dialog):
+        # the completion stamp (the row's date prefers it over the
+        # creation one), the first-prompt snippet, the hook-merge-failed
+        # marker and the last error-looking service event. Plain additive
+        # keys — older clients ignore them, so no current consumer breaks.
+        "completed_at": _iso(task.completed_at),
+        "first_prompt": _first_prompt_summary(task),
+        "hook_merge_failed": task.hook_merge_failed,
+        "last_error": _last_error_summary(task),
     }
 
 

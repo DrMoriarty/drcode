@@ -82,6 +82,23 @@ Four layers are verified:
   superseded selection is discarded by the request ordinal. No
   interactive toggle: the agent owns the list.
 
+- **Task-search dialog (the magnifier button's modal)** — the sidebar
+  carries no inline filter block anymore: one icon button opens the
+  ``#task-search-modal`` (the shared ``.modal-backdrop``/``.modal-box``
+  chrome), holding the text box (a client-side substring over
+  ``#id``/title/first-prompt, per keystroke), the kind select (the
+  ``GET /tasks?kind=`` refetch) and a scrollable results list rendering
+  the SAME per-row info as the TUI Ctrl-F dialog (``#id``,
+  ``[status/kind]``, the ❌/unfinished/merge-failed/error markers, the
+  completion-or-creation date, the ~200-char first-prompt snippet — fed
+  by the additive ``first_prompt`` / ``hook_merge_failed`` /
+  ``last_error`` / ``completed_at`` keys of ``task_summary``). The
+  engine is the unchanged filter state (``setTaskFilter`` /
+  ``taskMatchesFilters`` / ``visibleTasks``): the sidebar filters in
+  parallel while the dialog is open, a row click selects the task and
+  closes the dialog, and ANY close (row pick, ×, backdrop) clears the
+  filters — a closed dialog never leaves the sidebar silently filtered.
+
 - **Merge screen (M3, ``webui/merge.js``)** — the HTTP counterpart of
   the TUI merge screens over the W7+M2 merge API: a per-task row button
   routes to the screen (``openMerge``), the snapshot + file list render
@@ -430,11 +447,17 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-deps-list"',
         'id="task-dep-add"',
         'id="task-dep-add-btn"',
-        # the task-list filters (search + kind + reset; the status
-        # dimension is the category grouping, there is no status select)
+        # the task-search dialog (the magnifier button + the modal that
+        # hosts the filter controls; the old inline #task-filters block
+        # is gone)
+        'id="task-search-open"',
+        'id="task-search-modal"',
+        'id="task-search-close"',
+        'id="task-search-backdrop"',
+        'id="task-search-results"',
         'id="task-filter-text"',
         'id="task-filter-kind"',
-        'id="task-filter-clear"',
+        'id="side-search"',
         # the confirm-dialog layer over the destructive lifecycle ops
         'id="confirm-layer"',
         'id="confirm-text"',
@@ -442,8 +465,15 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="confirm-cancel"',
     ):
         assert marker in body, marker
-    # the old flat-queue markers are gone with the redesign
-    for stale in ('id="queue-section"', 'id="queue-head"', 'id="task-filter-status"'):
+    # the old filter UI is gone with the search-dialog redesign
+    for stale in (
+        'id="queue-section"',
+        'id="queue-head"',
+        'id="task-filter-status"',
+        'id="task-filters"',
+        'id="task-filter-clear"',
+        'class="filter-row"',
+    ):
         assert stale not in body, stale
 
 
@@ -1211,15 +1241,21 @@ const els = {
   "task-create-deps-list": new El("ul"),
   "task-create-dep-add": Object.assign(new El("select"), { value: "" }),
   "task-create-dep-add-btn": new El("button"),
-  // the task-list filters (search box + status/kind selects + reset)
+  // the task-search dialog (the magnifier button's modal over the
+  // task list): the shell + close/backdrop, the results list, and the
+  // filter controls the dialog hosts (the old inline filter ids)
+  "task-search-open": new El("button"),
+  "task-search-modal": Object.assign(new El("div"), { hidden: true }),
+  "task-search-title": new El("span"),
+  "task-search-close": new El("button"),
+  "task-search-backdrop": new El("div"),
+  "task-search-results": new El("ul"),
   "task-filter-text": Object.assign(new El("input"), { value: "" }),
   // the status bar (the bottom row of setting indicators; the chips +
   // separators are rendered fresh by the adapter, so the footer starts
   // empty, exactly like the served page)
   statusbar: new El("footer"),
-  "task-filter-status": Object.assign(new El("select"), { value: "" }),
   "task-filter-kind": Object.assign(new El("select"), { value: "" }),
-  "task-filter-clear": new El("button"),
   // the task-header strip (the selected task's summary chips; the
   // strip + every chip start hidden, like the served page)
   "task-header": Object.assign(new El("div"), { hidden: true }),
@@ -1466,6 +1502,7 @@ const STATE_OPS = {
   startGoalEdit: true, cancelGoalEdit: true,
   startPrincipleEdit: true, cancelPrincipleEdit: true,
   closeSettings: true, openCreate: true, closeCreate: true,
+  openTaskSearch: true,
 };
 // The scenario: either frames-then-ops (the common shape) or one
 // interleaved `sequence` of {frame: …} / {op: …} steps.
@@ -1704,6 +1741,12 @@ process.stdout.write(JSON.stringify({
     visible: !els["goal-picker"].hidden,
     options: dump(els["goal-picker-select"]).children.map((o) => o.value),
     selected: els["goal-picker-select"].value,
+  },
+  taskSearch: {
+    visible: !els["task-search-modal"].hidden,
+    text: els["task-filter-text"].value,
+    kind: els["task-filter-kind"].value,
+    results: dump(els["task-search-results"]),
   },
   confirm: {
     visible: !els["confirm-layer"].hidden,
@@ -4215,13 +4258,20 @@ async def test_superseded_load_tasks_response_is_discarded(tmp_path: Path) -> No
     assert dom["toasts"] == []
 
 
-# -- task-list filters (search + status/kind params + reset) -------------------------
+# -- task-search dialog (the magnifier button's modal) + the filters it hosts --------
+
+
+def search_rows(dom: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rendered search-dialog result rows (an empty-state row
+    included), flattened."""
+    return dom["taskSearch"]["results"]["children"]
 
 
 async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
-    # The search box filters the ALREADY-LOADED list per keystroke: a
-    # case-insensitive substring over "#<id> <title>", no refetch, the
-    # underlying state keeps every task (a filter reset reveals them).
+    # The dialog's search box filters the ALREADY-LOADED list per
+    # keystroke: a case-insensitive substring over "#<id> <title>
+    # <first prompt>", no refetch, the underlying state keeps every
+    # task (a filter reset reveals them).
     dom = run_webui(
         tmp_path,
         routes=[
@@ -4239,15 +4289,19 @@ async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
             {"filter": {"id": "task-filter-text", "value": "ALP"}},
         ],
     )
+    assert dom["taskSearch"]["visible"] is True
+    assert [r["children"][0]["text"] for r in search_rows(dom)] == ["#t1"]
+    # the sidebar filters in parallel (the same client-side engine)
     assert [r["children"][1]["text"] for r in rows_of(dom)] == ["#t1"]
     # client-side only: no second request, the full list stays in state
     assert [c["path"] for c in dom["calls"]] == ["/tasks"]
     assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2"]
     assert dom["state"]["filters"]["text"] == "ALP"
-    # the reset button clears the box and the filter in one click
+    # closing the dialog (the × button) clears the box and the filter
     dom = run_webui(
         tmp_path,
         routes=[
@@ -4265,21 +4319,55 @@ async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
             {"filter": {"id": "task-filter-text", "value": "zzz"}},
-            {"click": "task-filter-clear"},
+            {"click": "task-search-close"},
         ],
     )
+    assert dom["taskSearch"]["visible"] is False
     assert dom["state"]["filters"] == {"text": "", "status": "", "kind": ""}
+    # the sidebar is back to the full list
     assert [r["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
-    # the reset with nothing active is a no-op (no spurious refetch)
+    # the close with only the client-side text filter active: no refetch
     assert [c["path"] for c in dom["calls"]] == ["/tasks"]
+
+
+async def test_search_dialog_filters_by_prompt_substring(tmp_path: Path) -> None:
+    # The text filter matches the first-prompt snippet too (the TUI
+    # Ctrl-F haystack): a task whose brief mentions the needle but whose
+    # title does not is still a hit.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload(
+                            "t1", title="Alpha", first_prompt="migrate the router"
+                        ),
+                        task_summary_payload("t2", title="Beta"),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-text", "value": "router"}},
+        ],
+    )
+    assert [r["children"][0]["text"] for r in search_rows(dom)] == ["#t1"]
 
 
 async def test_kind_filter_travels_as_query_param(tmp_path: Path) -> None:
     # The kind select re-issues GET /tasks with the EXISTING query
     # parameter (?kind=) — the server does the filtering, the response
     # replaces the list. (The status dimension is the sidebar's
-    # collapsible category grouping now — no status select.)
+    # collapsible category grouping now — no status select.) Closing
+    # the dialog resets the kind and re-fetches the unfiltered list.
     dom = run_webui(
         tmp_path,
         routes=[
@@ -4302,6 +4390,7 @@ async def test_kind_filter_travels_as_query_param(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
             {"filter": {"id": "task-filter-kind", "value": "feature"}},
         ],
     )
@@ -4309,12 +4398,198 @@ async def test_kind_filter_travels_as_query_param(tmp_path: Path) -> None:
         "/tasks",
         "/tasks?kind=feature",
     ]
-    assert [r["children"][1]["text"] for r in rows_of(dom)] == ["#t1"]
+    assert [r["children"][0]["text"] for r in search_rows(dom)] == ["#t1"]
     assert dom["state"]["filters"] == {
         "text": "",
         "status": "",
         "kind": "feature",
     }
+    # the close clears the kind filter and re-fetches the full list
+    dom2 = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks\?kind=feature$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", kind="feature"),
+                        task_summary_payload("t2", title="Beta", kind="bug"),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-kind", "value": "feature"}},
+            {"op": {"op": "closeTaskSearch"}},
+            {"settle": True},  # the close's unfiltered refetch lands
+        ],
+    )
+    assert dom2["taskSearch"]["visible"] is False
+    assert dom2["state"]["filters"]["kind"] == ""
+    assert [c["path"] for c in dom2["calls"]] == [
+        "/tasks?kind=feature",
+        "/tasks",
+    ]
+    assert [r["children"][1]["text"] for r in rows_of(dom2)] == ["#t1", "#t2"]
+
+
+async def test_search_dialog_renders_the_tui_row_info(tmp_path: Path) -> None:
+    # One result row carries the same info as the TUI Ctrl-F dialog's
+    # line (search_dialog._hit_line): #id, [status/kind], the markers
+    # (failed verification / unfinished / merge-failed / error), the
+    # date (completion when present, else creation) and the capped
+    # first-prompt snippet.
+    long_prompt = " ".join(["word"] * 60)  # 300+ chars → capped at 200 + …
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload(
+                            "t1",
+                            title="Broken",
+                            status="completed",
+                            kind="bug",
+                            verification="failed",
+                            unfinished=True,
+                            hook_merge_failed=True,
+                            last_error="tester failed: 3 checks red",
+                            created_at="2025-06-01T10:30:00",
+                            completed_at="2025-06-03T08:00:00",
+                            first_prompt=long_prompt,
+                        ),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+        ],
+    )
+    (row,) = search_rows(dom)
+    texts = [c["text"] for c in row["children"]]
+    assert texts[0] == "#t1"
+    assert texts[1] == "[completed/bug]"
+    assert "❌" in texts
+    assert "unfinished" in texts
+    assert "merge-failed" in texts
+    assert "· tester failed: 3 checks red" in texts
+    # the completion stamp wins over the creation one, ISO date only
+    assert "2025-06-03" in texts
+    snippet = next(t for t in texts if t.startswith("word"))
+    assert len(snippet) == 201 and snippet.endswith("…")
+    assert row["action"] == {"op": "search-select", "task": "t1"}
+    # the empty result renders the explicit empty state
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-text", "value": "zzz"}},
+        ],
+    )
+    (empty,) = search_rows(dom)
+    assert empty["class"] == "task-search-empty"
+    assert empty["text"] == "no tasks match the filters"
+
+
+async def test_search_pick_selects_task_and_closes(tmp_path: Path) -> None:
+    # A result-row click selects the task (the full selection pipeline:
+    # header strip, todos, timeline) and closes the dialog, clearing
+    # the filters so the sidebar shows the full list again.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha"),
+                        task_summary_payload("t2", title="Beta"),
+                    ]
+                },
+            ),
+            route(
+                r"GET",
+                r"^/tasks/t1/header$",
+                json_=task_header_payload("t1", title="Alpha"),
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                json_={"todos": []},
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_={"messages": [], "events": []},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-text", "value": "Alp"}},
+            {"clickIn": {"id": "task-search-results", "op": "search-select"}},
+        ],
+    )
+    assert dom["state"]["selected"] == "t1"
+    assert dom["taskSearch"]["visible"] is False
+    assert dom["state"]["filters"] == {"text": "", "status": "", "kind": ""}
+    # the selection pipeline ran (the header strip + the todos fetch)
+    assert dom["header"]["visible"] is True
+    assert dom["header"]["id"] == "#t1"
+    # the todos fetch rode the selection (GET /tasks/t1)
+    assert any(c["path"] == "/tasks/t1" for c in dom["calls"])
+    # the sidebar shows the FULL list again, with t1 selected
+    assert [r["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
+    assert rows_of(dom)[0]["class"].count("selected") == 1
+
+
+async def test_search_dialog_backdrop_click_closes(tmp_path: Path) -> None:
+    # The backdrop click is a close like the × (the #goal-picker
+    # discipline): the dialog hides, the filters reset.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-kind", "value": "bug"}},
+            {"click": "task-search-backdrop"},
+        ],
+    )
+    assert dom["taskSearch"]["visible"] is False
+    assert dom["state"]["filters"]["kind"] == ""
 
 
 async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
@@ -4351,6 +4626,7 @@ async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
             {"filter": {"id": "task-filter-kind", "value": "bug"}},
             # a new BUG task: matches the filter → appears
             {"frame": frame("task_created", task="t4", title="Delta", kind="bug")},
@@ -4399,8 +4675,10 @@ async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
         ],
         sequence=[
             {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
             {"filter": {"id": "task-filter-kind", "value": "bug"}},
-            {"click": "task-filter-clear"},
+            {"op": {"op": "closeTaskSearch"}},
+            {"settle": True},  # the close's unfiltered refetch lands
         ],
     )
     assert [r["children"][1]["text"] for r in rows_of(dom2)] == ["#t1", "#t2", "#t3"]
@@ -4425,6 +4703,7 @@ async def test_filtered_empty_result_shows_empty_state(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
             {"filter": {"id": "task-filter-text", "value": "zzz"}},
         ],
     )
@@ -7629,6 +7908,38 @@ async def test_task_summary_carries_the_header_fields(client: TestClient) -> Non
         "isolation_pinned",
     ):
         assert field in summary, field
+
+
+async def test_task_summary_carries_the_search_fields(
+    client: TestClient, manager: TaskManager
+) -> None:
+    # The task-search dialog's additive fields: the first-prompt
+    # snippet (from the skeleton, pending_input fallback), the
+    # hook-merge-failed marker, the last error-looking event and the
+    # completion stamp. Plain additive keys — the older clients ignore
+    # them.
+    created = await client.post("/tasks", json={"text": "fix the login"}, headers=AUTH)
+    summary = (await created.json())["task"]
+    assert summary["first_prompt"] == "fix the login"
+    assert summary["hook_merge_failed"] is False
+    assert summary["last_error"] == ""
+    assert summary["completed_at"] is None
+    # the skeleton + the event log drive the richer fields
+    from drcode.models import TaskEvent
+
+    task_id = summary["id"]
+    task = manager.get(task_id)
+    task.skeleton = {"prompts": ["  a  very   long brief  "]}
+    task.events = [
+        TaskEvent(kind="system", text="run started"),
+        TaskEvent(kind="system", text="tester FAILED: 2 checks red"),
+    ]
+    task.hook_merge_failed = True
+    listed = await client.get("/tasks", headers=AUTH)
+    row = next(t for t in (await listed.json())["tasks"] if t["id"] == task_id)
+    assert row["first_prompt"] == "a very long brief"
+    assert row["hook_merge_failed"] is True
+    assert row["last_error"] == "tester FAILED: 2 checks red"
 
 
 async def test_task_context_endpoint_breakdown(

@@ -28,21 +28,14 @@
     <div id="side-new">
       <button id="task-new-open" type="button">+ new task</button>
     </div>
-    <div id="task-filters" aria-label="task list filters">
-      <input id="task-filter-text" placeholder="filter by #id or title…"
-             aria-label="task search">
-      <div class="filter-row">
-        <!-- No status filter select: the sidebar's task list IS grouped
-             into collapsible status categories now (see #tasks below) —
-             filtering by status happens by collapsing/expanding them. -->
-        <select id="task-filter-kind" aria-label="filter by kind">
-          <option value="">all kinds</option>
-          <option value="feature">feature</option>
-          <option value="bug">bug</option>
-          <option value="research">research</option>
-        </select>
-        <button id="task-filter-clear" type="button">reset</button>
-      </div>
+    <!-- The task-search entry button: the magnifier opens the search
+         dialog (#task-search-modal) — the sidebar itself carries no
+         filter controls anymore (the old inline #task-filters block is
+         gone; filtering by #id / title / prompt substring and kind
+         lives in the dialog, the same client-side logic). -->
+    <div id="side-search">
+      <button id="task-search-open" type="button" aria-label="search tasks"
+              title="search tasks"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
     </div>
     <!-- The task list: instead of one flat «Queue» list, renderTasks
          groups the tasks into collapsible STATUS CATEGORIES (one
@@ -475,6 +468,39 @@
         <button id="goal-picker-cancel" type="button">cancel</button>
         <button id="goal-picker-save" type="button">assign</button>
       </div>
+    </div>
+  </div>
+  <!-- The task-search dialog (the magnifier button's modal): one text
+       input (#id / title / prompt substring), one kind select, one
+       scrollable results list — the same per-row info as the TUI
+       Ctrl-F dialog (#id, [status/kind], markers, date, first-prompt
+       snippet). A row click selects the task and closes the dialog
+       (the close ALSO clears the active filters, so the sidebar
+       returns to the full list). The same .modal-backdrop/.modal-box
+       pattern as #goal-picker; the filter control ids are the old
+       inline ones (#task-filter-text / #task-filter-kind) — the
+       client-side filter logic is unchanged. -->
+  <div id="task-search-modal" hidden aria-label="task search">
+    <div class="modal-backdrop" id="task-search-backdrop"></div>
+    <div class="modal-box task-search-box" role="dialog" aria-modal="true" aria-labelledby="task-search-title">
+      <div class="modal-head">
+        <span id="task-search-title">search tasks</span>
+        <button id="task-search-close" type="button" aria-label="close task search">×</button>
+      </div>
+      <div class="task-search-controls">
+        <input id="task-filter-text" placeholder="filter by #id or title…"
+               aria-label="task search">
+        <!-- No status select: the sidebar's task list IS grouped into
+             collapsible status categories — filtering by status happens
+             by collapsing/expanding them. -->
+        <select id="task-filter-kind" aria-label="filter by kind">
+          <option value="">all kinds</option>
+          <option value="feature">feature</option>
+          <option value="bug">bug</option>
+          <option value="research">research</option>
+        </select>
+      </div>
+      <ul id="task-search-results" aria-label="task search results"></ul>
     </div>
   </div>
   <div id="toasts"></div>

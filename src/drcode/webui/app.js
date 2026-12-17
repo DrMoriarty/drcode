@@ -35,15 +35,23 @@
  *     touches the DOM ONLY through the adapter passed to createState;
  *   mergeTask / taskEvent / selectTask — the task-panel state ops;
  *   setTaskFilter / clearTaskFilters / visibleTasks — the task-list
- *     filters over the EXISTING GET /tasks?status=&kind= surface (no
- *     new server endpoint): the search box filters CLIENT-SIDE by
- *     substring over id+title (instant, per keystroke, no refetch),
- *     the status/kind selects re-issue GET /tasks with the query
- *     params; a task merged by a WS event / REST summary that no
+ *     filters (the SEARCH DIALOG's engine, see openTaskSearch): the
+ *     text filter is a CLIENT-SIDE case-insensitive substring over
+ *     id+title+first prompt (instant, per keystroke, no refetch), the
+ *     kind select re-issues GET /tasks with the query param (no status
+ *     filter — the sidebar's collapsible categories ARE the status
+ *     dimension); a task merged by a WS event / REST summary that no
  *     longer matches the active filters stays in the state but is not
  *     rendered (a filtered-out task hides, a matching one updates);
- *     an empty filtered result renders an explicit empty-state row,
- *     one reset button clears everything;
+ *     an empty filtered result renders an explicit empty-state row;
+ *   openTaskSearch / closeTaskSearch — the task-search dialog (the
+ *     magnifier button's modal, the #goal-picker pattern): the text +
+ *     kind controls live IN the dialog over a scrollable results list
+ *     (the same per-row info as the TUI Ctrl-F dialog: #id,
+ *     [status/kind], markers, date, first-prompt snippet), a row click
+ *     selects the task and closes the dialog; closing ALSO clears the
+ *     active filters — a closed dialog never leaves the sidebar
+ *     silently filtered (the old inline filter block is gone);
  *   restClient(transport) + loadTasks / createTask / sendInput /
  *     setHold / cancelTask / markDone / setKind / setDeps (+ the
  *     addDep / removeDep wrappers computing the FULL depends_on array
@@ -259,6 +267,8 @@
       selected: null,
       // -- W2 task-list filters (search substring + status/kind params) --
       filters: { text: "", status: "", kind: "" },
+      // -- task-search dialog (the magnifier button's modal) --
+      taskSearch: { open: false },
       // -- confirm dialog (destructive lifecycle ops) --
       confirm: null,
       // -- hardening: in-flight op claims + task-list revision --
@@ -760,7 +770,12 @@
     if (f.kind && (t.kind || "") !== f.kind) { return false; }
     var q = (f.text || "").toLowerCase();
     if (q) {
-      var hay = ("#" + t.id + " " + (t.title || "")).toLowerCase();
+      // The haystack mirrors the TUI Ctrl-F dialog: #id, the title AND
+      // the first-prompt snippet (the server's task_summary snippet —
+      // a task whose brief mentions the needle but whose title does
+      // not is still a hit).
+      var hay = ("#" + t.id + " " + (t.title || "") + " " +
+        (t.first_prompt || "")).toLowerCase();
       if (hay.indexOf(q) < 0) { return false; }
     }
     return true;
@@ -801,6 +816,61 @@
   function clearTaskFilters(state, rest) {
     if (!filtersActive(state)) { return state; } // nothing to reset — no refetch
     return setTaskFilter(state, rest, { text: "", status: "", kind: "" });
+  }
+
+  // -- task-search dialog (the magnifier button's modal) ----------------------------
+
+  /* The sidebar carries no filter controls anymore: the magnifier button
+   * opens a modal dialog (the #goal-picker pattern) holding the text +
+   * kind controls over a scrollable results list — the same per-row
+   * info as the TUI Ctrl-F dialog (search_dialog._hit_line): #id,
+   * [status/kind], the markers (❌ failed verification / unfinished /
+   * merge-failed / the last error event), the date (completion when
+   * present, else creation) and the capped first-prompt snippet. The
+   * dialog's engine is the UNCHANGED client-side filter state
+   * (setTaskFilter / taskMatchesFilters / visibleTasks): the text box
+   * filters per keystroke over the already-loaded list, the kind select
+   * re-issues GET /tasks?kind=…, and every sidebar render keeps the
+   * results live (a WS merge that matches the filter appears in the
+   * dialog too). A row click selects the task and closes the dialog;
+   * ANY close (row pick, ×, backdrop) clears the active filters — the
+   * dialog owns them for its lifetime, a closed dialog never leaves
+   * the sidebar silently filtered. */
+
+  var SEARCH_SNIPPET_CAP = 200;
+  var SEARCH_ERROR_CAP = 50;
+
+  function searchCap(text, cap) {
+    /* The flattened, hard-capped one-liner (the TUI dialog's snippet
+     * shape: whitespace flattened, a tail ellipsis over the cap). */
+    var flat = String(text || "").replace(/\s+/g, " ").trim();
+    return flat.length > cap ? flat.slice(0, cap) + "…" : flat;
+  }
+
+  function openTaskSearch(state) {
+    state.taskSearch = { open: true };
+    state.dom.renderTaskSearch(state);
+    return state;
+  }
+
+  function closeTaskSearch(state, rest) {
+    var wasOpen = state.taskSearch && state.taskSearch.open;
+    state.taskSearch = { open: false };
+    if (!wasOpen) { return state; }
+    // The dialog owns its filters: a close resets them (a kind change
+    // re-fetches the unfiltered list through the same setTaskFilter
+    // path the old inline reset button used).
+    clearTaskFilters(state, rest);
+    state.dom.renderTaskSearch(state);
+    return state;
+  }
+
+  function searchPick(state, rest, taskId) {
+    /* A result-row click: select the task (opens it in the main area)
+     * and close the dialog. */
+    if (!taskId) { return state; }
+    selectTask(state, taskId);
+    return closeTaskSearch(state, rest);
   }
 
   // -- activity panel (wave W3): the dev-transcript feed ---------------------------
@@ -1992,6 +2062,13 @@
     var ctxBodyEl = document.getElementById("ctx-body");
     var goalPickerEl = document.getElementById("goal-picker");
     var goalPickerSelectEl = document.getElementById("goal-picker-select");
+    // The task-search dialog (the magnifier button's modal): the shell +
+    // the results list, plus the filter controls the dialog hosts (the
+    // same ids the old inline #task-filters block carried).
+    var taskSearchModalEl = document.getElementById("task-search-modal");
+    var taskSearchResultsEl = document.getElementById("task-search-results");
+    var searchTextInputEl = document.getElementById("task-filter-text");
+    var searchKindSelEl = document.getElementById("task-filter-kind");
     var confirmReturnFocus = null;
     var handles = {};
     // The merge screen's adapter (merge.js owns its elements and its
@@ -2691,6 +2768,87 @@
       goalPickerSelectEl.value = current;
     }
 
+    function renderTaskSearch(state) {
+      /* The task-search dialog: the shell's visibility, the controls
+       * synced back from the filter state (an opening dialog shows the
+       * active filters) and the results list — one row per matching
+       * task, the TUI Ctrl-F row shape (#id, [status/kind], markers,
+       * date, first-prompt snippet). A missing shell (the DOM shim of a
+       * scenario that does not exercise the dialog) degrades to a
+       * no-op. */
+      if (!taskSearchModalEl) { return; }
+      var search = state.taskSearch || { open: false };
+      taskSearchModalEl.hidden = !search.open;
+      if (!search.open) {
+        if (taskSearchResultsEl) {
+          while (taskSearchResultsEl.children.length) {
+            taskSearchResultsEl.removeChild(
+              taskSearchResultsEl.children[taskSearchResultsEl.children.length - 1]
+            );
+          }
+        }
+        return;
+      }
+      if (searchTextInputEl) { searchTextInputEl.value = state.filters.text || ""; }
+      if (searchKindSelEl) { searchKindSelEl.value = state.filters.kind || ""; }
+      if (!taskSearchResultsEl) { return; }
+      while (taskSearchResultsEl.children.length) {
+        taskSearchResultsEl.removeChild(
+          taskSearchResultsEl.children[taskSearchResultsEl.children.length - 1]
+        );
+      }
+      var hits = visibleTasks(state);
+      if (!hits.length) {
+        taskSearchResultsEl.appendChild(
+          el("li", "task-search-empty", "no tasks match the filters")
+        );
+        return;
+      }
+      hits.forEach(function (t) {
+        var row = el("li", "task-search-row" +
+          (t.id === state.selected ? " selected" : ""));
+        row.action = { op: "search-select", task: t.id };
+        var kind = t.kind || "feature";
+        row.appendChild(el("span", "task-id sr-id", "#" + t.id));
+        row.appendChild(el("span", "sr-status",
+          "[" + (t.hold ? "hold" : (t.status || "?")) + "/" + kind + "]"));
+        // The markers, in the TUI dialog's order: a failed verification,
+        // an unfinished run, a failed hook merge, the last error event.
+        if (t.verification === "failed") {
+          row.appendChild(el("span", "sr-marker sr-err", "❌"));
+        }
+        if (t.unfinished) {
+          row.appendChild(el("span", "sr-marker sr-err", "unfinished"));
+        }
+        if (t.hook_merge_failed) {
+          row.appendChild(el("span", "sr-marker sr-err", "merge-failed"));
+        }
+        if (t.last_error) {
+          row.appendChild(el("span", "sr-marker sr-err",
+            "· " + searchCap(t.last_error, SEARCH_ERROR_CAP)));
+        }
+        // The date: completion when present, else creation — the bare
+        // ISO date, dimmed like the TUI's.
+        var stamp = t.completed_at || t.created_at || "";
+        if (stamp) {
+          row.appendChild(el("span", "sr-date", String(stamp).slice(0, 10)));
+        }
+        var prompt = searchCap(t.first_prompt, SEARCH_SNIPPET_CAP);
+        if (prompt) {
+          row.appendChild(el("span", "sr-snippet", prompt));
+        }
+        taskSearchResultsEl.appendChild(row);
+      });
+    }
+
+    function renderTasksWrapper(state) {
+      renderTasks(state);
+      // An open search dialog follows the list: every sidebar re-render
+      // (a WS merge, a REST refetch, a filter change) re-renders the
+      // results too, so the dialog shows the live queue.
+      renderTaskSearch(state);
+    }
+
     return {
       clear: function () {
         handles = {};
@@ -2823,7 +2981,7 @@
         confirmReturnFocus = null;
         if (back && back.focus) { back.focus(); }
       },
-      renderTasks: renderTasks,
+      renderTasks: renderTasksWrapper,
       renderGoals: renderGoals,
       renderPrinciples: renderPrinciples,
       renderStatusbar: function (state) {
@@ -2850,6 +3008,7 @@
       renderHeader: renderHeader,
       renderCtxModal: renderCtxModal,
       renderGoalPicker: renderGoalPicker,
+      renderTaskSearch: renderTaskSearch,
       renderCreateDeps: renderCreateDeps,
       renderCreate: function (state) {
         /* The create-task overlay: shown only while state.view is
@@ -3200,13 +3359,23 @@
         state.dom.renderPrinciples(state);
       });
     }
-    // The task-list filters: the search box applies INSTANTLY (per
-    // keystroke, client-side over the already-loaded list — the status
-    // dimension is the category grouping now, there is no status
-    // select), the kind select re-issues GET /tasks with the query
-    // param; the reset button clears both in one click and syncs the
-    // controls back to their all/empty values.
+    // The task-search dialog (the magnifier button's modal): open
+    // focuses the text box; the box applies INSTANTLY (per keystroke,
+    // client-side over the already-loaded list — the status dimension
+    // is the category grouping, there is no status select), the kind
+    // select re-issues GET /tasks with the query param. A result-row
+    // click selects the task and closes the dialog; every other close
+    // (×, backdrop) just clears the filters. The results list carries
+    // the delegated .action walk (the #tasks discipline).
+    var searchOpenBtn = document.getElementById("task-search-open");
     var filterText = document.getElementById("task-filter-text");
+    if (searchOpenBtn) {
+      searchOpenBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        openTaskSearch(state);
+        if (filterText) { filterText.focus(); }
+      });
+    }
     if (filterText) {
       filterText.addEventListener("input", function () {
         setTaskFilter(state, rest, { text: filterText.value });
@@ -3218,13 +3387,31 @@
         setTaskFilter(state, rest, { kind: filterKind.value });
       });
     }
-    var filterClear = document.getElementById("task-filter-clear");
-    if (filterClear) {
-      filterClear.addEventListener("click", function (e) {
+    var searchCloseBtn = document.getElementById("task-search-close");
+    if (searchCloseBtn) {
+      searchCloseBtn.addEventListener("click", function (e) {
         e.preventDefault();
-        clearTaskFilters(state, rest);
-        if (filterText) { filterText.value = ""; }
-        if (filterKind) { filterKind.value = ""; }
+        closeTaskSearch(state, rest);
+      });
+    }
+    var searchBackdrop = document.getElementById("task-search-backdrop");
+    if (searchBackdrop) {
+      searchBackdrop.addEventListener("click", function () {
+        closeTaskSearch(state, rest);
+      });
+    }
+    var searchResultsEl = document.getElementById("task-search-results");
+    if (searchResultsEl) {
+      searchResultsEl.addEventListener("click", function (e) {
+        var node = e.target;
+        while (node && node !== searchResultsEl && !node.action) {
+          node = node.parentNode;
+        }
+        if (!node || !node.action) { return; }
+        var a = node.action;
+        if (a.op === "search-select" && a.task) {
+          searchPick(state, rest, a.task);
+        }
       });
     }
     // The activity panel: toggle for the selected task (opens → fetches
@@ -3634,6 +3821,10 @@
     setTaskFilter: setTaskFilter,
     clearTaskFilters: clearTaskFilters,
     visibleTasks: visibleTasks,
+    // the task-search dialog (the magnifier button's modal)
+    openTaskSearch: openTaskSearch,
+    closeTaskSearch: closeTaskSearch,
+    searchPick: searchPick,
     wireForms: wireForms,
     RestError: RestError,
   };

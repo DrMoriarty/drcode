@@ -848,48 +848,29 @@ body.drc-strip-live #app {
   cursor: pointer;
 }
 
-/* -- task-list filters (search + status/kind) ---------------------------------- */
+/* -- the task-search entry button (over the task list) --------------------------- */
 
-#task-filters {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  padding: 0.6rem;
+/* The sidebar's magnifier strip: where the old inline #task-filters
+ * block used to sit. One icon button — the click opens the search
+ * dialog (#task-search-modal). */
+#side-search {
+  padding: 0.45rem 0.6rem;
   border-bottom: 1px solid var(--border);
-}
-
-#task-filters input,
-#task-filters select {
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0.25rem 0.5rem;
-  font: inherit;
-  font-size: 0.78rem;
-  min-width: 0;
-}
-
-.filter-row {
   display: flex;
-  gap: 0.4rem;
 }
 
-.filter-row select { flex: 1 1 auto; }
-
-#task-filter-clear {
-  flex: 0 0 auto;
+#task-search-open {
   background: transparent;
   color: var(--muted);
   border: 1px solid var(--border);
   border-radius: 4px;
-  font: inherit;
-  font-size: 0.72rem;
-  padding: 0.15rem 0.5rem;
+  padding: 0.25rem 0.5rem;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
 }
 
-#task-filter-clear:hover { color: var(--text); border-color: var(--accent); }
+#task-search-open:hover { color: var(--accent); border-color: var(--accent); }
 
 .tasks-empty {
   padding: 0.6rem;
@@ -1470,6 +1451,7 @@ body.drc-strip-live #app {
  * the run view (the ctx-modal discipline), not a full-area panel. */
 #ctx-modal,
 #goal-picker,
+#task-search-modal,
 #settings-panel {
   position: fixed;
   inset: 0;
@@ -1481,6 +1463,7 @@ body.drc-strip-live #app {
 
 #ctx-modal[hidden],
 #goal-picker[hidden],
+#task-search-modal[hidden],
 #settings-panel[hidden] { display: none; }
 
 .modal-backdrop {
@@ -1612,6 +1595,91 @@ body.drc-strip-live #app {
 .ctx-usage-body { color: var(--text); }
 
 .goal-picker-box { width: min(24rem, 92vw); }
+
+/* -- the task-search dialog (the magnifier button's modal) ----------------------- */
+
+/* The Ctrl-F-like dialog over the task list: the filter controls on
+ * one row, the results a scrollable list under them (the .modal-box
+ * chrome is shared). */
+.task-search-box { width: min(34rem, 92vw); }
+
+.task-search-controls {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+}
+
+.task-search-controls input {
+  flex: 1 1 auto;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.78rem;
+  min-width: 0;
+}
+
+.task-search-controls select {
+  flex: 0 0 auto;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.78rem;
+}
+
+#task-search-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 55vh;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.task-search-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.35rem 0.4rem;
+  font-size: 0.78rem;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+}
+
+.task-search-row:hover { background: rgba(90, 167, 232, 0.08); }
+
+.task-search-row.selected {
+  background: rgba(90, 167, 232, 0.15);
+}
+
+.task-search-row .sr-id { color: var(--accent); font-weight: bold; }
+
+.task-search-row .sr-status { color: var(--muted); }
+
+.task-search-row .sr-marker { color: var(--error); }
+
+.task-search-row .sr-date { color: var(--muted); font-size: 0.72rem; }
+
+.task-search-row .sr-snippet {
+  color: var(--text);
+  flex: 1 1 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-search-empty {
+  padding: 0.6rem 0.4rem;
+  color: var(--muted);
+  font-style: italic;
+  font-size: 0.8rem;
+}
 
 #goal-picker-select {
   width: 100%;

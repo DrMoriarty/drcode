@@ -282,13 +282,36 @@ body.drc-tb-system #app {
 .conn.connecting { color: var(--muted); }
 .conn.closed { color: var(--error); border-color: var(--error); }
 
-/* Inside the desktop tab strip (tabs.js MOVES the #conn node there at
- * boot when the shell bridge is present): right end of the same row,
- * vertically centered (the strip stretches its items by default). The
- * .conn margin-left:auto is inert here — the drag filler already
- * absorbs the free space. */
+/* Inside the desktop tab strip (tabs.js MOVES the header's service row
+ * there at boot when the shell bridge is present): the live pill opens
+ * the trailing group at the strip's right end, the gear and the deps
+ * toggle follow it; the transient notes sit before the drag filler and
+ * shrink with ellipsis. The .conn margin-left:auto is inert here — the
+ * drag filler already absorbs the free space. */
 #drc-tabs .conn {
   align-self: center;
+}
+
+#drc-tabs #settings-open,
+#drc-tabs #deps-toggle {
+  align-self: center;
+}
+
+#drc-tabs #taskline,
+#drc-tabs #model-status {
+  align-self: center;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+/* With the whole service row adopted onto the strip, the static #hdr
+ * is empty — retire it (and its grid row) instead of leaving an empty
+ * bar under the title bar. */
+body.drc-strip-live #hdr { display: none; }
+
+body.drc-strip-live #app {
+  /* The header row is gone: strip, main, statusbar. */
+  grid-template-rows: auto 1fr auto;
 }
 
 /* -- timeline ---------------------------------------------------------------- */

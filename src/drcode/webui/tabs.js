@@ -28,12 +28,14 @@
  * updates into window.__drcodeDesktop.onTabs(state) when a background
  * session dies or a tab changes under us.
  *
- * When the strip mounts it also ADOPTS the header's live indicator
- * (#conn): the whole service line becomes one row — tabs left, the
- * live/closed state pill at the strip's right end. The node MOVES (no
- * clone), so app.js's cached #conn reference keeps updating it; if the
+ * When the strip mounts it also ADOPTS the header's service row: the
+ * live indicator (#conn), the settings gear, the deps toggle AND the
+ * transient notes (#taskline / #model-status) all move onto the strip's
+ * single row — tabs left, the notes in the middle, the live/closed pill
+ * followed by the two icon buttons at the strip's right end. The nodes
+ * MOVE (no clones), so app.js's cached references keep working; if the
  * strip is torn down (the shell's push says "no longer supported") the
- * indicator is released back to #hdr.
+ * whole group is released back to #hdr.
  *
  * Where the strip sits is the shell's titlebar decision (desktop/tabs.py):
  * state.titlebar === "custom" → the page renders UNDER the system title
@@ -53,7 +55,7 @@
   var els = null; // rendered strip elements
   var busy = false; // a session-spawning round trip is in flight
   var msgTimer = null;
-  var connAdopted = false; // #conn currently lives in the strip
+  var connAdopted = false; // the header's service row currently lives in the strip
 
   function api(name) {
     var bridge = window.pywebview && window.pywebview.api;
@@ -160,31 +162,47 @@
     }
   }
 
-  // -- live indicator adoption ----------------------------------------------
+  // -- header service-row adoption -------------------------------------------
 
-  /* With the strip present the live pill sits on the strip's row (its
-   * right end, after the drag filler). The node itself moves — no
-   * clone — so the #conn reference app.js cached at boot stays live. */
-  function adoptConn(strip) {
+  /* With the strip present the header's whole service row moves onto
+   * the strip's single row: the live pill (#conn) opens the trailing
+   * group at the strip's right end, the settings gear and the deps
+   * toggle follow it, the transient notes (#taskline / #model-status)
+   * sit before the drag filler. The nodes themselves move — no clones —
+   * so the references app.js cached at boot stay live. The emptied
+   * #hdr row is retired via the body class (see style.css). */
+  function adoptConn(strip, drag) {
     var conn = document.getElementById("conn");
     if (!conn) return;
+    ["taskline", "model-status"].forEach(function (id) {
+      var node = document.getElementById(id);
+      if (node) strip.insertBefore(node, drag);
+    });
     strip.appendChild(conn);
+    ["settings-open", "deps-toggle"].forEach(function (id) {
+      var node = document.getElementById(id);
+      if (node) strip.appendChild(node);
+    });
     connAdopted = true;
+    document.body.classList.add("drc-strip-live");
   }
 
   /* The strip is going away (the shell's push said "not supported"
-   * anymore): the indicator returns to #hdr — back to its slot RIGHT
-   * before the settings button, keeping the header's trailing group
-   * order (#conn → #settings-open → #deps-toggle) intact. */
+   * anymore): the service row returns to #hdr in its original order —
+   * the notes, then the trailing group (#conn → #settings-open →
+   * #deps-toggle). */
   function releaseConn() {
     if (!connAdopted) return;
     connAdopted = false;
-    var conn = document.getElementById("conn");
+    document.body.classList.remove("drc-strip-live");
     var hdr = document.getElementById("hdr");
-    if (!conn || !hdr) return;
-    var settings = document.getElementById("settings-open");
-    if (settings) hdr.insertBefore(conn, settings);
-    else hdr.appendChild(conn);
+    if (!hdr) return;
+    ["taskline", "model-status", "conn", "settings-open", "deps-toggle"].forEach(
+      function (id) {
+        var node = document.getElementById(id);
+        if (node) hdr.appendChild(node);
+      }
+    );
   }
 
   // -- actions -----------------------------------------------------------
@@ -295,7 +313,7 @@
     }
     els = buildStrip();
     app.insertBefore(els.strip, app.firstChild);
-    adoptConn(els.strip);
+    adoptConn(els.strip, els.drag);
     if (state.titlebar === "custom") {
       document.body.classList.add("drc-tb-custom");
       els.strip.classList.add("drc-tb-custom");

@@ -722,9 +722,23 @@ const app = new El("div");
 app.id = "app";
 const hdr = new El("header");
 hdr.id = "hdr";
+// The static markup order: the transient notes, then the trailing
+// group (#conn → #settings-open → #deps-toggle).
+const taskline = new El("span");
+taskline.id = "taskline";
+hdr.appendChild(taskline);
+const modelStatus = new El("span");
+modelStatus.id = "model-status";
+hdr.appendChild(modelStatus);
 const conn = new El("span");
 conn.id = "conn";
-hdr.appendChild(conn); // the static markup: the pill lives in #hdr
+hdr.appendChild(conn);
+const settings = new El("button");
+settings.id = "settings-open";
+hdr.appendChild(settings);
+const depsToggle = new El("button");
+depsToggle.id = "deps-toggle";
+hdr.appendChild(depsToggle);
 function connHost() {
   if (!conn.parentNode) return null;
   return conn.parentNode.id || "anonymous";
@@ -772,10 +786,19 @@ const report = {
   hasClose: tabRows.every((r) => r.children[1].tagName === "BUTTON"),
   hasPlus: strip.children[1].tagName === "BUTTON" && strip.children[1]._cls.includes("drc-tab-new"),
   hasDragFiller: strip.children.some((c) => c._cls.includes("pywebview-drag-region")),
-  // The strip ADOPTED the live indicator: same node, moved to the
-  // strip's right end (last child, after the drag filler).
+  // The strip ADOPTED the header's service row: the transient notes
+  // sit before the drag filler, then the live pill opens the trailing
+  // group (gear, deps toggle) at the strip's right end.
   connHostStrip: connHost(),
-  connLastInStrip: strip.children[strip.children.length - 1] === conn,
+  stripTailIds: strip.children.slice(-3).map(function (c) { return c.id; }),
+  notesBeforeDrag: (function () {
+    var idx = strip.children.findIndex(function (c) {
+      return String(c._cls).indexOf("drc-tabs-drag") >= 0;
+    });
+    return idx > 0 && strip.children[idx - 1].id === "model-status" &&
+      strip.children[idx - 2].id === "taskline";
+  })(),
+  hdrRetired: document.body._cls.indexOf("drc-strip-live") >= 0,
   connSameNode: conn.tagName === "SPAN",
 };
 
@@ -843,10 +866,12 @@ setTimeout(function () {
       report.bridgeCalls = calls;
       report.tabsAfterClose = strip2.children[0].children.length;
       // The shell's push says the strip is gone (no tabs anymore): the
-      // strip is torn down and the live indicator returns to #hdr.
+      // service row returns to #hdr in its original order.
       global.window.__drcodeDesktop.onTabs({ supported: false });
       report.connHostAfterRelease = connHost();
       report.stripGoneAfterRelease = app.children.indexOf(strip) < 0;
+      report.hdrOrderAfterRelease = hdr.children.map(function (c) { return c.id; });
+      report.hdrUnretired = document.body._cls.indexOf("drc-strip-live") < 0;
       console.log(JSON.stringify(report));
     }, 20);
   }, 20);
@@ -886,11 +911,15 @@ def test_tabs_js_node_harness(tmp_path: Path) -> None:
     assert report["hasClose"] is True
     assert report["hasPlus"] is True
     assert report["hasDragFiller"] is True
-    # With the strip present the live indicator is ADOPTED onto the
-    # strip's row (its right end) — the same #conn node app.js keeps
-    # updating, not a clone.
+    # With the strip present the header's service row is ADOPTED onto
+    # the strip's row: the live pill opens the trailing group (gear,
+    # deps toggle) at the strip's right end — the same nodes app.js
+    # keeps updating, not clones. The transient notes sit before the
+    # drag filler; the emptied #hdr row is retired via the body class.
     assert report["connHostStrip"] == "drc-tabs"
-    assert report["connLastInStrip"] is True
+    assert report["stripTailIds"] == ["conn", "settings-open", "deps-toggle"]
+    assert report["notesBeforeDrag"] is True
+    assert report["hdrRetired"] is True
     assert report["connSameNode"] is True
     # The push removed the dead tab.
     assert report["afterPushTabs"] == 1
@@ -905,10 +934,19 @@ def test_tabs_js_node_harness(tmp_path: Path) -> None:
     ]
     assert report["activeAfterSwitch"] == 1
     assert report["tabsAfterClose"] == 1
-    # The strip torn down by the push: the live indicator is released
-    # back to #hdr so the pill never disappears with the row.
+    # The strip torn down by the push: the service row is released
+    # back to #hdr in its original order so nothing disappears with
+    # the strip's row.
     assert report["stripGoneAfterRelease"] is True
     assert report["connHostAfterRelease"] == "hdr"
+    assert report["hdrOrderAfterRelease"] == [
+        "taskline",
+        "model-status",
+        "conn",
+        "settings-open",
+        "deps-toggle",
+    ]
+    assert report["hdrUnretired"] is True
 
 
 async def test_index_carries_the_merge_screen(client: TestClient) -> None:

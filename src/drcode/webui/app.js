@@ -1886,12 +1886,14 @@
       if (!hd) {
         var collapsible = isCollapsible(block);
         var root = el("article", blockClass(block));
-        /* Assistant blocks are PLAIN TEXT (live stream and history
-         * alike): no head strip at all — the label row serves nothing
-         * on a non-collapsible block, and the timestamp chip goes with
-         * it. Only collapsible kinds (thinking / tool call) and the
-         * user block keep a head. */
-        var headless = (block.kind || "assistant") === "assistant";
+        /* Assistant and user blocks are PLAIN TEXT (live stream and
+         * history alike): no head strip at all — the label row serves
+         * nothing on a non-collapsible block, and the timestamp chip
+         * goes with it. Only collapsible kinds (thinking / tool call)
+         * keep a head. The user block keeps its frame/background; just
+         * the "USER" label row above the text is dropped. */
+        var kind = block.kind || "assistant";
+        var headless = kind === "assistant" || kind === "user";
         var body = null;
         if (!headless) {
           var head = el("div", "block-head");
@@ -2411,10 +2413,11 @@
       },
       renderTimeline: function (state) {
         /* Full rebuild of the main timeline: the selected task's
-         * persistent transcript entries first (as settled blocks, head
-         * = role label + clock time), then the live run blocks of the
-         * current view. Without a selection this is exactly the old
-         * blocks-only render; an open view with no (yet) fetched
+         * persistent transcript entries first (as settled blocks,
+         * collapsible kinds headed with role label + clock time, the
+         * user/assistant kinds plain text), then the live run blocks
+         * of the current view. Without a selection this is exactly the
+         * old blocks-only render; an open view with no (yet) fetched
          * history shows the explicit empty state. A rebuild that
          * started from the bottom (or from an empty timeline — i.e.
          * a fresh selection) lands back at the bottom, on the newest

@@ -333,6 +333,15 @@ def test_style_css_assistant_block_is_plain_text() -> None:
     assert not css_rules(css, ".block.assistant > .block-head")
 
 
+def test_style_css_user_block_keeps_frame_no_head_rule() -> None:
+    """User timeline blocks keep their panel frame (no .block.user
+    override touches border/background) — but the head row is not built
+    for them anymore (app.js), so no stale head-color rule survives."""
+    css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
+    assert not css_rules(css, ".block.user")
+    assert not css_rules(css, ".block.user > .block-head")
+
+
 async def test_static_without_token_is_401(client: TestClient) -> None:
     # The uniform-guard invariant: no unauthenticated endpoint, static
     # assets included (the client passes the token via the query string).
@@ -1952,6 +1961,52 @@ async def test_assistant_block_renders_as_plain_text(tmp_path: Path) -> None:
     (empty,) = timeline_blocks(dom)
     assert [c["class"] for c in empty["children"]] == ["block-text"]
     assert empty["children"][0]["text"] == "(no recorded history)"
+
+
+@requires_node
+async def test_user_block_renders_headless(tmp_path: Path) -> None:
+    # User timeline blocks keep their frame (the .block class stays, so
+    # the panel background/border survive) but carry NO .block-head row
+    # anymore — the uppercase "USER" label above the text is gone, in
+    # the live stream...
+    dom = run_webui(
+        tmp_path,
+        [
+            frame("view_reset", task="t1", epoch=1),
+            frame("block_new", task="t1", epoch=1, block="b1", kind="user"),
+            frame("block_begin", task="t1", epoch=1, block="b1"),
+            frame("block_append", task="t1", epoch=1, block="b1", text="hello"),
+            frame("block_finish", task="t1", epoch=1, block="b1"),
+        ],
+    )
+    (article,) = blocks_of(dom)
+    assert article["class"] == "block user begun finished"
+    assert not any(c["class"] == "block-head" for c in article["children"])
+    assert [c["class"] for c in article["children"]] == ["block-text"]
+    assert article["children"][0]["text"] == "hello"
+
+    # ...and in the rendered history (transcript entry of role user).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload("t1", serialized_transcript()),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    (user, *_rest) = timeline_blocks(dom)
+    assert user["class"] == "block user begun finished"
+    assert not any(c["class"] == "block-head" for c in user["children"])
+    assert [c["class"] for c in user["children"]] == ["block-text"]
+    assert user["children"][0]["text"] == "fix the bug"
 
 
 @requires_node
@@ -4619,16 +4674,22 @@ async def test_select_task_shows_history_in_main_timeline(tmp_path: Path) -> Non
         "block tool_call begun finished collapsible collapsed",
     ]
     # the head is now structured: name, (collapsed) preview, right-edge
-    # stamp — except the assistant block, which is headless plain text
-    titled = [b for b in blocks if not b["class"].startswith("block assistant")]
+    # stamp — for the collapsible kinds only; the assistant AND user
+    # blocks are headless plain text
+    titled = [
+        b
+        for b in blocks
+        if not b["class"].startswith(("block assistant", "block user"))
+    ]
     assert [b["children"][0]["children"][0]["text"] for b in titled] == [
-        "user",
         "thinking",
         "tool call",
     ]
     stamps = [b["children"][0]["children"][-1]["text"] for b in titled]
-    assert stamps == ["10:00", "10:01", "10:01"]
-    assert blocks[0]["children"][1]["text"] == "fix the bug"
+    assert stamps == ["10:01", "10:01"]
+    # the user block keeps its frame (the .block class) but no head row
+    assert [c["class"] for c in blocks[0]["children"]] == ["block-text"]
+    assert blocks[0]["children"][0]["text"] == "fix the bug"
     assert blocks[2]["children"][0]["text"] == "Looking into it"
     assert blocks[2]["children"][0]["class"] == "block-text"
     # the failed-fetch paths of other panels stay quiet on success
@@ -4784,7 +4845,7 @@ async def test_selection_switch_swaps_timeline_history(tmp_path: Path) -> None:
     assert dom["state"]["viewTask"] == "t2"
     blocks = timeline_blocks(dom)
     assert len(blocks) == 4
-    assert blocks[0]["children"][1]["text"] == "fix the bug"
+    assert blocks[0]["children"][0]["text"] == "fix the bug"
     messages = [c["path"] for c in dom["calls"] if c["path"].endswith("/messages")]
     assert messages == ["/tasks/t1/messages", "/tasks/t2/messages"]
 

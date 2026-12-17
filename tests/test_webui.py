@@ -374,10 +374,11 @@ async def test_index_carries_the_create_panel_in_the_main_area(
 
 
 async def test_index_deps_editor_lives_in_the_main_area(client: TestClient) -> None:
-    # The selected task's dependency editor is a MAIN-area panel (a
-    # sibling of the scrolling #timeline under #main-row), NOT a
-    # sidebar block —
-    # its markup must come after the aside closes.
+    # The selected task's dependency editor moved INTO the task header
+    # strip (#th-deps, before the right-pinned #th-ctx): the chips list
+    # and the compact add-picker are #task-header children. The right
+    # column #task-deps remains in the markup but ALWAYS EMPTY — a
+    # placeholder under the future «running task info» block.
     resp = await client.get("/", params={"token": TOKEN})
     assert resp.status == 200
     body = await resp.text()
@@ -388,8 +389,23 @@ async def test_index_deps_editor_lives_in_the_main_area(client: TestClient) -> N
         'id="task-dep-add-btn"',
     ):
         assert marker in body, marker
+    hdr_start = body.index('id="task-header"')
+    ctx_pos = body.index('id="th-ctx"')
+    for marker in (
+        'id="task-deps-list"',
+        'id="task-dep-add"',
+        'id="task-dep-add-btn"',
+    ):
+        # Inside the strip, LEFT of the right-pinned context counter.
+        assert hdr_start < body.index(marker) < ctx_pos, marker
+    # The right column: present after the aside, but empty (a bare div
+    # with no editor leftovers inside).
     aside_end = body.index("</aside>")
     assert body.index('id="task-deps"') > aside_end
+    col = body[body.index('id="task-deps"') :]
+    col = col[: col.index("</div>")]
+    for marker in ("task-deps-list", "task-dep-add", "task-deps-head"):
+        assert marker not in col, marker
 
 
 async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None:
@@ -932,6 +948,7 @@ const els = {
   "task-deps": new El("div"),
   "task-deps-list": new El("ul"),
   "task-dep-add": new El("select"),
+  "task-dep-add-btn": new El("button"),
   "task-done": new El("button"),
   // the create + input forms and their fields (wireForms submit handlers)
   "task-form": new El("form"),
@@ -2361,10 +2378,12 @@ async def test_set_kind_validation_error_degrades_to_error_toast(
 
 @requires_node
 async def test_deps_block_renders_rows_and_filtered_picker(tmp_path: Path) -> None:
-    # The selected task's panel: one row per current depends_on id (with
+    # The selected task's dependency editor (now living in the task
+    # header strip, #th-deps): one chip per current depends_on id (with
     # a remove button stamped with the drop action) and an add-picker
     # built from the already-loaded list — self and already-listed deps
-    # excluded. Unselected → the block is hidden and the picker empty.
+    # excluded. No dependencies → the chip list stays EMPTY (no
+    # placeholder row in the strip).
     dom = run_webui(
         tmp_path,
         routes=[
@@ -2386,11 +2405,11 @@ async def test_deps_block_renders_rows_and_filtered_picker(tmp_path: Path) -> No
         ],
     )
     assert dom["depsVisible"] == "active"
-    # The list was rebuilt on selection: only the real dep rows remain
-    # (the pre-selection "(no dependencies)" stub was wiped).
-    (dep_row,) = dom["deps"]["children"]
-    assert dep_row["class"] == "dep-row"
-    label, btn = dep_row["children"]
+    # The chip list was rebuilt on selection: only the real dep chips
+    # remain (the editor lives in the header strip's #task-deps-list).
+    (dep_chip,) = dom["deps"]["children"]
+    assert dep_chip["class"] == "th-dep-chip"
+    label, btn = dep_chip["children"]
     assert label["class"] == "dep-label"
     assert label["text"] == "#t2 Beta"
     assert btn["class"] == "task-op dep-remove"
@@ -2404,7 +2423,8 @@ async def test_deps_block_renders_rows_and_filtered_picker(tmp_path: Path) -> No
     assert option["value"] == "t3"
     assert option["text"] == "#t3 Gamma"
 
-    # A second run with nothing selected: the block stays hidden.
+    # A second run with nothing selected: the strip's chip list stays
+    # empty (and the picker only carries the placeholder).
     dom = run_webui(
         tmp_path,
         routes=[
@@ -2417,10 +2437,91 @@ async def test_deps_block_renders_rows_and_filtered_picker(tmp_path: Path) -> No
         ops=[{"op": "loadTasks"}],
     )
     assert dom["depsVisible"] == ""
-    (row,) = dom["deps"]["children"]
-    assert row["class"] == "dep-empty"
+    assert dom["deps"]["children"] == []
     (placeholder,) = dom["depAddOptions"]
     assert placeholder["value"] == ""
+
+
+@requires_node
+async def test_deps_chip_click_removes_the_dependency(tmp_path: Path) -> None:
+    # The chip's × button: the delegated click (rooted at the header's
+    # #task-deps-list) removes ONE id via the same removeDep op
+    # ("dep-remove") — one PATCH with the remaining ids.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload(
+                            "t1", title="Alpha", depends_on=["t2", "t3"]
+                        ),
+                        task_summary_payload("t2", title="Beta"),
+                        task_summary_payload("t3", title="Gamma"),
+                    ]
+                },
+            ),
+            route(
+                "PATCH",
+                r"^/tasks/t1$",
+                json_={
+                    "task": task_summary_payload("t1", title="Alpha", depends_on=["t3"])
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"clickIn": {"id": "task-deps-list", "op": "dep-remove"}},
+        ],
+    )
+    patches = [c for c in dom["calls"] if c["method"] == "PATCH"]
+    assert [(c["path"], c["body"]["depends_on"]) for c in patches] == [
+        ("/tasks/t1", ["t3"])
+    ]
+
+
+@requires_node
+async def test_deps_add_button_click_rides_the_patch_path(tmp_path: Path) -> None:
+    # The compact add control in the header strip: setting the picker's
+    # value and clicking #task-dep-add-btn takes the SAME addDep path
+    # as the old column's button — one PATCH with the appended id.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha"),
+                        task_summary_payload("t2", title="Beta"),
+                    ]
+                },
+            ),
+            route(
+                "PATCH",
+                r"^/tasks/t1$",
+                json_={
+                    "task": task_summary_payload("t1", title="Alpha", depends_on=["t2"])
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"set": {"id": "task-dep-add", "value": "t2"}},
+            {"click": "task-dep-add-btn"},
+        ],
+    )
+    patches = [c for c in dom["calls"] if c["method"] == "PATCH"]
+    assert [(c["path"], c["body"]["depends_on"]) for c in patches] == [
+        ("/tasks/t1", ["t2"])
+    ]
 
 
 @requires_node
@@ -2592,8 +2693,8 @@ async def test_remove_dep_patches_the_full_depends_on_array(
     assert toast["class"] == "toast information"
     assert toast["children"][0]["text"] == "deps updated"
     assert toast["children"][1]["text"] == "#t1 depends on #t3"
-    (dep_row,) = [r for r in dom["deps"]["children"] if r["class"] == "dep-row"]
-    assert dep_row["children"][0]["text"] == "#t3 Gamma"
+    (dep_chip,) = [r for r in dom["deps"]["children"] if r["class"] == "th-dep-chip"]
+    assert dep_chip["children"][0]["text"] == "#t3 Gamma"
     # t2 stopped being a dependency — the picker offers it again.
     values = [o["value"] for o in dom["depAddOptions"]]
     assert values == ["", "t2"]

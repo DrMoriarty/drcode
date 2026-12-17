@@ -254,7 +254,9 @@
       todosTask: null,
       todos: [],
       todosReq: 0,
-      // -- deps column (the right column next to the timeline) --
+      // -- deps column (the right placeholder column next to the
+      // timeline; the dependency editor itself moved into the task
+      // header strip) --
       // depsHidden: the SESSION-scoped toggle of the header's
       // #deps-toggle button — never persisted to the settings, a fresh
       // page starts with the column revealed.
@@ -1841,11 +1843,14 @@
     }
 
     function renderDeps(state) {
-      /* The selected task's dependency editor: one row per current
-       * depends_on id (label + a × remove button stamped with the
-       * op action) plus the add-picker — every OTHER task of the
+      /* The selected task's dependency editor, living IN the task
+       * header strip (#th-deps): one chip per current depends_on id
+       * ("#id title" + a × remove button stamped with the op action)
+       * plus the compact add-picker — every OTHER task of the
        * already-loaded list (self and the already-listed deps
-       * excluded), same source as the panel, no extra fetch. */
+       * excluded), same source as before, no extra fetch. With no
+       * dependencies the chip list stays EMPTY (a compact strip, no
+       * placeholder row). */
       if (!depsListEl) { return; }
       var t = state.tasksById[state.selected];
       while (depsListEl.children.length) {
@@ -1854,23 +1859,22 @@
       if (t && t.depends_on && t.depends_on.length) {
         t.depends_on.forEach(function (dep) {
           var depTask = state.tasksById[dep];
-          var row = el("li", "dep-row");
-          row.appendChild(el("span", "dep-label",
+          var chip = el("li", "th-dep-chip");
+          chip.appendChild(el("span", "dep-label",
             "#" + dep + (depTask && depTask.title ? " " + depTask.title : "")));
           var btn = el("button", "task-op dep-remove", "×");
           btn.action = { op: "dep-remove", task: t.id, dep: dep };
-          row.appendChild(btn);
-          depsListEl.appendChild(row);
+          chip.appendChild(btn);
+          depsListEl.appendChild(chip);
         });
-      } else {
-        var empty = el("li", "dep-empty", "(no dependencies)");
-        depsListEl.appendChild(empty);
       }
       if (depsEl) {
-        // The session-scoped toggle rides ALONG the .active switch:
-        // .active = a task is selected (renderDeps's own rule),
-        // .hidden = the header's #deps-toggle collapsed the column —
-        // a re-render preserves it, the toggle is the only writer.
+        // The right column (#task-deps) is an ALWAYS-EMPTY placeholder
+        // under the future «running task info» block, but it keeps the
+        // old show/hide discipline: .active = a task is selected
+        // (renderDeps's own rule), .hidden = the header's #deps-toggle
+        // collapsed the column — a re-render preserves it, the toggle
+        // is the only writer.
         var cls = [];
         if (t) { cls.push("active"); }
         if (state.depsHidden) { cls.push("hidden"); }
@@ -2670,14 +2674,15 @@
         }
       });
     }
-    // The deps editor of the selected task: delegated clicks on the
-    // rows' × buttons (action stamps, same discipline as #tasks) and
-    // the add button reading the picker's current value.
-    var depsEl = document.getElementById("task-deps");
-    if (depsEl) {
-      depsEl.addEventListener("click", function (e) {
+    // The deps editor of the selected task now lives in the task
+    // header strip (#th-deps): delegated clicks on the chips' ×
+    // buttons (action stamps, same discipline as #tasks) rooted at the
+    // chip list, and the add button reading the picker's current value.
+    var depsListWireEl = document.getElementById("task-deps-list");
+    if (depsListWireEl) {
+      depsListWireEl.addEventListener("click", function (e) {
         var node = e.target;
-        while (node && node !== depsEl && !node.action) { node = node.parentNode; }
+        while (node && node !== depsListWireEl && !node.action) { node = node.parentNode; }
         if (!node || !node.action) { return; }
         var a = node.action;
         if (a.op === "dep-remove" && a.task && a.dep) {

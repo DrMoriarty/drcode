@@ -753,14 +753,16 @@ body.drc-tb-system #app {
   font-size: 0.8rem;
 }
 
-/* -- deps editor of the SELECTED task ------------------------------------------ */
+/* -- right placeholder column of the MAIN area ----------------------------------- */
 
 /* A side column INSIDE the main area (a sibling of the scrolling
- * #timeline under #main-row), not a sidebar block.
- * Same show/hide discipline as before the move: the .active class is
- * the single switch, driven by renderDeps (on while a task is
- * selected; an empty dependency list shows the empty state, not a
- * hide). */
+ * #timeline under #main-row), not a sidebar block. The dependency
+ * editor MOVED into the task header strip (#th-deps below), so the
+ * column is intentionally ALWAYS EMPTY — a placeholder under the
+ * future «running task info» block. The old show/hide discipline is
+ * kept as-is so the future content inherits the same wiring: the
+ * .active class is driven by renderDeps (on while a task is selected)
+ * and the header's #deps-toggle adds the session-scoped .hidden. */
 #task-deps {
   display: none;
   flex: 0 0 13rem;
@@ -780,20 +782,9 @@ body.drc-tb-system #app {
  * column stays collapsed until the toggle brings it back). */
 #task-deps.hidden { display: none; }
 
-#task-deps-head {
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--muted);
-  margin-bottom: 0.3rem;
-}
-
-#task-deps-list {
-  list-style: none;
-  margin: 0 0 0.4rem;
-  padding: 0;
-}
-
+/* The per-dependency ROW styles shared with the create panel's picker
+ * (#task-create-deps-list): the header's chips reuse only .dep-label /
+ * .dep-remove (see the #th-deps cluster below). */
 .dep-row {
   display: flex;
   align-items: center;
@@ -825,9 +816,12 @@ body.drc-tb-system #app {
   gap: 0.4rem;
 }
 
+/* The compact add-picker now lives in the task header strip (#th-deps):
+ * capped width so a long option label cannot push the strip apart. */
 #task-dep-add {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 9rem;
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
@@ -850,6 +844,59 @@ body.drc-tb-system #app {
 }
 
 #task-dep-add-btn:hover { color: var(--text); border-color: var(--accent); }
+
+/* -- deps editor IN the task header strip (#th-deps) ------------------------------ */
+
+/* The selected task's dependency editor moved INTO the header strip:
+ * one chip per dependency («#id title ×» with a clickable removal
+ * button) plus the compact add-picker, all between the info chips and
+ * the right-pinned #th-ctx. The chips mirror the create panel's rows
+ * (.dep-label / .dep-remove shared styles above). */
+#th-deps {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+#th-deps[hidden] { display: none; }
+
+#task-deps-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.th-dep-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.05rem 0.35rem;
+  color: var(--muted);
+}
+
+#task-deps-list .dep-label { max-width: 10rem; }
+
+#task-deps-list .dep-remove {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0;
+  cursor: pointer;
+}
+
+/* The context counter is pinned to the RIGHT edge of the strip: the
+ * info chips fill left→right, #th-ctx rides the far end. */
+#th-ctx { margin-left: auto; }
 
 /* -- deps picker of the CREATE panel --------------------------------------------- */
 

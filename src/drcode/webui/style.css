@@ -1034,13 +1034,6 @@ body.drc-tb-system #app {
   text-decoration: line-through;
 }
 
-.todo-empty {
-  display: block;
-  color: var(--muted);
-  font-style: italic;
-  font-size: 0.8rem;
-}
-
 /* -- activity panel: the selected task's dev-transcript feed --------------------- */
 
 /* Hidden by default; the `hidden` attribute is the single show/hide

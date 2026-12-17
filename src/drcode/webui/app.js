@@ -2074,16 +2074,16 @@
 
     function renderTodos(state) {
       /* The selected task's checklist: visibility (hidden without a
-       * selection), the "todos N/N" counter header and one row per
-       * item — done items in the .done class (strike-through-dim,
-       * the TUI panel's rendering), open ones normal. An empty
-       * checklist renders the explicit empty-state row (e.g. a
-       * non-feature task that never got todos). Same minimal element
-       * surface as every other renderer here. */
+       * selection AND with an empty checklist — no "todos 0/0" shell
+       * for a task that never got todos), the "todos N/N" counter
+       * header and one row per item — done items in the .done class
+       * (strike-through-dim, the TUI panel's rendering), open ones
+       * normal. Same minimal element surface as every other renderer
+       * here. */
       if (!todoPanelEl) { return; }
-      var on = !!state.todosTask;
-      todoPanelEl.hidden = !on;
       var todos = state.todos || [];
+      var on = !!state.todosTask && todos.length > 0;
+      todoPanelEl.hidden = !on;
       var done = 0;
       todos.forEach(function (t) { if (t.done) { done += 1; } });
       if (todoTitleEl) {
@@ -2096,10 +2096,6 @@
         todoListEl.removeChild(todoListEl.children[todoListEl.children.length - 1]);
       }
       if (!on) { return; }
-      if (!todos.length) {
-        todoListEl.appendChild(el("li", "todo todo-empty", "(no todos)"));
-        return;
-      }
       todos.forEach(function (item) {
         var row = el("li", "todo" + (item.done ? " done" : ""));
         row.appendChild(el("span", "todo-mark", item.done ? "✓" : "○"));

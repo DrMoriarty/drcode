@@ -4193,11 +4193,12 @@ async def test_todo_panel_renders_checklist_of_selected_task(
 
 
 @requires_node
-async def test_todo_panel_empty_state_for_task_without_todos(
+async def test_todo_panel_hidden_for_task_without_todos(
     tmp_path: Path,
 ) -> None:
     # A task with an empty checklist (e.g. a non-feature kind that never
-    # got todos) shows the explicit empty state, not a hidden panel.
+    # got todos) hides the panel entirely — no "todos 0/0" shell, no
+    # empty-state row. The panel appears with the FIRST todo.
     dom = run_webui(
         tmp_path,
         routes=[route("GET", r"^/tasks/t2$", json_=task_detail_payload("t2", []))],
@@ -4207,11 +4208,8 @@ async def test_todo_panel_empty_state_for_task_without_todos(
             {"wait": 0},
         ],
     )
-    assert dom["todos"]["visible"] is True
-    assert dom["todos"]["title"] == "todos 0/0"
-    (row,) = todo_rows(dom)
-    assert row["class"] == "todo todo-empty"
-    assert row["text"] == "(no todos)"
+    assert dom["todos"]["visible"] is False
+    assert todo_rows(dom) == []
 
 
 @requires_node
@@ -4443,8 +4441,9 @@ async def test_todo_panel_task_removal_clears_panel(tmp_path: Path) -> None:
 async def test_todo_panel_fetch_error_degrades_into_error_toast(
     tmp_path: Path,
 ) -> None:
-    # A failed GET never kills the panel: the error lands in the toast
-    # channel, the panel stays visible (showing the empty state).
+    # A failed GET never kills the run: the error lands in the toast
+    # channel; with the checklist unknown the panel stays hidden (the
+    # empty-checklist visibility rule).
     dom = run_webui(
         tmp_path,
         routes=[route("GET", r"^/tasks/t1$", status=500, json_={"error": "boom"})],
@@ -4454,7 +4453,7 @@ async def test_todo_panel_fetch_error_degrades_into_error_toast(
             {"wait": 0},
         ],
     )
-    assert dom["todos"]["visible"] is True
+    assert dom["todos"]["visible"] is False
     (toast,) = dom["toasts"]
     assert toast["class"] == "toast error"
     assert toast["children"][0]["text"] == "todos failed"

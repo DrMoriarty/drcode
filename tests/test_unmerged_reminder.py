@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -206,6 +207,53 @@ def test_unmerged_commits_zero_without_isolation(git_root: Path) -> None:
     env = TaskEnvironment(git_root, ProjectSettings(task_isolation=TaskIsolation.OFF))
     assert not env.active
     assert env.unmerged_commits("t1") == 0
+
+
+# -- git missing from PATH (the broken-environment incident) -------------------------
+
+
+def simulate_missing_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulate the incident's broken session environment: the git binary
+    is not on PATH at all — every git spawn raises FileNotFoundError and
+    `shutil.which("git")` finds nothing (no real environment mutation,
+    in the tests/network_mocks.py stub style)."""
+    real_run = subprocess.run
+    real_which = shutil.which
+
+    def run(cmd: list[str], *a: Any, **k: Any) -> subprocess.CompletedProcess[str]:
+        if cmd and cmd[0] == "git":
+            raise FileNotFoundError(2, "No such file or directory", "git")
+        return real_run(cmd, *a, **k)  # type: ignore[arg-type,return-value]
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(
+        shutil, "which", lambda name: None if name == "git" else real_which(name)
+    )
+
+
+def test_unmerged_commits_degrades_when_git_missing(
+    env: TaskEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git not on PATH at all (FileNotFoundError before any returncode):
+    the unmerged check answers 0 ("cannot tell") instead of crashing the
+    caller thread — the same degradation as any other git failure."""
+    simulate_missing_git(monkeypatch)
+    code, out = env._git("status")
+    assert code != 0
+    assert "FileNotFoundError" in out
+    assert env._branch_exists(branch_for("t1")) is False
+    assert env.current_branch() is None
+    assert env.unmerged_commits("t1") == 0
+
+
+def test_git_missing_detects_absent_binary(
+    env: TaskEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`git_missing` sees the broken environment `available` (a .git
+    check only) cannot: with the binary gone from PATH it flips True."""
+    assert TaskEnvironment.git_missing() is False
+    simulate_missing_git(monkeypatch)
+    assert TaskEnvironment.git_missing() is True
 
 
 # -- pipeline reminder on the PASSED finalization paths -----------------------------
@@ -425,6 +473,53 @@ async def test_reminder_fires_for_research_task(app_env: DrCodeApp) -> None:
     assert "on_research_accepted" in events
     assert f"git merge drcode/{task.id}" in events
     assert any(title == "Unmerged work" for title, _ in toasts)
+
+
+async def test_research_finalization_degrades_when_git_missing(
+    app_env: DrCodeApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The incident: a research task is finalized (COMPLETED) in a
+    session whose PATH is corrupted — git is not on PATH at all. The
+    finalization must NOT crash: the unmerged-work check degrades to an
+    explicit service event + toast, every step stays non-fatal and the
+    task stays COMPLETED."""
+    app = app_env
+    task = finished_task(app, kind=TaskKind.RESEARCH)
+    commit_on_branch(app.task_env, task.id)
+    toasts = track_toasts(app)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        simulate_missing_git(monkeypatch)
+        await app._finalize_research_completion(task)
+        await pilot.pause()
+    events = "\n".join(event_texts(task))
+    assert "git is not available (not found in PATH)" in events
+    assert branch_for(task.id) in events
+    assert any("git is not available" in msg for _, msg in toasts)
+    assert task.status is TaskStatus.COMPLETED
+
+
+async def test_reminder_degrades_when_git_spawn_fails(
+    app_env: DrCodeApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backstop: even when the which-probe missed it (a git binary
+    that exists but cannot spawn), an OSError escaping the unmerged
+    check is caught by the reminder — degraded, never fatal."""
+    app = app_env
+    task = finished_task(app)
+    commit_on_branch(app.task_env, task.id)
+    toasts = track_toasts(app)
+
+    def boom(task_id: str) -> int:
+        raise PermissionError(13, "Permission denied", "git")
+
+    monkeypatch.setattr(app.task_env, "unmerged_commits", boom)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._remind_unmerged_work(task)
+        await pilot.pause()
+    assert "git is not available (not found in PATH)" in "\n".join(event_texts(task))
+    assert any("git is not available" in msg for _, msg in toasts)
 
 
 async def test_research_reminder_toast_softened_by_research_hook(

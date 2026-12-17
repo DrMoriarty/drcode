@@ -287,10 +287,15 @@ from pathlib import Path
 
 def _git(*args, cwd=None):
     """Shared helper: run git, return (returncode, combined output).
-    Never raises."""
-    proc = subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=120
-    )
+    Never raises: a missing git binary (`FileNotFoundError` — e.g. a
+    broken PATH) and other spawn failures degrade to (1, error text) —
+    the same shape as a git failure."""
+    try:
+        proc = subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=120
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, f"{type(e).__name__}: {e}"
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
@@ -331,12 +336,17 @@ def _repair_identical_tracked_changes(main, branch):
     status is read with a RAW subprocess (not the `_git` helper, whose
     combined-output `.strip()` would eat the leading space of the first
     `XY` pair and shift the path columns)."""
-    proc = subprocess.run(
-        ["git", "-C", str(main), "status", "--porcelain", "-uno"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(main), "status", "--porcelain", "-uno"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError):
+        # git unusable (e.g. missing from PATH) — nothing to repair, the
+        # caller's own `_git` calls will fail open the same way.
+        return [], []
     if proc.returncode != 0:
         return [], []
     candidates: list[str] = []

@@ -139,6 +139,7 @@ re-exports the shared names and defines the composed `TaskEnvironment`.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -320,18 +321,35 @@ class TaskEnvironment(_WorktreeLifecycleMixin, _BranchStateMixin):
 
     def _git(self, *args: str, cwd: Path | None = None) -> tuple[int, str]:
         """Run git in the project root (or `cwd`, e.g. a task's worktree);
-        returns (returncode, combined output)."""
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=cwd if cwd is not None else self.project_root,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-            **child_priority_kwargs(),
-        )
+        returns (returncode, combined output). Never raises: a missing
+        git binary (`FileNotFoundError` — e.g. a broken PATH) and any
+        other spawn failure degrade to returncode 1 with the error as
+        the output — the same shape every caller already treats as "git
+        cannot tell"."""
+        try:
+            proc = subprocess.run(
+                ["git", *args],
+                cwd=cwd if cwd is not None else self.project_root,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+                **child_priority_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            return 1, f"{type(e).__name__}: {e}"
         out = strip_malloc_stack_logging_noise(proc.stdout + proc.stderr).strip()
         return proc.returncode, out
+
+    @staticmethod
+    def git_missing() -> bool:
+        """True when the git binary is not on PATH at all (`shutil.which`) —
+        the broken-environment case `available` (a `.git`-on-disk check
+        only) cannot see: the pipeline keeps believing git works until
+        the first real call. Callers (the unmerged-work reminder) use it
+        to degrade with an explicit notice instead of a silent "merged /
+        nothing to do" answer."""
+        return shutil.which("git") is None
 
     def _branch_exists(self, branch: str) -> bool:
         code, _ = self._git("rev-parse", "--verify", "--quiet", branch)

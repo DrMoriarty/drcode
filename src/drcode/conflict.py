@@ -214,16 +214,20 @@ def numstat(cwd: Path, *args: str) -> list[DiffStat]:
     Sync + blocking — callers wrap it in a worker thread. Lives at the
     module level so the conflict screen can diff a strictly ff-able
     branch straight in the PROJECT ROOT (the fast-path ff state has no
-    worktree at all), not only inside a task's worktree."""
-    proc = subprocess.run(
-        ["git", "diff", "--numstat", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-        **child_priority_kwargs(),
-    )
+    worktree at all), not only inside a task's worktree. Never raises:
+    a missing git binary (a broken PATH) degrades to an empty list."""
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "--numstat", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            **child_priority_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
     if proc.returncode != 0:
         return []
     stats: list[DiffStat] = []
@@ -249,17 +253,20 @@ def diff_output(cwd: Path, *args: str) -> str | None:
     in the project root; staged: `--cached -- path` in the worktree).
 
     Sync + blocking — callers wrap it in a worker thread. Returns None
-    when git fails (an unknown rev, …) — the caller falls back to the
-    plain file content."""
-    proc = subprocess.run(
-        ["git", "diff", "--no-color", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-        **child_priority_kwargs(),
-    )
+    when git fails (an unknown rev, a missing binary on a broken PATH,
+    …) — the caller falls back to the plain file content."""
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "--no-color", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            **child_priority_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
     if proc.returncode != 0:
         return None
     return strip_malloc_stack_logging_noise(proc.stdout)
@@ -292,15 +299,20 @@ class ConflictWorktree:
     # -- git plumbing -----------------------------------------------------------
 
     def _git(self, *args: str) -> tuple[int, str]:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=self.worktree,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-            **child_priority_kwargs(),
-        )
+        """Run git in the worktree; never raises — a missing git binary
+        (a broken PATH) degrades to (1, error text) like any failure."""
+        try:
+            proc = subprocess.run(
+                ["git", *args],
+                cwd=self.worktree,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+                **child_priority_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            return 1, f"{type(e).__name__}: {e}"
         return proc.returncode, strip_malloc_stack_logging_noise(
             proc.stdout + proc.stderr
         ).strip()
@@ -438,14 +450,17 @@ class ConflictWorktree:
         return self._materialize(path, entry.theirs_oid, entry.theirs_mode)
 
     def _materialize(self, path: str, oid: str, mode: str | None) -> tuple[bool, str]:
-        proc = subprocess.run(
-            ["git", "cat-file", "blob", oid],
-            cwd=self.worktree,
-            capture_output=True,
-            timeout=120,
-            check=False,
-            **child_priority_kwargs(),
-        )
+        try:
+            proc = subprocess.run(
+                ["git", "cat-file", "blob", oid],
+                cwd=self.worktree,
+                capture_output=True,
+                timeout=120,
+                check=False,
+                **child_priority_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            return False, f"git cat-file failed: {type(e).__name__}: {e}"
         if proc.returncode != 0:
             return False, (
                 f"git cat-file failed: "

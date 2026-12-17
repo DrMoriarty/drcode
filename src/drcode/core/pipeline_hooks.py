@@ -528,10 +528,23 @@ class PipelineHooksLayer(CoreState):
         testing, so none of the PASSED-finalization steps run for it):
         anchor the completion snapshot on the branch, then the
         on_research_accepted hook (merge the docs branch) — or, without
-        the hook, the unmerged-work reminder. Every step is non-fatal."""
-        await self._anchor_research_snapshot(task)
-        await self._run_research_accepted_hook(task)
-        await self._remind_unmerged_work(task)
+        the hook, the unmerged-work reminder. Every step is non-fatal:
+        a git failure (the binary missing from a broken PATH, a spawn
+        error) degrades to a service event, the task stays COMPLETED."""
+        for step in (
+            self._anchor_research_snapshot,
+            self._run_research_accepted_hook,
+            self._remind_unmerged_work,
+        ):
+            try:
+                await step(task)
+            except (OSError, subprocess.SubprocessError) as e:
+                self._show_event(
+                    task,
+                    f"research finalization step failed (non-fatal): "
+                    f"{type(e).__name__}: {e}",
+                    kind="workflow",
+                )
 
     async def _remind_unmerged_work(self, task: Task) -> None:
         """After a finalization (PASSED for development tasks, plain
@@ -561,11 +574,23 @@ class PipelineHooksLayer(CoreState):
         env = self.task_env
         if not env.active and task.isolation_pinned is not True:
             return  # not isolated (for this task) — nothing lives on a task branch
+        if env.git_missing():
+            # The environment is broken (no git binary on PATH — e.g. a
+            # corrupted user PATH): `available` (a .git-on-disk check)
+            # cannot see it, so without this branch the check below would
+            # silently answer "merged". Say so explicitly, do not crash
+            # the finalization (principle 717651f7).
+            self._git_unavailable_notice(task)
+            return
         # The background completion removal must have finished before the
         # mergedness of the branch is judged (and before a hook payload
         # would be built from it — see _run_accepted_hook).
         await asyncio.to_thread(env.wait_removal, task.id)
-        unmerged = await asyncio.to_thread(env.unmerged_commits, task.id)
+        try:
+            unmerged = await asyncio.to_thread(env.unmerged_commits, task.id)
+        except (OSError, subprocess.SubprocessError) as e:
+            self._git_unavailable_notice(task, f"{type(e).__name__}: {e}")
+            return
         if unmerged <= 0:
             return  # merged (or never committed) — nothing to remind about
         branch = branch_for(task.id)
@@ -596,6 +621,24 @@ class PipelineHooksLayer(CoreState):
             self.host.host_notify(
                 text, title="Unmerged work", severity="warning", timeout=12
             )
+
+    def _git_unavailable_notice(self, task: Task, detail: str = "") -> None:
+        """Degradation for "git is not runnable at all" (not found in
+        PATH, spawn failure — principle 717651f7): the unmerged-work
+        check cannot run, so the reminder says so explicitly — service
+        event + toast — instead of a silent "nothing unmerged" and
+        instead of killing the finalization."""
+        text = (
+            f"git is not available (not found in PATH): could not check "
+            f"unmerged commits on branch {branch_for(task.id)}"
+        )
+        if detail:
+            text += f" ({detail})"
+        self._show_event(task, text, kind="workflow")
+        # The chat may be open on another task — also raise a toast.
+        self.host.host_notify(
+            text, title="Unmerged work", severity="warning", timeout=12
+        )
 
     def _apply_review_accept(self, task: Task) -> None:
         """Finish the task after an accept verdict: a sync-mode task is

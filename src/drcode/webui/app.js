@@ -90,6 +90,12 @@
  *     reloads on the viewed task's status transitions and run
  *     generation switches (view_reset); switching the selection swaps
  *     the whole view; a failed history fetch degrades silently;
+ *   openCreate / closeCreate — the CREATE-TASK panel over the MAIN
+ *     area (the sidebar hosts only the always-available "+ new task"
+ *     button): a state.view overlay like merge/settings (opening one
+ *     collapses the others); a successful submit closes it and selects
+ *     the created task, so the same area turns into that task's run
+ *     view; clicking a task in the sidebar collapses it too;
  *   openMerge / closeMerge / applyMergeFrame — the routing seams to the
  *     MERGE SCREEN (M3), whose logic lives in merge.js (window.DRMerge
  *     in the browser, require("./merge.js") in the headless harness):
@@ -217,6 +223,11 @@
       viewTask: null,
       transcript: [],
       transcriptReq: 0,
+      // -- the create-task panel (the MAIN area overlay) --
+      // The routing key is state.view ("run" | "merge" | "settings" |
+      // "create"), shared with the merge/settings screens — opening
+      // one collapses the others.
+      view: "run",
     };
     if (mergeMod) { mergeMod.initMergeState(state); }
     if (settingsMod) { settingsMod.initSettingsState(state); }
@@ -444,7 +455,7 @@
      * Opening re-renders the settings screen too — both are overlays
      * driven by state.view, the loser must collapse. */
     var p = mod && mod.openMerge ? mod.openMerge(state, rest, taskId) : Promise.resolve(null);
-    if (state.dom.renderSettings) { state.dom.renderSettings(state); }
+    renderOverlays(state);
     return p;
   }
 
@@ -453,6 +464,35 @@
      * when the module did not load. */
     if (mod && mod.openSettings) { return mod.openSettings(state, rest); }
     return Promise.resolve(null);
+  }
+
+  // -- the create-task panel (the MAIN area) --------------------------------------
+
+  /* The sidebar's "+ new task" button opens a full-area overlay over
+   * the timeline (the same overlay family as the merge/settings
+   * screens — state.view = "create" collapses the others through their
+   * renderers). Submitting the form closes the panel and SELECTS the
+   * created task, so the same main area turns into that task's run
+   * view (history + live stream + the bottom input row). Clicking a
+   * task in the sidebar while the panel is open also collapses it. */
+
+  function renderOverlays(state) {
+    /* Re-render every overlay from the shared state.view key: the
+     * winners show, the losers collapse. */
+    if (state.dom.renderMerge) { state.dom.renderMerge(state); }
+    if (state.dom.renderSettings) { state.dom.renderSettings(state); }
+    state.dom.renderCreate(state);
+    return state;
+  }
+
+  function openCreate(state) {
+    state.view = "create";
+    return renderOverlays(state);
+  }
+
+  function closeCreate(state) {
+    state.view = "run";
+    return renderOverlays(state);
   }
 
   /* The list state lives in the SAME reducer state as the stream: two
@@ -943,6 +983,9 @@
 
   function selectTask(state, taskId) {
     state.selected = taskId;
+    // A selection collapses the create panel: the main area becomes
+    // the task's run view (the selection IS the intent to watch it).
+    if (state.view === "create") { closeCreate(state); }
     state.dom.renderTasks(state);
     if (state.activityOpen) {
       // The open panel follows the selection: clear + render the empty
@@ -1295,6 +1338,8 @@
     var todoPanelEl = document.getElementById("todo-panel");
     var todoTitleEl = document.getElementById("todo-title");
     var todoListEl = document.getElementById("todo-list");
+    var createPanelEl = document.getElementById("task-create-panel");
+    var newOpenBtnEl = document.getElementById("task-new-open");
     var confirmReturnFocus = null;
     var handles = {};
     // The merge screen's adapter (merge.js owns its elements and its
@@ -1615,6 +1660,15 @@
       renderTasks: renderTasks,
       renderActivity: renderActivity,
       renderTodos: renderTodos,
+      renderCreate: function (state) {
+        /* The create-task overlay: shown only while state.view is
+         * "create" (the merge/settings renderers own the other views).
+         * The sidebar entry button carries the .active state. */
+        if (createPanelEl) { createPanelEl.hidden = state.view !== "create"; }
+        if (newOpenBtnEl) {
+          newOpenBtnEl.className = state.view === "create" ? "active" : "";
+        }
+      },
       renderMerge: function (state) {
         if (mergeAdapter) { mergeAdapter.renderMerge(state); }
       },
@@ -1714,9 +1768,36 @@
         var fields = { text: text };
         if (titleEl && titleEl.value.trim()) { fields.title = titleEl.value.trim(); }
         if (kindEl && kindEl.value) { fields.kind = kindEl.value; }
-        createTask(state, rest, fields);
-        if (textEl) { textEl.value = ""; }
-        if (titleEl) { titleEl.value = ""; }
+        // The success path turns the main area into the created task's
+        // run view: close the panel, select the task (the reducer
+        // switches the timeline to its history + live stream and the
+        // bottom input row follows the selection). A null result (the
+        // in-flight guard refused a double submit, or the POST failed)
+        // leaves the panel open.
+        createTask(state, rest, fields).then(function (created) {
+          if (created) {
+            closeCreate(state);
+            selectTask(state, created.id);
+            if (textEl) { textEl.value = ""; }
+            if (titleEl) { titleEl.value = ""; }
+          }
+        });
+      });
+    }
+    // The sidebar's "+ new task" entry button (always available) and
+    // the panel's × close.
+    var newOpenBtn = document.getElementById("task-new-open");
+    if (newOpenBtn) {
+      newOpenBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        openCreate(state);
+      });
+    }
+    var createCloseBtn = document.getElementById("task-create-close");
+    if (createCloseBtn) {
+      createCloseBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        closeCreate(state);
       });
     }
     var tasksEl = document.getElementById("tasks");
@@ -1908,12 +1989,14 @@
     if (settingsMod && settingsMod.wireSettings) {
       settingsMod.wireSettings(state, rest);
     }
-    // The header entry point into the settings screen.
+    // The header entry point into the settings screen. Opening one
+    // overlay collapses the others (the create panel included).
     var settingsOpenBtn = document.getElementById("settings-open");
     if (settingsOpenBtn) {
       settingsOpenBtn.addEventListener("click", function (e) {
         e.preventDefault();
         openSettingsVia(settingsMod, state, rest);
+        renderOverlays(state);
       });
     }
   }
@@ -1975,6 +2058,9 @@
     loadTodos: loadTodos,
     extractTodos: extractTodos,
     maybeRefreshTodos: maybeRefreshTodos,
+    // the create-task panel (the MAIN area overlay)
+    openCreate: openCreate,
+    closeCreate: closeCreate,
     // main timeline (the selected task's history view)
     loadViewedTranscript: loadViewedTranscript,
     reloadTimeline: reloadTimeline,

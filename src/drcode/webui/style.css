@@ -183,14 +183,81 @@ html, body {
   margin-bottom: 0.15rem;
 }
 
-/* -- task panel (wave W2) ------------------------------------------------------ */
+/* -- the create-task panel (the MAIN area) -------------------------------------- */
+
+/* The sidebar entry button: always visible (no selection required),
+ * highlighted while the create panel is open. */
+#side-new {
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+#task-new-open {
+  width: 100%;
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.35rem 0.6rem;
+  cursor: pointer;
+}
+
+#task-new-open:hover { border-color: var(--accent); }
+
+#task-new-open.active {
+  background: rgba(90, 167, 232, 0.15);
+  border-color: var(--accent);
+}
+
+/* The create panel: a full-area overlay over the timeline (the
+ * merge-panel/settings-panel discipline: the `hidden` attribute wins
+ * over any display rule). Submitting the form closes it and selects
+ * the created task — the same area becomes that task's run view. */
+#task-create-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  grid-column: 2;
+  overflow-y: auto;
+  background: var(--bg);
+  padding: 0.8rem 1rem;
+}
+
+#task-create-panel[hidden] { display: none; }
+
+#task-create-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+#task-create-title {
+  font-weight: bold;
+  color: var(--accent);
+  margin-right: auto;
+}
+
+#task-create-close {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.45rem;
+  cursor: pointer;
+}
+
+#task-create-close:hover { color: var(--text); border-color: var(--error); }
 
 #task-form {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
-  padding: 0.6rem;
-  border-bottom: 1px solid var(--border);
+  gap: 0.5rem;
+  max-width: 34rem;
 }
 
 #task-form textarea,

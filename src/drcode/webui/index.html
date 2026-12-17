@@ -16,21 +16,12 @@
     <span id="conn" class="conn connecting">connecting…</span>
   </header>
   <aside id="side">
-    <form id="task-form">
-      <textarea id="task-text" rows="3" placeholder="Describe a task…" aria-label="new task text"></textarea>
-      <div class="form-row">
-        <input id="task-title" placeholder="title (optional)" aria-label="new task title">
-        <select id="task-kind" aria-label="new task kind">
-          <option value="feature">feature</option>
-          <option value="bug">bug</option>
-          <option value="research">research</option>
-          <option value="idea">idea</option>
-          <option value="goal">goal</option>
-          <option value="milestone">milestone</option>
-        </select>
-      </div>
-      <button id="task-create" type="submit">Create task</button>
-    </form>
+    <!-- The create form lives in the MAIN area (#task-create-panel, an
+         overlay over the timeline); the sidebar only hosts the entry
+         button — available whether or not a task is selected. -->
+    <div id="side-new">
+      <button id="task-new-open" type="button">+ new task</button>
+    </div>
     <div id="task-filters" aria-label="task list filters">
       <input id="task-filter-text" placeholder="filter by #id or title…"
              aria-label="task search">
@@ -99,6 +90,27 @@
         <button id="task-done" type="button">mark done</button>
         <button id="task-activity" type="button">activity</button>
       </div>
+    </form>
+  </div>
+  <div id="task-create-panel" hidden aria-label="new task creation screen">
+    <div id="task-create-head">
+      <span id="task-create-title">new task</span>
+      <button id="task-create-close" type="button" aria-label="close new task panel">×</button>
+    </div>
+    <form id="task-form">
+      <textarea id="task-text" rows="5" placeholder="Describe a task…" aria-label="new task text"></textarea>
+      <div class="form-row">
+        <input id="task-title" placeholder="title (optional)" aria-label="new task title">
+        <select id="task-kind" aria-label="new task kind">
+          <option value="feature">feature</option>
+          <option value="bug">bug</option>
+          <option value="research">research</option>
+          <option value="idea">idea</option>
+          <option value="goal">goal</option>
+          <option value="milestone">milestone</option>
+        </select>
+      </div>
+      <button id="task-create" type="submit">Create task</button>
     </form>
   </div>
   <div id="settings-panel" hidden aria-label="settings screen">

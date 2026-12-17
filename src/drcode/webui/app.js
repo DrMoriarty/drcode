@@ -37,13 +37,15 @@
  *   setTaskFilter / clearTaskFilters / visibleTasks — the task-list
  *     filters (the SEARCH DIALOG's engine, see openTaskSearch): the
  *     text filter is a CLIENT-SIDE case-insensitive substring over
- *     id+title+first prompt (instant, per keystroke, no refetch), the
- *     kind select re-issues GET /tasks with the query param (no status
- *     filter — the sidebar's collapsible categories ARE the status
- *     dimension); a task merged by a WS event / REST summary that no
- *     longer matches the active filters stays in the state but is not
- *     rendered (a filtered-out task hides, a matching one updates);
- *     an empty filtered result renders an explicit empty-state row;
+ *     id+title+first prompt (instant, per keystroke, no refetch) and
+ *     is the DIALOG's private dimension — it never narrows the
+ *     sidebar (only searchHits applies it); the kind select re-issues
+ *     GET /tasks with the query param (no status filter — the
+ *     sidebar's collapsible categories ARE the status dimension); a
+ *     task merged by a WS event / REST summary that no longer matches
+ *     the active filters stays in the state but is not rendered (a
+ *     filtered-out task hides, a matching one updates); an empty
+ *     filtered result renders an explicit empty-state row;
  *   openTaskSearch / closeTaskSearch — the task-search dialog (the
  *     magnifier button's modal, the #goal-picker pattern): the text +
  *     kind controls live IN the dialog over a scrollable results list
@@ -760,10 +762,12 @@
    *
    *   - the search box filters CLIENT-SIDE: a case-insensitive
    *     substring over "#<id> <title>" applied to the ALREADY-LOADED
-   *     list, instantly, per keystroke, without a refetch;
+   *     list, instantly, per keystroke, without a refetch — and it is
+   *     the DIALOG's private dimension: the sidebar behind the dialog
+   *     never applies the text query (visibleTasks vs searchHits);
    *   - the status/kind selects re-issue GET /tasks with the query
    *     params (tasksPath) — the server does the filtering;
-   *   - the two layers COMPOSE at render time (visibleTasks): a task
+   *   - the two layers COMPOSE at render time: a task
    *     merged after the fetch by a WS event or a REST summary that
    *     no longer matches the active filters stays in the state (so a
    *     filter reset reveals it again) but is not rendered — the
@@ -771,8 +775,8 @@
    *     (a matching task updates in place, a non-matching one hides);
    *   - an empty filtered result renders an explicit empty-state row
    *     (a plain empty backlog stays silent, as before);
-   *   - one reset button (clearTaskFilters) drops all three at once
-   *     and refetches the unfiltered list.
+   *   - one reset (the dialog close, clearTaskFilters) drops all
+   *     three at once and refetches the unfiltered list.
    */
 
   function filtersActive(state) {
@@ -780,8 +784,18 @@
     return !!(f.text || f.status || f.kind);
   }
 
-  function taskMatchesFilters(state, t) {
+  function sidebarFiltersActive(state) {
+    /* The SIDEBAR's own filter dimensions: the server-side status/kind
+     * params only — the search dialog's text query never narrows the
+     * sidebar (typing in the dialog must not filter the task list
+     * behind it; the sidebar has no text control of its own). */
     var f = state.filters;
+    return !!(f.status || f.kind);
+  }
+
+  function taskMatchesFilters(f, t) {
+    /* One task against a filter object ({text, status, kind}) — the
+     * caller picks which dimensions to include. */
     if (f.status && (t.status || "") !== f.status) { return false; }
     if (f.kind && (t.kind || "") !== f.kind) { return false; }
     var q = (f.text || "").toLowerCase();
@@ -798,8 +812,17 @@
   }
 
   function visibleTasks(state) {
+    /* The SIDEBAR view: the status/kind dimensions only — the search
+     * dialog's text query is its own private dimension (searchHits). */
+    if (!sidebarFiltersActive(state)) { return state.tasks; }
+    return state.tasks.filter(function (t) { return taskMatchesFilters(state.filters, t); });
+  }
+
+  function searchHits(state) {
+    /* The search dialog's results: the FULL filter state incl. the
+     * text query, applied per keystroke over the already-loaded list. */
     if (!filtersActive(state)) { return state.tasks; }
-    return state.tasks.filter(function (t) { return taskMatchesFilters(state, t); });
+    return state.tasks.filter(function (t) { return taskMatchesFilters(state.filters, t); });
   }
 
   function tasksPath(state) {
@@ -844,9 +867,11 @@
    * merge-failed / the last error event), the date (completion when
    * present, else creation) and the capped first-prompt snippet. The
    * dialog's engine is the UNCHANGED client-side filter state
-   * (setTaskFilter / taskMatchesFilters / visibleTasks): the text box
-   * filters per keystroke over the already-loaded list, the kind select
-   * re-issues GET /tasks?kind=…, and every sidebar render keeps the
+   * (setTaskFilter / taskMatchesFilters): the text box filters per
+   * keystroke over the already-loaded list (a DIALOG-PRIVATE
+   * dimension — the sidebar behind the dialog never applies the text
+   * query, only the server-refetched kind dimension touches it), and
+   * every sidebar render keeps the
    * results live (a WS merge that matches the filter appears in the
    * dialog too). A row click selects the task and closes the dialog;
    * ANY close (row pick, ×, backdrop) clears the active filters — the
@@ -2345,9 +2370,11 @@
         tasksEl.removeChild(tasksEl.children[tasksEl.children.length - 1]);
       }
       var shown = visibleTasks(state);
-      if (!shown.length && filtersActive(state)) {
-        // Explicit empty-state: the filters hid everything (a plain
-        // empty backlog stays silent, as before the filters existed).
+      if (!shown.length && sidebarFiltersActive(state)) {
+        // Explicit empty-state: the sidebar's own filters (the
+        // server-side status/kind params) hid everything — the search
+        // dialog's text query never empties the sidebar (a plain empty
+        // backlog stays silent, as before the filters existed).
         tasksEl.appendChild(el("div", "tasks-empty", "no tasks match the filters"));
       }
       var groups = {};
@@ -2770,7 +2797,7 @@
           taskSearchResultsEl.children[taskSearchResultsEl.children.length - 1]
         );
       }
-      var hits = visibleTasks(state);
+      var hits = searchHits(state);
       if (!hits.length) {
         taskSearchResultsEl.appendChild(
           el("li", "task-search-empty", "no tasks match the filters")

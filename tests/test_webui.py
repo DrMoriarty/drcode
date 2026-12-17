@@ -92,8 +92,10 @@ Four layers are verified:
   / ``last_error`` / ``completed_at`` / ``unmerged`` keys of
   ``task_summary``). The
   engine is the unchanged filter state (``setTaskFilter`` /
-  ``taskMatchesFilters`` / ``visibleTasks``): the sidebar filters in
-  parallel while the dialog is open, a row click selects the task and
+  ``taskMatchesFilters``): the text query is the DIALOG's private
+  dimension (the sidebar behind the dialog never applies it — typing
+  filters only the dialog's result list), the kind select server-refetches
+  the shared list, a row click selects the task and
   closes the dialog, and ANY close (row pick, ×, backdrop) clears the
   filters — a closed dialog never leaves the sidebar silently filtered.
 
@@ -4580,8 +4582,10 @@ async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
     )
     assert dom["taskSearch"]["visible"] is True
     assert [r["children"][0]["text"] for r in search_rows(dom)] == ["#t1"]
-    # the sidebar filters in parallel (the same client-side engine)
-    assert [r["children"][1]["text"] for r in rows_of(dom)] == ["#t1"]
+    # the sidebar is NOT filtered by the dialog's text query (the text
+    # dimension is the dialog's private one — only the result list
+    # narrows)
+    assert [r["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
     # client-side only: no second request, the full list stays in state
     assert [c["path"] for c in dom["calls"]] == ["/tasks"]
     assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2"]
@@ -5022,8 +5026,37 @@ async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:
 
 
 async def test_filtered_empty_result_shows_empty_state(tmp_path: Path) -> None:
-    # An empty FILTERED result renders an explicit empty-state row; a
-    # plain empty backlog (no filters) stays silent, as before.
+    # An empty SIDEBAR-filtered result (the server-side kind param)
+    # renders an explicit empty-state row; the dialog's text query is
+    # its private dimension — it empties only the dialog's result list,
+    # never the sidebar; a plain empty backlog (no filters) stays
+    # silent, as before.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "GET",
+                r"^/tasks\?kind=bug$",
+                json_={"tasks": []},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-kind", "value": "bug"}},
+        ],
+    )
+    (empty,) = rows_of(dom)
+    assert empty["class"] == "tasks-empty"
+    assert empty["text"] == "no tasks match the filters"
+    # the text query never narrows the sidebar: no empty-state row, the
+    # full list stays
     dom = run_webui(
         tmp_path,
         routes=[
@@ -5040,9 +5073,8 @@ async def test_filtered_empty_result_shows_empty_state(tmp_path: Path) -> None:
             {"filter": {"id": "task-filter-text", "value": "zzz"}},
         ],
     )
-    (empty,) = rows_of(dom)
-    assert empty["class"] == "tasks-empty"
-    assert empty["text"] == "no tasks match the filters"
+    (row,) = rows_of(dom)
+    assert row["children"][1]["text"] == "#t1"
     # clearing the only task with no filters active: no empty-state row
     dom = run_webui(
         tmp_path,

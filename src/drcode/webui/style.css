@@ -614,6 +614,16 @@ body.drc-strip-live #app {
 
 .cat-chevron { flex: 0 0 auto; }
 
+/* Shared list reset: the task-status rows and the goals / principles
+ * lists are all plain <ul class="cat-list"> — kill the browser's
+ * default padding-inline-start (~40px) so rows align flush-left with
+ * the category heads. */
+.cat-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
 .collapsed .cat-list { display: none; }
 
 /* An EMPTY category is hidden entirely (no header, no rows) —

@@ -6224,6 +6224,10 @@ async def test_side_status_categories_group_and_toggle(tmp_path: Path) -> None:
     assert [c["class"] for c in cats] == ["side-cat cat-queued", "side-cat cat-active"]
     head, ul = cats[0]["children"]
     assert head["class"] == "side-sec-head cat-head"
+    # the row list is a .cat-list ul — the shared CSS reset
+    # (style.css .cat-list) strips the browser's default ~40px
+    # padding-inline-start so rows align flush-left with the heads
+    assert ul["class"] == "cat-list"
     assert head["action"] == {"op": "cat-toggle", "cat": "queued"}
     assert head["children"][0]["class"] == "cat-chevron"
     assert head["children"][0]["text"] == "▾"

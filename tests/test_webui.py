@@ -103,6 +103,29 @@ Four layers are verified:
   explicit confirm issues the POST. No git call exists anywhere in the
   client — REST/WS only.
 
+- **Task header + context/goal modals (the selected task's summary strip)** —
+  the header strip above the history band (``#task-header``: kind, #id,
+  ellipsized title, creation stamp, status, the ticking ⏱ status timer for
+  active/testing, the 🧠 context counter, the goal chip with its
+  assign/change button, the ⎇ branch, the ⟳ rounds, the $ cost) fed by the
+  NEW ``GET /tasks/{id}/header`` endpoint (one read per selection, deduped
+  refresh on the selected task's ``task_status``/``block_finish`` frames,
+  locally ticked by ``tickHeader`` between fetches; the strip renders from a
+  same-shaped sidebar-summary fallback while the fetch is in flight and
+  hides without a selection). The counter click opens ONE context modal
+  (``#ctx-modal``) over the NEW ``GET /tasks/{id}/context`` — one tab per
+  agent (development / testing / resolver; the header counter's agent
+  selected by default), each showing the ≈ transcript layout, the exact API
+  usage and the heaviest tool results; Escape/×/backdrop close it, a failed
+  fetch degrades into an error toast. The goal button opens the goal picker
+  (``#goal-picker``) over the loaded sidebar goal tree; saving PATCHes
+  ``/tasks/{id}`` ``{"goal_id": …}`` (the NEW link/unlink field of the
+  endpoint — the TUI palette's Link/Unlink analog, valid in every status),
+  merges the returned summary and refetches the header; failures degrade
+  into error toasts. On the server side the ``task_summary`` list payload
+  gained the additive header fields (``status_changed_at``, ``cost_usd``,
+  ``fix_rounds``, ``model_request_count``, ``isolation_pinned``).
+
 - **Settings screen (S4, ``webui/settings.js``)** — the six-tab settings
   surface (project / agents / github / models / goals / principles) over
   the S1–S3 REST API: the header "settings" button routes to the screen
@@ -594,6 +617,37 @@ const els = {
   "task-filter-status": Object.assign(new El("select"), { value: "" }),
   "task-filter-kind": Object.assign(new El("select"), { value: "" }),
   "task-filter-clear": new El("button"),
+  // the task-header strip (the selected task's summary chips; the
+  // strip + every chip start hidden, like the served page)
+  "task-header": Object.assign(new El("div"), { hidden: true }),
+  "th-kind": new El("span"),
+  "th-id": new El("span"),
+  "th-title": new El("span"),
+  "th-created": Object.assign(new El("span"), { hidden: true }),
+  "th-status": new El("span"),
+  "th-timer": Object.assign(new El("span"), { hidden: true }),
+  "th-ctx": new El("button"),
+  "th-goal-row": new El("span"),
+  "th-goal": new El("span"),
+  "th-goal-btn": new El("button"),
+  "th-branch": Object.assign(new El("span"), { hidden: true }),
+  "th-rounds": Object.assign(new El("span"), { hidden: true }),
+  "th-cost": Object.assign(new El("span"), { hidden: true }),
+  // the context modal (one modal, one tab per agent) + its head/backdrop
+  "ctx-modal": Object.assign(new El("div"), { hidden: true }),
+  "ctx-modal-title": new El("span"),
+  "ctx-modal-close": new El("button"),
+  "ctx-backdrop": new El("div"),
+  "ctx-tabs": new El("div"),
+  "ctx-body": new El("div"),
+  // the goal picker (the header's assign/change-goal dialog)
+  "goal-picker": Object.assign(new El("div"), { hidden: true }),
+  "goal-picker-title": new El("span"),
+  "goal-picker-close": new El("button"),
+  "goal-picker-backdrop": new El("div"),
+  "goal-picker-select": Object.assign(new El("select"), { value: "" }),
+  "goal-picker-cancel": new El("button"),
+  "goal-picker-save": new El("button"),
   // the merge screen (M3): the panel, its static action buttons, the
   // summary/checks/files/hunks containers
   "merge-panel": Object.assign(new El("div"), { hidden: true }),
@@ -973,6 +1027,33 @@ process.stdout.write(JSON.stringify({
     visible: !els["task-create-panel"].hidden,
     title: els["task-create-title"].textContent,
     newBtnClass: els["task-new-open"].className,
+  },
+  header: {
+    visible: !els["task-header"].hidden,
+    kind: els["th-kind"].textContent,
+    kindClass: els["th-kind"].className,
+    id: els["th-id"].textContent,
+    title: els["th-title"].textContent,
+    created: { text: els["th-created"].textContent, hidden: els["th-created"].hidden },
+    status: els["th-status"].textContent,
+    statusClass: els["th-status"].className,
+    timer: { text: els["th-timer"].textContent, hidden: els["th-timer"].hidden },
+    ctx: els["th-ctx"].textContent,
+    goal: els["th-goal"].textContent,
+    branch: { text: els["th-branch"].textContent, hidden: els["th-branch"].hidden },
+    rounds: { text: els["th-rounds"].textContent, hidden: els["th-rounds"].hidden },
+    cost: { text: els["th-cost"].textContent, hidden: els["th-cost"].hidden },
+  },
+  ctxModal: {
+    visible: !els["ctx-modal"].hidden,
+    title: els["ctx-modal-title"].textContent,
+    tabs: dump(els["ctx-tabs"]),
+    body: dump(els["ctx-body"]),
+  },
+  goalPicker: {
+    visible: !els["goal-picker"].hidden,
+    options: dump(els["goal-picker-select"]).children.map((o) => o.value),
+    selected: els["goal-picker-select"].value,
   },
   confirm: {
     visible: !els["confirm-layer"].hidden,
@@ -2345,8 +2426,13 @@ async def test_done_button_opens_confirm_without_post(tmp_path: Path) -> None:
         ],
     )
     # loadTasks's list GET + the todo panel's detail GET + the main
-    # timeline's transcript GET; NO post yet.
-    assert [(c["method"], c["path"]) for c in dom["calls"]] == [
+    # timeline's transcript GET (the task-header read is excluded — a
+    # viewer fetch beside the point here); NO post yet.
+    assert [
+        (c["method"], c["path"])
+        for c in dom["calls"]
+        if not c["path"].endswith("/header")
+    ] == [
         ("GET", "/tasks"),
         ("GET", "/tasks/t1"),
         ("GET", "/tasks/t1/messages"),
@@ -3557,7 +3643,9 @@ async def test_todo_panel_renders_checklist_of_selected_task(
     (call,) = [
         c
         for c in dom["calls"]
-        if c["method"] == "GET" and not c["path"].endswith("/messages")
+        if c["method"] == "GET"
+        and not c["path"].endswith("/messages")
+        and not c["path"].endswith("/header")
     ]
     assert call["path"] == "/tasks/t1"
     assert dom["todos"]["visible"] is True
@@ -3658,7 +3746,11 @@ async def test_todo_panel_refetches_on_block_frame_of_selected_task(
         ],
     )
     gets = [c for c in dom["calls"] if c["method"] == "GET"]
-    assert [c["path"] for c in gets if not c["path"].endswith("/messages")] == [
+    assert [
+        c["path"]
+        for c in gets
+        if not c["path"].endswith("/messages") and not c["path"].endswith("/header")
+    ] == [
         "/tasks/t1",
         "/tasks/t1",
     ]
@@ -3692,9 +3784,11 @@ async def test_todo_panel_refetches_on_block_frame_of_selected_task(
         ],
     )
     gets = [c for c in dom["calls"] if c["method"] == "GET"]
-    assert [c["path"] for c in gets if not c["path"].endswith("/messages")] == [
-        "/tasks/t1"
-    ]
+    assert [
+        c["path"]
+        for c in gets
+        if not c["path"].endswith("/messages") and not c["path"].endswith("/header")
+    ] == ["/tasks/t1"]
 
 
 @requires_node
@@ -3730,7 +3824,11 @@ async def test_todo_panel_task_status_frame_refreshes(tmp_path: Path) -> None:
         ],
     )
     gets = [c for c in dom["calls"] if c["method"] == "GET"]
-    assert [c["path"] for c in gets if not c["path"].endswith("/messages")] == [
+    assert [
+        c["path"]
+        for c in gets
+        if not c["path"].endswith("/messages") and not c["path"].endswith("/header")
+    ] == [
         "/tasks/t1",
         "/tasks/t1",
     ]
@@ -5718,3 +5816,801 @@ async def test_app_js_carries_the_settings_surface(client: TestClient) -> None:
         "DRSettings",
     ):
         assert marker in body, marker
+
+
+# -- task header (the selected task's summary strip) + the context/goal modals ------
+
+
+async def test_index_carries_the_task_header_and_modals(client: TestClient) -> None:
+    # The header strip lives in the MAIN column ABOVE the history band
+    # (#main-row); the context modal + the goal picker are modal layers
+    # of their own, started hidden like every other one.
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        'id="task-header"',
+        'id="th-kind"',
+        'id="th-id"',
+        'id="th-title"',
+        'id="th-created"',
+        'id="th-status"',
+        'id="th-timer"',
+        'id="th-ctx"',
+        'id="th-goal-row"',
+        'id="th-goal"',
+        'id="th-goal-btn"',
+        'id="th-branch"',
+        'id="th-rounds"',
+        'id="th-cost"',
+        'id="ctx-modal"',
+        'id="ctx-modal-title"',
+        'id="ctx-modal-close"',
+        'id="ctx-tabs"',
+        'id="ctx-body"',
+        'id="goal-picker"',
+        'id="goal-picker-select"',
+        'id="goal-picker-save"',
+    ):
+        assert marker in body, marker
+    # Layout contract: the strip is a child of #main-col rendered BEFORE
+    # the history band.
+    main_col = body.index('id="main-col"')
+    assert main_col < body.index('id="task-header"') < body.index('id="main-row"')
+
+
+async def test_app_js_carries_the_header_surface(client: TestClient) -> None:
+    resp = await client.get("/app.js", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        "loadHeader",
+        "fallbackHeader",
+        "maybeRefreshHeader",
+        "tickHeader",
+        "renderHeader",
+        "headerAgeSeconds",
+        "/header",
+        # the context modal
+        "openCtxModal",
+        "closeCtxModal",
+        "setCtxTab",
+        "loadCtx",
+        "renderCtxModal",
+        "/context",
+        # the goal picker + the goal PATCH
+        "openGoalPicker",
+        "closeGoalPicker",
+        "saveGoalPicker",
+        "setGoal",
+        "goal_id",
+    ):
+        assert marker in body, marker
+
+
+async def test_task_header_endpoint_payload(client: TestClient) -> None:
+    # GET /tasks/{id}/header: the identity fields + the ticking timer's
+    # anchor (status_changed_at), the cost, the rounds and the goal —
+    # linked through the same PATCH the header's goal button issues.
+    created = await client.post(
+        "/tasks",
+        json={"text": "Fix the header strip", "kind": "bug"},
+        headers=AUTH,
+    )
+    assert created.status == 201
+    task_id = (await created.json())["task"]["id"]
+    goal = await client.post(
+        "/goals", json={"title": "Web UI", "type": "goal"}, headers=AUTH
+    )
+    assert goal.status == 201
+    goal_id = (await goal.json())["id"]
+    linked = await client.patch(
+        f"/tasks/{task_id}", json={"goal_id": goal_id}, headers=AUTH
+    )
+    assert linked.status == 200
+    assert (await linked.json())["task"]["goal_id"] == goal_id
+
+    resp = await client.get(f"/tasks/{task_id}/header", headers=AUTH)
+    assert resp.status == 200
+    payload = await resp.json()
+    assert payload["task"] == task_id
+    assert payload["kind"] == "bug"
+    assert payload["title"] == "Fix the header strip"
+    assert payload["status"] == "queued"
+    assert payload["created_at"] is not None
+    assert payload["cost_usd"] == 0.0
+    assert payload["rounds"] == {"tester": 0, "resolver": 0, "fix": 0}
+    assert payload["goal"] == {"id": goal_id, "title": "Web UI", "type": "goal"}
+    assert payload["context"] is None  # never run — nothing to count
+
+    # The unlink half of the same surface.
+    unlinked = await client.patch(
+        f"/tasks/{task_id}", json={"goal_id": None}, headers=AUTH
+    )
+    assert unlinked.status == 200
+    fresh = await client.get(f"/tasks/{task_id}/header", headers=AUTH)
+    assert (await fresh.json())["goal"] is None
+
+
+async def test_patch_task_goal_unknown_id_is_400(client: TestClient) -> None:
+    created = await client.post("/tasks", json={"text": "x"}, headers=AUTH)
+    task_id = (await created.json())["task"]["id"]
+    resp = await client.patch(
+        f"/tasks/{task_id}", json={"goal_id": "nope"}, headers=AUTH
+    )
+    assert resp.status == 400
+    assert "unknown goal id" in (await resp.json())["error"]
+
+
+async def test_task_summary_carries_the_header_fields(client: TestClient) -> None:
+    # The list surface carries the additive header fields (the strip's
+    # instant fallback render source).
+    created = await client.post("/tasks", json={"text": "body"}, headers=AUTH)
+    summary = (await created.json())["task"]
+    for field in (
+        "status_changed_at",
+        "cost_usd",
+        "fix_rounds",
+        "model_request_count",
+        "isolation_pinned",
+    ):
+        assert field in summary, field
+
+
+async def test_task_context_endpoint_breakdown(
+    client: TestClient, manager: TaskManager
+) -> None:
+    # GET /tasks/{id}/context: one report per agent (dev / tester /
+    # resolver), the ≈ part-kind layout over the persisted transcripts,
+    # the exact usage and the run model keys.
+    created = await client.post("/tasks", json={"text": "body"}, headers=AUTH)
+    task_id = (await created.json())["task"]["id"]
+    task = manager.get(task_id)
+    task.messages = [
+        {
+            "kind": "request",
+            "parts": [{"part_kind": "user-prompt", "content": "please fix it"}],
+        },
+        {
+            "kind": "response",
+            "parts": [
+                {
+                    "part_kind": "tool-call",
+                    "tool_name": "run_bash",
+                    "tool_call_id": "c1",
+                    "args": {"command": "pytest"},
+                },
+                {"part_kind": "text", "content": "done"},
+            ],
+            "usage": {"input_tokens": 100, "output_tokens": 20},
+        },
+        {
+            "kind": "request",
+            "parts": [
+                {
+                    "part_kind": "tool-return",
+                    "tool_call_id": "c1",
+                    "tool_name": "run_bash",
+                    "content": "1 passed " * 40,
+                },
+            ],
+        },
+        {
+            "kind": "response",
+            "parts": [{"part_kind": "text", "content": "green"}],
+            "usage": {"input_tokens": 300, "output_tokens": 10},
+        },
+    ]
+    task.tester_messages = [
+        [
+            {
+                "kind": "response",
+                "parts": [{"part_kind": "text", "content": "verified"}],
+                "usage": {"input_tokens": 50, "output_tokens": 5},
+            }
+        ]
+    ]
+    resp = await client.get(f"/tasks/{task_id}/context", headers=AUTH)
+    assert resp.status == 200
+    payload = await resp.json()
+    assert payload["task"] == task_id
+    agents = [a["agent"] for a in payload["agents"]]
+    assert agents == ["dev", "tester", "resolver"]
+    dev, tester, resolver = payload["agents"]
+    assert dev["requests"] == 2
+    assert dev["usage"]["input_tokens"] == 400
+    assert dev["usage"]["output_tokens"] == 30
+    assert dev["message_count"] == 4
+    assert dev["tool_calls"] == 1
+    assert tester["requests"] == 1
+    assert resolver["message_count"] == 0
+    labels = {a["agent"]: a["label"] for a in payload["agents"]}
+    assert labels == {
+        "dev": "development",
+        "tester": "testing",
+        "resolver": "resolver",
+    }
+    # The ≈ component buckets exist for every agent, the tool result of
+    # the dev transcript is counted (and listed among the heaviest).
+    assert any(
+        c["label"] == "tool results" and c["tokens"] > 0 for c in dev["components"]
+    )
+    assert any(h["tool_name"] == "run_bash" for h in dev["heaviest"])
+    assert dev["components"][0]["label"] == "user prompts"
+
+
+async def test_task_header_context_counter_reads_the_last_transcript(
+    client: TestClient, manager: TaskManager
+) -> None:
+    # The header's counter measures the LAST agent's context fill (the
+    # shared last_agent heuristic): a tester round after a dev run moves
+    # the counter onto the tester transcript.
+    created = await client.post("/tasks", json={"text": "body"}, headers=AUTH)
+    task_id = (await created.json())["task"]["id"]
+    task = manager.get(task_id)
+    task.messages = [
+        {
+            "kind": "response",
+            "parts": [],
+            "usage": {"input_tokens": 100, "output_tokens": 10},
+        }
+    ]
+    task.tester_messages = [
+        [
+            {
+                "kind": "response",
+                "parts": [],
+                "usage": {"input_tokens": 500, "output_tokens": 25},
+            }
+        ]
+    ]
+    resp = await client.get(f"/tasks/{task_id}/header", headers=AUTH)
+    payload = await resp.json()
+    assert payload["context"] == {"agent": "tester", "tokens": 525}
+    assert payload["rounds"]["tester"] == 1
+
+
+def dump_texts(node: dict[str, Any]) -> list[str]:
+    """Every textContent in a dumped subtree (the DOM shim does NOT fold
+    children into the parent's textContent, so containers are read by
+    walking their rendered children)."""
+    out = [node["text"]] if node.get("text") else []
+    for child in node.get("children", []):
+        out.extend(dump_texts(child))
+    return out
+
+
+def ctx_body_text(dom: dict[str, Any]) -> str:
+    """The rendered text of the context modal's body."""
+    return "\n".join(dump_texts(dom["ctxModal"]["body"]))
+
+
+def header_payload(status: str, **over: Any) -> dict[str, Any]:
+    """A canned GET /tasks/{id}/header payload (the fields the strip
+    renders)."""
+    payload: dict[str, Any] = {
+        "task": "t1",
+        "kind": "feature",
+        "title": "T",
+        "status": status,
+        "verification": None,
+        "created_at": None,
+        "status_changed_at": None,
+        "cost_usd": 0.0,
+        "model_request_count": 0,
+        "rounds": {"tester": 0, "resolver": 0, "fix": 0},
+        "goal": None,
+        "branch": None,
+        "context": None,
+    }
+    payload.update(over)
+    return payload
+
+
+@requires_node
+async def test_task_header_renders_on_selection_and_status_frame(
+    tmp_path: Path,
+) -> None:
+    # The strip renders the fallback summary the moment a selection
+    # happens, then swaps to the /header payload; a task_status frame of
+    # the selected task refetches it (the new anchor) and moves the
+    # status chip; a frame of ANOTHER task fetches nothing.
+    header_active = header_payload(
+        "active",
+        kind="bug",
+        title="Fix  the  strip",
+        created_at="2026-12-16T10:00:00+00:00",
+        status_changed_at="2026-12-16T10:00:00+00:00",
+        cost_usd=0.0123,
+        rounds={"tester": 2, "resolver": 0, "fix": 1},
+        goal={"id": "g1", "title": "Web UI", "type": "goal"},
+        branch={"name": "drcode/t1", "worktree": True},
+        context={"agent": "dev", "tokens": 12300},
+    )
+    routes = [
+        route("GET", r"^/tasks$", json_={"tasks": [task_summary_payload("t1")]}),
+        route("GET", r"^/tasks/t1/header$", json_=header_active),
+    ]
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    assert dom["header"]["visible"] is True
+    assert dom["header"]["kind"] == "bug"
+    assert dom["header"]["id"] == "#t1"
+    # The whitespace-normalized title (the CSS ellipsis does the cutting).
+    assert dom["header"]["title"] == "Fix the strip"
+    assert dom["header"]["status"] == "active"
+    # The timer is live on an active task; the created stamp is rendered.
+    assert dom["header"]["timer"]["hidden"] is False
+    assert dom["header"]["timer"]["text"].startswith("⏱ ")
+    assert dom["header"]["created"]["hidden"] is False
+    assert dom["header"]["cost"]["text"] == "$0.01"
+    assert dom["header"]["rounds"]["text"] == "⟳ test 2 · fix 1"
+    assert dom["header"]["branch"]["text"] == "⎇ drcode/t1"
+    assert dom["header"]["goal"] == "◎ Web UI"
+    assert dom["header"]["ctx"] == "🧠 12.3k"
+
+    # A status transition of the SELECTED task refetches the header (one
+    # deduped GET per burst).
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {
+                "frame": frame(
+                    "task_created", task="t1", title="Fix", kind="bug", origin="rest"
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"frame": frame("task_status", task="t1", status="testing", old="active")},
+            {"wait": 0},
+        ],
+    )
+    header_gets = [
+        c["path"]
+        for c in dom["calls"]
+        if c["method"] == "GET" and c["path"].endswith("/header")
+    ]
+    assert header_gets == ["/tasks/t1/header", "/tasks/t1/header"]
+
+    # A frame of a DIFFERENT task refreshes nothing.
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {
+                "frame": frame(
+                    "task_created", task="t1", title="Fix", kind="bug", origin="rest"
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"frame": frame("task_status", task="t9", status="active", old="queued")},
+            {"wait": 0},
+        ],
+    )
+    header_gets = [
+        c["path"]
+        for c in dom["calls"]
+        if c["method"] == "GET" and c["path"].endswith("/header")
+    ]
+    assert header_gets == ["/tasks/t1/header"]
+
+
+@requires_node
+async def test_task_header_hides_without_selection_and_timer_for_static_statuses(
+    tmp_path: Path,
+) -> None:
+    # No selection → the strip hides; a queued (timerless) header shows
+    # the status chip but keeps the ⏱ chip hidden, and tickHeader() is a
+    # no-op for it.
+    routes = [
+        route("GET", r"^/tasks/t1/header$", json_=header_payload("queued")),
+    ]
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {
+                "frame": frame(
+                    "task_created", task="t1", title="T", kind="feature", origin="rest"
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"op": {"op": "tickHeader"}},
+        ],
+    )
+    assert dom["header"]["visible"] is True
+    assert dom["header"]["timer"]["hidden"] is True
+    # The zero rounds / null branch / zero cost chips hide themselves.
+    assert dom["header"]["rounds"]["hidden"] is True
+    assert dom["header"]["branch"]["hidden"] is True
+    assert dom["header"]["cost"]["text"] == "$0.00"
+
+    # Deselecting (a removed task) hides the strip again.
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {
+                "frame": frame(
+                    "task_created", task="t1", title="T", kind="feature", origin="rest"
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"frame": frame("task_removed", task="t1")},
+            {"wait": 0},
+        ],
+    )
+    assert dom["header"]["visible"] is False
+
+
+@requires_node
+async def test_task_header_context_modal_opens_with_per_agent_tabs(
+    tmp_path: Path,
+) -> None:
+    # The header's context counter opens ONE modal whose tabs are the
+    # task's agents; the default tab is the agent the header counter
+    # measures; a tab click swaps the body; ×/Escape close it.
+    context = {
+        "task": "t1",
+        "cost_usd": 0.5,
+        "agents": [
+            {
+                "agent": "dev",
+                "label": "development",
+                "model_key": None,
+                "message_count": 4,
+                "tool_calls": 1,
+                "compacted": False,
+                "requests": 2,
+                "usage": {
+                    "input_tokens": 400,
+                    "output_tokens": 30,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                },
+                "last_cache_read": 0,
+                "last_cache_write": 0,
+                "system": None,
+                "components": [
+                    {"label": "user prompts", "tokens": 120, "count": 1},
+                    {"label": "retry prompts", "tokens": 0, "count": 0},
+                    {"label": "compaction summary", "tokens": 0, "count": 0},
+                    {"label": "generation", "tokens": 30, "count": None},
+                    {"label": "tool results", "tokens": 400, "count": 1},
+                ],
+                "heaviest": [
+                    {
+                        "tool_name": "run_bash",
+                        "label": "run_bash: pytest",
+                        "tokens": 400,
+                    }
+                ],
+            },
+            {
+                "agent": "tester",
+                "label": "testing",
+                "model_key": "openai/gpt",
+                "message_count": 1,
+                "tool_calls": 0,
+                "compacted": False,
+                "requests": 1,
+                "usage": {
+                    "input_tokens": 50,
+                    "output_tokens": 5,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                },
+                "last_cache_read": 0,
+                "last_cache_write": 0,
+                "system": None,
+                "components": [
+                    {"label": "user prompts", "tokens": 0, "count": 0},
+                    {"label": "retry prompts", "tokens": 0, "count": 0},
+                    {"label": "compaction summary", "tokens": 0, "count": 0},
+                    {"label": "generation", "tokens": 5, "count": None},
+                    {"label": "tool results", "tokens": 0, "count": 0},
+                ],
+                "heaviest": [],
+            },
+            {
+                "agent": "resolver",
+                "label": "resolver",
+                "model_key": None,
+                "message_count": 0,
+                "tool_calls": 0,
+                "compacted": False,
+                "requests": 0,
+                "usage": {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                },
+                "last_cache_read": 0,
+                "last_cache_write": 0,
+                "system": None,
+                "components": [],
+                "heaviest": [],
+            },
+        ],
+    }
+    routes = [
+        route("GET", r"^/tasks/t1/context$", json_=context),
+        route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+        route(
+            "GET",
+            r"^/tasks/t1/header$",
+            json_=header_payload(
+                "queued",
+                cost_usd=0.5,
+                rounds={"tester": 1, "resolver": 0, "fix": 0},
+                context={"agent": "tester", "tokens": 55},
+            ),
+        ),
+    ]
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {
+                "frame": frame(
+                    "task_created", task="t1", title="T", kind="feature", origin="rest"
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"click": "th-ctx"},
+            {"wait": 0},
+        ],
+    )
+    assert dom["ctxModal"]["visible"] is True
+    assert dom["ctxModal"]["title"] == "context · #t1"
+    tabs = dom["ctxModal"]["tabs"]["children"]
+    assert [t["text"] for t in tabs] == ["development", "testing", "resolver"]
+    # The default tab: the agent the header counter measures (tester).
+    assert tabs[1]["class"] == "ctx-tab active"
+    body_text = ctx_body_text(dom)
+    assert "model: openai/gpt" in body_text
+    assert "1 msg · 1 req" in body_text
+    assert "exact usage" in body_text
+
+    # A tab click swaps the active tab + the body (delegated dispatch,
+    # the same walk-up-the-.action the merge screen's rows use).
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {
+                "frame": frame(
+                    "task_created", task="t1", title="T", kind="feature", origin="rest"
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"click": "th-ctx"},
+            {"wait": 0},
+            {"clickIn": {"id": "ctx-tabs", "op": "ctx-tab"}},
+        ],
+    )
+    tabs = dom["ctxModal"]["tabs"]["children"]
+    assert tabs[0]["class"] == "ctx-tab active"
+    body_text = ctx_body_text(dom)
+    assert "model: —" in body_text
+    assert "run_bash: pytest" in body_text
+    assert "4 msg · 2 req" in body_text
+
+    # Escape closes without any request; the × button too.
+    for closer in ({"key": "Escape"}, {"click": "ctx-modal-close"}):
+        dom = run_webui(
+            tmp_path,
+            routes=routes,
+            sequence=[
+                {"op": {"op": "wireForms"}},
+                {
+                    "frame": frame(
+                        "task_created",
+                        task="t1",
+                        title="T",
+                        kind="feature",
+                        origin="rest",
+                    )
+                },
+                {"op": {"op": "selectTask", "args": ["t1"]}},
+                {"wait": 0},
+                {"click": "th-ctx"},
+                {"wait": 0},
+                closer,
+            ],
+        )
+        assert dom["ctxModal"]["visible"] is False
+
+
+@requires_node
+async def test_context_modal_failure_degrades_to_error_toast(
+    tmp_path: Path,
+) -> None:
+    # A failed /context fetch closes the modal and lands an error toast
+    # (the same degradation discipline as every other REST op).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1/context$", status=500, json_={"error": "boom"}),
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {
+                "frame": frame(
+                    "task_created", task="t1", title="T", kind="feature", origin="rest"
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"click": "th-ctx"},
+            {"wait": 0},
+        ],
+    )
+    assert dom["ctxModal"]["visible"] is False
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "context failed"
+    assert toast["children"][1]["text"] == "boom"
+
+
+@requires_node
+async def test_goal_picker_patches_goal_id(tmp_path: Path) -> None:
+    # The header's goal button opens the picker over the loaded goal
+    # tree (the current assignment preselected); "assign" PATCHes
+    # /tasks/{id} {"goal_id": …}, merges the returned summary, refetches
+    # the header and closes the picker; "(no goal)" sends null.
+    goals = [
+        {
+            "id": "g1",
+            "title": "Web UI",
+            "type": "goal",
+            "status": "active",
+            "parent_id": None,
+            "children": [],
+        },
+        {
+            "id": "g2",
+            "title": "Speed",
+            "type": "idea",
+            "status": "active",
+            "parent_id": None,
+            "children": [],
+        },
+    ]
+    routes = [
+        route("GET", r"^/goals$", json_={"goals": goals}),
+        route("GET", r"^/tasks$", json_={"tasks": [task_summary_payload("t1")]}),
+        route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+        route("GET", r"^/tasks/t1/header$", json_=header_payload("queued")),
+        route(
+            "PATCH",
+            r"^/tasks/t1$",
+            json_={"task": task_summary_payload("t1", goal_id="g2")},
+        ),
+    ]
+    base = [
+        {"op": {"op": "loadTasks"}},
+        {"op": {"op": "loadSidebarGoals"}},
+        {"op": {"op": "wireForms"}},
+        {
+            "frame": frame(
+                "task_created", task="t1", title="A task", kind="feature", origin="rest"
+            )
+        },
+        {"op": {"op": "selectTask", "args": ["t1"]}},
+        {"wait": 0},
+        {"click": "th-goal-btn"},
+    ]
+    dom = run_webui(tmp_path, routes=routes, sequence=base)
+    assert dom["goalPicker"]["visible"] is True
+    assert dom["goalPicker"]["options"] == ["", "g1", "g2"]
+    assert dom["goalPicker"]["selected"] == ""
+
+    # Pick g2 and save: exactly one PATCH with the picked id, the
+    # summary merged back into the sidebar.
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=base
+        + [
+            {"set": {"id": "goal-picker-select", "value": "g2"}},
+            {"click": "goal-picker-save"},
+            {"wait": 0},
+        ],
+    )
+    (patch,) = [c for c in dom["calls"] if c["method"] == "PATCH"]
+    assert patch == {"method": "PATCH", "path": "/tasks/t1", "body": {"goal_id": "g2"}}
+    assert dom["goalPicker"]["visible"] is False
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast information"
+    assert toast["children"][1]["text"] == "#t1 → g2"
+    assert dom["state"]["tasks"][0]["goal_id"] == "g2"
+
+    # "(no goal)" sends the unlink null.
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=base
+        + [
+            {"set": {"id": "goal-picker-select", "value": ""}},
+            {"click": "goal-picker-save"},
+            {"wait": 0},
+        ],
+    )
+    (patch,) = [c for c in dom["calls"] if c["method"] == "PATCH"]
+    assert patch["body"] == {"goal_id": None}
+
+    # Escape closes the picker without any request.
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=base + [{"key": "Escape"}],
+    )
+    assert dom["goalPicker"]["visible"] is False
+    assert not [c for c in dom["calls"] if c["method"] == "PATCH"]
+
+
+@requires_node
+async def test_goal_picker_failure_degrades_to_error_toast(
+    tmp_path: Path,
+) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/goals$", json_={"goals": []}),
+            route("GET", r"^/tasks$", json_={"tasks": [task_summary_payload("t1")]}),
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "PATCH",
+                r"^/tasks/t1$",
+                status=400,
+                json_={"error": "unknown goal id: 'nope'"},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"op": {"op": "wireForms"}},
+            {
+                "frame": frame(
+                    "task_created",
+                    task="t1",
+                    title="A task",
+                    kind="feature",
+                    origin="rest",
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"click": "th-goal-btn"},
+            {"set": {"id": "goal-picker-select", "value": "nope"}},
+            {"click": "goal-picker-save"},
+            {"wait": 0},
+        ],
+    )
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "goal failed"
+    assert toast["children"][1]["text"] == "unknown goal id: 'nope'"

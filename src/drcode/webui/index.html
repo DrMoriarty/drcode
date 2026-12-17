@@ -70,6 +70,31 @@
     </div>
   </aside>
   <div id="main-col">
+    <!-- The selected task's header strip (above the history band): one
+         line of chips fed by GET /tasks/{id}/header and the task_status
+         frames. The context counter is a BUTTON — the click opens the
+         per-agent context modal (#ctx-modal); the goal chip carries the
+         assign/change button (#th-goal-btn → #goal-picker). Every child
+         is optional at render time (a chip hides when its datum is
+         absent), and the whole strip is hidden without a selection. -->
+    <div id="task-header" hidden aria-label="selected task header">
+      <span id="th-kind" class="th-chip th-kind"></span>
+      <span id="th-id" class="th-chip th-id"></span>
+      <span id="th-title" class="th-title"></span>
+      <span id="th-created" class="th-chip th-dim"></span>
+      <span id="th-status" class="th-chip"></span>
+      <span id="th-timer" class="th-chip th-timer" hidden></span>
+      <button id="th-ctx" class="th-chip th-btn" type="button"
+              title="context breakdown (≈ per-agent)">ctx</button>
+      <span id="th-goal-row" class="th-chip th-dim">
+        <span id="th-goal"></span>
+        <button id="th-goal-btn" class="th-btn" type="button"
+                title="assign / change the task's goal">goal</button>
+      </span>
+      <span id="th-branch" class="th-chip th-dim"></span>
+      <span id="th-rounds" class="th-chip th-dim"></span>
+      <span id="th-cost" class="th-chip th-dim"></span>
+    </div>
     <!-- The selected task's todo checklist lives in the MAIN area, as a
          horizontal block BETWEEN the history timeline (#main-row) and
          the input row (never in the sidebar): same read-only panel,
@@ -357,6 +382,33 @@
         <button id="merge-file-cancel" type="button">cancel</button>
       </div>
       <ul id="merge-hunks"></ul>
+    </div>
+  </div>
+  <div id="ctx-modal" hidden aria-label="task context breakdown">
+    <div class="modal-backdrop" id="ctx-backdrop"></div>
+    <div class="modal-box ctx-box" role="dialog" aria-modal="true" aria-labelledby="ctx-modal-title">
+      <div class="modal-head">
+        <span id="ctx-modal-title">context</span>
+        <button id="ctx-modal-close" type="button" aria-label="close context modal">×</button>
+      </div>
+      <div id="ctx-tabs"></div>
+      <div id="ctx-body"></div>
+    </div>
+  </div>
+  <div id="goal-picker" hidden aria-label="assign task goal">
+    <div class="modal-backdrop" id="goal-picker-backdrop"></div>
+    <div class="modal-box goal-picker-box" role="dialog" aria-modal="true" aria-labelledby="goal-picker-title">
+      <div class="modal-head">
+        <span id="goal-picker-title">assign goal</span>
+        <button id="goal-picker-close" type="button" aria-label="close goal picker">×</button>
+      </div>
+      <div class="dep-add-row">
+        <select id="goal-picker-select" aria-label="goal"></select>
+      </div>
+      <div class="confirm-actions">
+        <button id="goal-picker-cancel" type="button">cancel</button>
+        <button id="goal-picker-save" type="button">assign</button>
+      </div>
     </div>
   </div>
   <div id="toasts"></div>

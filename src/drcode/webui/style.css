@@ -993,6 +993,287 @@ html, body {
 
 #confirm-cancel:hover { color: var(--text); border-color: var(--accent); }
 
+/* -- task header (the selected task's summary strip) ----------------------------- */
+
+/* One row of chips between the app bar and the history band. The title
+ * is the only flexible child (min-width: 0 + ellipsis) — every chip
+ * keeps its natural width and the strip never wraps; each chip hides
+ * itself (the `hidden` attribute + the [hidden] rule) when its datum is
+ * absent. */
+#task-header {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.3rem 0.75rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.78rem;
+}
+
+#task-header[hidden] { display: none; }
+
+.th-chip {
+  flex: 0 0 auto;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.th-chip[hidden] { display: none; }
+
+.th-chip.th-dim { color: var(--muted); }
+
+#task-header .th-kind { font-weight: bold; }
+
+#task-header .th-kind.kind-bug { color: var(--error); }
+#task-header .th-kind.kind-feature { color: var(--assistant); }
+#task-header .th-kind.kind-research { color: var(--warning); }
+
+.th-id { color: var(--accent); }
+
+.th-title {
+  flex: 0 1 auto;
+  min-width: 2rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: bold;
+}
+
+/* The status chip follows the sidebar row's status palette. */
+.th-status.status-queued { color: var(--warning); }
+.th-status.status-draft { color: var(--muted); }
+.th-status.status-hold { color: var(--accent); }
+.th-status.status-active { color: #4fc3e8; }
+.th-status.status-testing { color: var(--reasoning); }
+.th-status.status-completed { color: var(--assistant); }
+.th-status.status-clarification { color: var(--warning); }
+
+.th-timer { color: #4fc3e8; font-variant-numeric: tabular-nums; }
+
+/* The clickable chips: the context counter and the header's goal button. */
+#task-header .th-btn,
+#th-goal-row .th-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.05rem 0.4rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#task-header .th-btn:hover,
+#th-goal-row .th-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+#th-goal-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+#th-goal-row[hidden] { display: none; }
+
+#th-goal {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 14rem;
+}
+
+/* -- shared modal chrome (the context modal + the goal picker) -------------------- */
+
+/* The same fixed layer the confirm dialog uses; the `hidden` attribute
+ * is the single show/hide switch (hence the explicit [hidden] rule). */
+#ctx-modal,
+#goal-picker {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#ctx-modal[hidden],
+#goal-picker[hidden] { display: none; }
+
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(8, 10, 14, 0.65);
+}
+
+.modal-box {
+  position: relative;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.9rem 1rem;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.6rem;
+  font-weight: bold;
+}
+
+.modal-head button {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.modal-head button:hover { color: var(--text); }
+
+.ctx-box { width: min(34rem, 92vw); max-height: 80vh; }
+
+#ctx-tabs {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.ctx-tab {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.15rem 0.6rem;
+  cursor: pointer;
+}
+
+.ctx-tab:hover { color: var(--text); }
+
+.ctx-tab.active {
+  color: var(--text);
+  border-color: var(--accent);
+  background: rgba(90, 167, 232, 0.12);
+}
+
+#ctx-body {
+  overflow-y: auto;
+  min-height: 3rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.ctx-loading,
+.ctx-empty { color: var(--muted); }
+
+.ctx-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  color: var(--muted);
+  margin-bottom: 0.5rem;
+}
+
+.ctx-model { color: var(--accent); }
+
+.ctx-section { margin-bottom: 0.6rem; }
+
+.ctx-sec-title {
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 0.25rem;
+  padding-bottom: 0.1rem;
+}
+
+.ctx-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.ctx-row-fill {
+  flex: 1 1 auto;
+  border-bottom: 1px dotted var(--border);
+  min-width: 1rem;
+}
+
+.ctx-row-tokens {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ctx-usage {
+  display: flex;
+  gap: 0.75rem;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.ctx-usage .ctx-sec-title {
+  border-bottom: none;
+  margin-bottom: 0;
+}
+
+.ctx-usage-body { color: var(--text); }
+
+.goal-picker-box { width: min(24rem, 92vw); }
+
+#goal-picker-select {
+  width: 100%;
+  font: inherit;
+  font-size: 0.85rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.25rem;
+}
+
+#goal-picker .confirm-actions { margin-top: 0.75rem; }
+
+#goal-picker-cancel,
+#goal-picker-save {
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.7rem;
+  cursor: pointer;
+}
+
+#goal-picker-cancel {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+#goal-picker-cancel:hover { color: var(--text); border-color: var(--accent); }
+
+#goal-picker-save {
+  background: rgba(90, 167, 232, 0.15);
+  color: var(--text);
+  border: 1px solid var(--accent);
+}
+
+#goal-picker-save:hover { background: rgba(90, 167, 232, 0.3); }
+
 #confirm-ok {
   background: var(--error);
   color: #10131a;

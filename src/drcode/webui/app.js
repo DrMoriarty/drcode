@@ -256,6 +256,17 @@
       todosReq: 0,
       // -- sidebar «Goals» section (the read-only goal display tree) --
       goals: [],
+      // -- task header (the selected task's summary strip) --
+      // header: the GET /tasks/{id}/header payload of headerTask (or a
+      // same-shaped fallback built from the sidebar summary while the
+      // fetch is in flight); headerReq discards superseded responses.
+      headerTask: null,
+      header: null,
+      headerReq: 0,
+      // -- context modal (one modal, one tab per agent of the task) --
+      ctxModal: { open: false, task: null, data: null, tab: null, req: 0 },
+      // -- goal picker (the header's assign/change-goal dialog) --
+      goalPicker: { open: false, task: null },
       // -- main timeline (the selected task's history view) --
       // viewTask: the task whose history #timeline shows (null = the
       // default current-run view). transcript: the persistent dev
@@ -642,6 +653,7 @@
         if (state.selected === frame.task) { state.selected = null; }
         if (state.activityTask === frame.task) { closeActivity(state); }
         if (state.todosTask === frame.task) { clearTodos(state, frame.task); }
+        if (state.headerTask === frame.task) { clearHeader(state, frame.task); }
       }
       if (state.viewTask === frame.task) {
         // The viewed task is gone: back to the default current-run
@@ -656,6 +668,7 @@
     state.dom.renderTasks(state);
     maybeRefreshActivity(state, frame);
     maybeRefreshTodos(state, frame);
+    maybeRefreshHeader(state, frame);
     return state;
   }
 
@@ -981,6 +994,297 @@
     return state;
   }
 
+  // -- task header (the selected task's summary strip) -----------------------------
+
+  /* One GET /tasks/{id}/header per selection (plus a deduped refresh on
+   * the task's own frames — a status transition re-anchors the ticking
+   * status timer, a finished node moves the cost/round counters), kept
+   * ticking locally between fetches by the 1 s tickHeader(). The strip
+   * renders from the fallback summary the moment a selection happens,
+   * then swaps to the full payload when the fetch lands. A failed fetch
+   * degrades SILENTLY: the strip is a viewer (like the history timeline),
+   * the stale/fallback chips stay. */
+
+  function pad2(n) {
+    return (n < 10 ? "0" : "") + n;
+  }
+
+  function fmtAge(seconds) {
+    /* The compact live duration the timer chip shows (the TUI statusbar's
+     * _fmt_age shape): "45s", "3m 05s", "2h 14m". */
+    var s = Math.max(0, Math.floor(seconds));
+    if (s < 60) { return s + "s"; }
+    if (s < 3600) { return Math.floor(s / 60) + "m " + pad2(s % 60) + "s"; }
+    return Math.floor(s / 3600) + "h " + pad2(Math.floor((s % 3600) / 60)) + "m";
+  }
+
+  function fmtTokens(n) {
+    /* The ≈ token counter format of the TUI context dialog (45k, 1.2M). */
+    if (typeof n !== "number" || !isFinite(n) || n <= 0) { return "—"; }
+    if (n >= 1000000) {
+      return (n / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
+    }
+    if (n >= 1000) {
+      return (n / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+    }
+    return String(n);
+  }
+
+  function fmtCost(usd) {
+    if (typeof usd !== "number" || !isFinite(usd)) { return null; }
+    if (usd <= 0) { return "$0.00"; }
+    if (usd < 0.01) { return "$" + usd.toFixed(4); }
+    return "$" + usd.toFixed(2);
+  }
+
+  function fmtStamp(iso) {
+    /* ISO stamp → local "YYYY-MM-DD HH:MM" (the creation-date chip), or
+     * null for anything unparsable (the chip then hides). */
+    if (typeof iso !== "string" || !iso) { return null; }
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) { return null; }
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) +
+      " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+
+  var TIMER_STATUSES = { active: true, testing: true };
+
+  function headerAgeSeconds(header) {
+    /* Seconds in the CURRENT status — live only for the statuses where
+     * the stay is meaningful (active/testing, the TUI timer's rule) and
+     * anchored on the server's status_changed_at stamp (re-fetched on
+     * every transition, so restarts and re-queues stay honest). */
+    if (!header || !TIMER_STATUSES[header.status]) { return null; }
+    var stamp = header.status_changed_at;
+    if (typeof stamp !== "string" || !stamp) { return null; }
+    var then = Date.parse(stamp);
+    if (isNaN(then)) { return null; }
+    return Math.max(0, (Date.now() - then) / 1000);
+  }
+
+  function findGoal(state, goalId) {
+    /* One goal node of the loaded sidebar tree by id (the fallback
+     * header's goal label before the header fetch lands). */
+    var hit = null;
+    (function walk(nodes) {
+      (nodes || []).forEach(function (g) {
+        if (hit) { return; }
+        if (g.id === goalId) { hit = g; return; }
+        walk(g.children);
+      });
+    })(state.goals);
+    return hit;
+  }
+
+  function fallbackHeader(state, taskId) {
+    /* The same-shaped minimal payload the sidebar summary already
+     * covers: shown instantly on selection, replaced by the real
+     * /header payload when it lands. */
+    var t = state.tasksById[taskId];
+    var goal = t && t.goal_id ? findGoal(state, t.goal_id) : null;
+    return {
+      task: taskId,
+      kind: t ? t.kind : "feature",
+      title: t ? t.title : "",
+      status: t ? t.status : "queued",
+      verification: t ? t.verification || null : null,
+      created_at: t ? t.created_at || null : null,
+      status_changed_at: t ? t.status_changed_at || null : null,
+      cost_usd: t && typeof t.cost_usd === "number" ? t.cost_usd : 0,
+      rounds: { tester: 0, resolver: 0, fix: t ? t.fix_rounds || 0 : 0 },
+      goal: goal ? { id: goal.id, title: goal.title } : null,
+      branch: null,
+      context: null,
+    };
+  }
+
+  async function loadHeader(state, rest, taskId) {
+    /* GET /tasks/{id}/header → the strip's payload. The request ordinal
+     * (headerReq) discards a superseded response; opClaim collapses
+     * overlapping refreshes (a WS frame burst) into ONE request. */
+    if (!taskId || !rest) { return null; }
+    if (!opClaim(state, "header:" + taskId)) { return null; }
+    var req = state.headerReq = (state.headerReq || 0) + 1;
+    try {
+      var payload = await rest("GET", "/tasks/" + taskId + "/header", null);
+      if (state.headerReq !== req) { return null; } // superseded mid-flight
+      if (state.headerTask === taskId && payload) {
+        state.header = payload;
+        state.dom.renderHeader(state);
+      }
+      return payload;
+    } catch (e) {
+      return null; // silent: the strip keeps its last honest content
+    } finally {
+      opRelease(state, "header:" + taskId);
+    }
+  }
+
+  function maybeRefreshHeader(state, frame) {
+    /* The cheap live update: a status transition re-anchors the timer's
+     * stamp, a finished node (block_finish) moves the cost/rounds — one
+     * deduped refetch per burst of the selected task's frames. */
+    if (!state.rest || !state.headerTask) { return state; }
+    if (frame.task !== state.selected) { return state; }
+    if (frame.event !== "task_status" && frame.event !== "block_finish") {
+      return state;
+    }
+    loadHeader(state, state.rest, state.selected);
+    return state;
+  }
+
+  function clearHeader(state, taskId) {
+    /* Drop the strip (a removed task, or the selection moved on). */
+    if (taskId !== undefined && state.headerTask !== taskId) { return state; }
+    state.headerTask = null;
+    state.header = null;
+    state.dom.renderHeader(state);
+    return state;
+  }
+
+  function tickHeader(state) {
+    /* The 1 s heartbeat: re-render only while the timer chip is live
+     * (active/testing) — a static header has nothing to tick. */
+    if (!state.header || headerAgeSeconds(state.header) === null) { return state; }
+    state.dom.renderHeader(state);
+    return state;
+  }
+
+  // -- context modal (one modal, one tab per agent of the task) ---------------------
+
+  /* Click on the header's context counter → GET /tasks/{id}/context and
+   * the modal opens: one tab per agent that took part in the task
+   * (development / testing / resolver — the tab of the agent the header
+   * counter measures is selected by default), each showing the ≈ token
+   * layout of that agent's transcript (system prompt pieces when the
+   * server could reconstruct them, user prompts, tool results, …), the
+   * exact API usage and the heaviest tool results. Escape/backdrop/×
+   * close it; a failed fetch degrades into an error toast. */
+
+  function openCtxModal(state, rest) {
+    if (!state.selected) { return state; }
+    state.ctxModal = { open: true, task: state.selected, data: null, tab: null, req: 0 };
+    state.dom.renderCtxModal(state);
+    loadCtx(state, rest, state.selected);
+    return state;
+  }
+
+  function closeCtxModal(state) {
+    var wasOpen = state.ctxModal && state.ctxModal.open;
+    state.ctxModal = { open: false, task: null, data: null, tab: null, req: 0 };
+    if (wasOpen) { state.dom.renderCtxModal(state); }
+    return state;
+  }
+
+  function setCtxTab(state, agent) {
+    if (state.ctxModal.open && state.ctxModal.data && agent) {
+      state.ctxModal.tab = agent;
+      state.dom.renderCtxModal(state);
+    }
+    return state;
+  }
+
+  async function loadCtx(state, rest, taskId) {
+    if (!taskId || !rest) { return null; }
+    if (!opClaim(state, "ctx:" + taskId)) { return null; }
+    var modal = state.ctxModal;
+    var req = modal.req = (modal.req || 0) + 1;
+    try {
+      var payload = await rest("GET", "/tasks/" + taskId + "/context", null);
+      var fresh = state.ctxModal;
+      if (!fresh.open || fresh.task !== taskId || fresh.req !== req) { return null; }
+      fresh.data = payload;
+      if (!fresh.tab) {
+        // Default tab: the agent the header counter measures (the last
+        // one that ran), else the first agent that actually has a
+        // transcript, else the first tab.
+        var hint = state.header && state.header.context
+          ? state.header.context.agent
+          : null;
+        var agents = (payload && payload.agents) || [];
+        var withData = agents.filter(function (a) { return a.message_count > 0; });
+        var pick = null;
+        agents.forEach(function (a) { if (pick === null && a.agent === hint) { pick = a.agent; } });
+        if (pick === null && withData.length) { pick = withData[0].agent; }
+        if (pick === null && agents.length) { pick = agents[0].agent; }
+        fresh.tab = pick;
+      }
+      state.dom.renderCtxModal(state);
+      return payload;
+    } catch (e) {
+      closeCtxModal(state);
+      state.dom.toast({
+        severity: "error",
+        title: "context failed",
+        message: e.message || String(e),
+      });
+      return null;
+    } finally {
+      opRelease(state, "ctx:" + taskId);
+    }
+  }
+
+  // -- goal picker (the header's assign/change-goal dialog) -------------------------
+
+  /* The header's goal button opens a small modal listing the loaded
+   * goal registry (the sidebar's GET /goals tree) with the current
+   * assignment preselected; "assign" PATCHes /tasks/{id} {goal_id} —
+   * the same link/unlink the TUI palette commands run — and the header
+   * refetches. */
+
+  function openGoalPicker(state) {
+    if (!state.selected) { return state; }
+    state.goalPicker = { open: true, task: state.selected };
+    state.dom.renderGoalPicker(state);
+    return state;
+  }
+
+  function closeGoalPicker(state) {
+    var wasOpen = state.goalPicker && state.goalPicker.open;
+    state.goalPicker = { open: false, task: null };
+    if (wasOpen) { state.dom.renderGoalPicker(state); }
+    return state;
+  }
+
+  async function setGoal(state, rest, taskId, goalId) {
+    /* PATCH /tasks/{id} {"goal_id": id|null} — the picker's save. The
+     * returned summary merges back into the sidebar, the header
+     * refetches, the picker closes; a failure (unknown goal id, the
+     * transport down) degrades into an error toast. */
+    if (!taskId || !rest) { return null; }
+    if (!opClaim(state, "goal:" + taskId)) { return null; }
+    try {
+      var payload = await rest("PATCH", "/tasks/" + taskId, { goal_id: goalId || null });
+      mergeTask(state, payload && payload.task);
+      state.dom.toast({
+        severity: "information",
+        title: "goal updated",
+        message: "#" + taskId + (goalId ? " → " + goalId : " → no goal"),
+      });
+      closeGoalPicker(state);
+      loadHeader(state, rest, taskId);
+      return payload && payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "goal failed",
+        message: e.message || String(e),
+      });
+      return null;
+    } finally {
+      opRelease(state, "goal:" + taskId);
+    }
+  }
+
+  function saveGoalPicker(state, rest) {
+    /* The picker's save: the select's current value ("" = unlink). */
+    var pick = state.goalPicker;
+    if (!pick.open || !pick.task) { return null; }
+    var select = document.getElementById("goal-picker-select");
+    var goalId = select ? select.value : "";
+    return setGoal(state, rest, pick.task, goalId);
+  }
+
   // -- main timeline (the selected task's history view) -----------------------------
 
   /* #timeline used to render ONLY the WS frames of the current run, so
@@ -1061,6 +1365,12 @@
     state.todos = [];
     state.dom.renderTodos(state);
     if (state.rest && taskId) { loadTodos(state, state.rest, taskId); }
+    // The header strip follows the selection too: an instant fallback
+    // render from the sidebar summary, then the full /header fetch.
+    state.headerTask = taskId || null;
+    state.header = taskId ? fallbackHeader(state, taskId) : null;
+    state.dom.renderHeader(state);
+    if (state.rest && taskId) { loadHeader(state, state.rest, taskId); }
     // The main timeline follows the selection (a no-op when the task's
     // view is already open — its transcript + live tail is complete).
     if (taskId !== state.viewTask) {
@@ -1425,6 +1735,28 @@
     var goalsEl = document.getElementById("goals");
     var createPanelEl = document.getElementById("task-create-panel");
     var newOpenBtnEl = document.getElementById("task-new-open");
+    // The task-header strip + the context/goal modals (every lookup
+    // tolerates a missing element — the node DOM shim simply omits what
+    // a scenario does not exercise).
+    var headerEl = document.getElementById("task-header");
+    var thKindEl = document.getElementById("th-kind");
+    var thIdEl = document.getElementById("th-id");
+    var thTitleEl = document.getElementById("th-title");
+    var thCreatedEl = document.getElementById("th-created");
+    var thStatusEl = document.getElementById("th-status");
+    var thTimerEl = document.getElementById("th-timer");
+    var thCtxEl = document.getElementById("th-ctx");
+    var thGoalRowEl = document.getElementById("th-goal-row");
+    var thGoalEl = document.getElementById("th-goal");
+    var thBranchEl = document.getElementById("th-branch");
+    var thRoundsEl = document.getElementById("th-rounds");
+    var thCostEl = document.getElementById("th-cost");
+    var ctxModalEl = document.getElementById("ctx-modal");
+    var ctxTitleEl = document.getElementById("ctx-modal-title");
+    var ctxTabsEl = document.getElementById("ctx-tabs");
+    var ctxBodyEl = document.getElementById("ctx-body");
+    var goalPickerEl = document.getElementById("goal-picker");
+    var goalPickerSelectEl = document.getElementById("goal-picker-select");
     var confirmReturnFocus = null;
     var handles = {};
     // The merge screen's adapter (merge.js owns its elements and its
@@ -1760,6 +2092,221 @@
       });
     }
 
+    function renderHeader(state) {
+      /* The selected task's header strip: one chip per datum, each
+       * hiding itself when its value is absent (no branch, zero
+       * rounds, unknown cost…). The timer chip ticks via tickHeader()
+       * between the /header refetches. No selection → the strip hides
+       * entirely. */
+      if (!headerEl) { return; }
+      var header = state.header;
+      if (!state.headerTask || !header) {
+        headerEl.hidden = true;
+        return;
+      }
+      headerEl.hidden = false;
+      if (thKindEl) {
+        thKindEl.textContent = header.kind || "?";
+        thKindEl.className = "th-chip th-kind kind-" + (header.kind || "?");
+      }
+      if (thIdEl) { thIdEl.textContent = "#" + header.task; }
+      if (thTitleEl) {
+        // Full whitespace-normalized title; the CSS ellipsis cuts it
+        // under the strip's available space (flex: the title shrinks,
+        // the chips keep their natural width).
+        thTitleEl.textContent = String(header.title || "").split(/\s+/).join(" ");
+        thTitleEl.title = thTitleEl.textContent;
+      }
+      var created = fmtStamp(header.created_at);
+      if (thCreatedEl) {
+        thCreatedEl.textContent = created || "";
+        thCreatedEl.hidden = !created;
+      }
+      if (thStatusEl) {
+        thStatusEl.textContent = header.status || "?";
+        thStatusEl.className = "th-chip th-status status-" + (header.status || "?");
+      }
+      var age = headerAgeSeconds(header);
+      if (thTimerEl) {
+        thTimerEl.hidden = age === null;
+        if (age !== null) { thTimerEl.textContent = "⏱ " + fmtAge(age); }
+      }
+      if (thCtxEl) {
+        var tokens = header.context ? header.context.tokens : 0;
+        thCtxEl.textContent = "🧠 " + fmtTokens(tokens);
+        thCtxEl.title = header.context
+          ? "context breakdown (≈ " + header.context.agent + ")"
+          : "context breakdown (no model request yet)";
+      }
+      if (thGoalRowEl) {
+        thGoalRowEl.hidden = false;
+        if (thGoalEl) {
+          thGoalEl.textContent = header.goal
+            ? "◎ " + header.goal.title
+            : "◎ no goal";
+        }
+      }
+      if (thBranchEl) {
+        thBranchEl.textContent = header.branch ? "⎇ " + header.branch.name : "";
+        thBranchEl.hidden = !header.branch;
+      }
+      if (thRoundsEl) {
+        var r = header.rounds || {};
+        var parts = [];
+        if (r.tester) { parts.push("test " + r.tester); }
+        if (r.resolver) { parts.push("res " + r.resolver); }
+        if (r.fix) { parts.push("fix " + r.fix); }
+        thRoundsEl.textContent = parts.length ? "⟳ " + parts.join(" · ") : "";
+        thRoundsEl.hidden = !parts.length;
+      }
+      var cost = fmtCost(header.cost_usd);
+      if (thCostEl) {
+        thCostEl.textContent = cost || "";
+        thCostEl.hidden = !cost;
+      }
+    }
+
+    function ctxRow(label, tokens, count) {
+      /* One breakdown row: "label …… 12.3k · N pcs" (the count part is
+       * omitted when null — generation is a flowing bucket, not a set
+       * of items). */
+      var row = el("div", "ctx-row");
+      row.appendChild(el("span", "ctx-row-label", label));
+      row.appendChild(el("span", "ctx-row-fill"));
+      var right = tokens > 0 ? fmtTokens(tokens) : "0";
+      if (typeof count === "number") {
+        right += " · " + count + " pcs";
+      }
+      row.appendChild(el("span", "ctx-row-tokens", right));
+      return row;
+    }
+
+    function renderCtxModal(state) {
+      /* The context modal: visibility, the task-titled head, one tab
+       * button per agent of the /context payload (the delegated clicks
+       * land on #ctx-tabs) and the selected agent's report body. No
+       * data yet (the fetch is in flight) → the explicit loading row. */
+      if (!ctxModalEl) { return; }
+      var modal = state.ctxModal || { open: false };
+      ctxModalEl.hidden = !modal.open;
+      if (!modal.open) { return; }
+      if (ctxTitleEl) { ctxTitleEl.textContent = "context · #" + modal.task; }
+      var data = modal.data;
+      if (ctxTabsEl) {
+        while (ctxTabsEl.children.length) {
+          ctxTabsEl.removeChild(ctxTabsEl.children[ctxTabsEl.children.length - 1]);
+        }
+        ((data && data.agents) || []).forEach(function (agent) {
+          var tab = el(
+            "button",
+            "ctx-tab" + (agent.agent === modal.tab ? " active" : ""),
+            agent.label
+          );
+          tab.action = { op: "ctx-tab", agent: agent.agent };
+          ctxTabsEl.appendChild(tab);
+        });
+      }
+      if (!ctxBodyEl) { return; }
+      while (ctxBodyEl.children.length) {
+        ctxBodyEl.removeChild(ctxBodyEl.children[ctxBodyEl.children.length - 1]);
+      }
+      if (!data) {
+        ctxBodyEl.appendChild(el("div", "ctx-loading", "loading…"));
+        return;
+      }
+      var agents = data.agents || [];
+      var report = null;
+      agents.forEach(function (a) { if (!report && a.agent === modal.tab) { report = a; } });
+      if (!report) {
+        ctxBodyEl.appendChild(el("div", "ctx-empty", "(no agent selected)"));
+        return;
+      }
+      var head = el("div", "ctx-head");
+      head.appendChild(el(
+        "span",
+        "ctx-model",
+        "model: " + (report.model_key || "—")
+      ));
+      head.appendChild(el(
+        "span",
+        "ctx-meta",
+        report.message_count + " msg · " + report.requests + " req" +
+          (report.compacted ? " · compacted" : "")
+      ));
+      ctxBodyEl.appendChild(head);
+      if (report.system && report.system.pieces && report.system.pieces.length) {
+        var sysSec = el("div", "ctx-section");
+        sysSec.appendChild(el("div", "ctx-sec-title",
+          "system prompt ≈ " + fmtTokens(report.system.total)));
+        report.system.pieces.forEach(function (piece) {
+          sysSec.appendChild(ctxRow(piece.label, piece.tokens, null));
+        });
+        ctxBodyEl.appendChild(sysSec);
+      }
+      var transSec = el("div", "ctx-section");
+      transSec.appendChild(el("div", "ctx-sec-title", "transcript ≈"));
+      (report.components || []).forEach(function (c) {
+        transSec.appendChild(ctxRow(c.label, c.tokens, c.count));
+      });
+      ctxBodyEl.appendChild(transSec);
+      var usage = report.usage || {};
+      var usageLine = el("div", "ctx-usage");
+      usageLine.appendChild(el("span", "ctx-sec-title", "exact usage"));
+      usageLine.appendChild(el(
+        "span",
+        "ctx-usage-body",
+        fmtTokens(usage.input_tokens) + " in · " +
+          fmtTokens(usage.output_tokens) + " out · " +
+          fmtTokens(usage.cache_read_tokens) + " cache read · " +
+          fmtTokens(usage.cache_write_tokens) + " cache write"
+      ));
+      ctxBodyEl.appendChild(usageLine);
+      if (report.heaviest && report.heaviest.length) {
+        var heavySec = el("div", "ctx-section");
+        heavySec.appendChild(el("div", "ctx-sec-title", "heaviest tool results"));
+        report.heaviest.forEach(function (tool) {
+          heavySec.appendChild(ctxRow(tool.label, tool.tokens, null));
+        });
+        ctxBodyEl.appendChild(heavySec);
+      }
+    }
+
+    function flattenGoals(nodes, out) {
+      (nodes || []).forEach(function (g) {
+        out.push({ id: g.id, title: g.title, type: g.type });
+        flattenGoals(g.children, out);
+      });
+      return out;
+    }
+
+    function renderGoalPicker(state) {
+      /* The goal picker: visibility + the option list from the loaded
+       * sidebar goal tree, the task's current assignment preselected
+       * ("" = the "(no goal)" unlink option). */
+      if (!goalPickerEl) { return; }
+      var pick = state.goalPicker || { open: false };
+      goalPickerEl.hidden = !pick.open;
+      if (!pick.open || !goalPickerSelectEl) { return; }
+      var current = state.header && state.header.goal ? state.header.goal.id : "";
+      while (goalPickerSelectEl.children.length) {
+        goalPickerSelectEl.removeChild(
+          goalPickerSelectEl.children[goalPickerSelectEl.children.length - 1]
+        );
+      }
+      var none = document.createElement("option");
+      none.value = "";
+      none.textContent = "(no goal)";
+      goalPickerSelectEl.appendChild(none);
+      flattenGoals(state.goals, []).forEach(function (g) {
+        var opt = document.createElement("option");
+        opt.value = g.id;
+        opt.textContent = "#" + g.id + " " + (g.title || "");
+        if (g.id === current) { opt.selected = true; }
+        goalPickerSelectEl.appendChild(opt);
+      });
+      goalPickerSelectEl.value = current;
+    }
+
     return {
       clear: function () {
         handles = {};
@@ -1893,6 +2440,9 @@
       renderGoals: renderGoals,
       renderActivity: renderActivity,
       renderTodos: renderTodos,
+      renderHeader: renderHeader,
+      renderCtxModal: renderCtxModal,
+      renderGoalPicker: renderGoalPicker,
       renderCreateDeps: renderCreateDeps,
       renderCreate: function (state) {
         /* The create-task overlay: shown only while state.view is
@@ -2264,16 +2814,94 @@
       });
     }
     document.addEventListener("keydown", function (e) {
-      if (!state.confirm) { return; }
       if (e.key === "Escape") {
+        // The Escape ladder: the topmost modal wins (context modal →
+        // goal picker → the confirm dialog).
+        if (state.ctxModal && state.ctxModal.open) {
+          closeCtxModal(state);
+          return;
+        }
+        if (state.goalPicker && state.goalPicker.open) {
+          closeGoalPicker(state);
+          return;
+        }
+        if (!state.confirm) { return; }
         confirmResolve(state, rest, false);
-      } else if (e.key === "Tab") {
+      } else if (e.key === "Tab" && state.confirm) {
         // Focus trap: while the modal is open, Tab/Shift+Tab cycle
         // within the dialog's buttons instead of leaking into the page
         // behind the backdrop.
         trapConfirmFocus(state, e);
       }
     });
+    // The task header's interactive chips: the context counter opens
+    // the per-agent context modal, the goal button the goal picker.
+    var ctxBtn = document.getElementById("th-ctx");
+    if (ctxBtn) {
+      ctxBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        openCtxModal(state, rest);
+      });
+    }
+    var ctxCloseBtn = document.getElementById("ctx-modal-close");
+    if (ctxCloseBtn) {
+      ctxCloseBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        closeCtxModal(state);
+      });
+    }
+    var ctxBackdrop = document.getElementById("ctx-backdrop");
+    if (ctxBackdrop) {
+      ctxBackdrop.addEventListener("click", function () {
+        closeCtxModal(state);
+      });
+    }
+    var ctxTabsEl = document.getElementById("ctx-tabs");
+    if (ctxTabsEl) {
+      // Delegated: one listener serves every tab button (they are
+      // re-rendered per payload, each carrying an {op: "ctx-tab"} action).
+      ctxTabsEl.addEventListener("click", function (e) {
+        var target = e.target;
+        if (target && target.action && target.action.op === "ctx-tab") {
+          e.preventDefault();
+          setCtxTab(state, target.action.agent);
+        }
+      });
+    }
+    var goalBtn = document.getElementById("th-goal-btn");
+    if (goalBtn) {
+      goalBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        openGoalPicker(state);
+      });
+    }
+    var goalPickerCloseBtn = document.getElementById("goal-picker-close");
+    if (goalPickerCloseBtn) {
+      goalPickerCloseBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        closeGoalPicker(state);
+      });
+    }
+    var goalPickerCancelBtn = document.getElementById("goal-picker-cancel");
+    if (goalPickerCancelBtn) {
+      goalPickerCancelBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        closeGoalPicker(state);
+      });
+    }
+    var goalPickerBackdrop = document.getElementById("goal-picker-backdrop");
+    if (goalPickerBackdrop) {
+      goalPickerBackdrop.addEventListener("click", function () {
+        closeGoalPicker(state);
+      });
+    }
+    var goalPickerSaveBtn = document.getElementById("goal-picker-save");
+    if (goalPickerSaveBtn) {
+      goalPickerSaveBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        saveGoalPicker(state, rest);
+      });
+    }
     // The merge screen's wiring (its own elements + the delegated
     // clicks of the file/hunk lists); the confirm gate is passed in so
     // the irreversible mains open the dialog instead of POSTing.
@@ -2323,6 +2951,9 @@
     wireForms(state, rest);
     loadTasks(state, rest);
     loadSidebarGoals(state, rest);
+    // The header's ticking status timer (active/testing only — see
+    // tickHeader): one cheap re-render a second, no fetches.
+    setInterval(function () { tickHeader(state); }, 1000);
     return state;
   }
 
@@ -2357,6 +2988,21 @@
     loadTodos: loadTodos,
     extractTodos: extractTodos,
     maybeRefreshTodos: maybeRefreshTodos,
+    // task header (the selected task's summary strip)
+    loadHeader: loadHeader,
+    tickHeader: tickHeader,
+    maybeRefreshHeader: maybeRefreshHeader,
+    clearHeader: clearHeader,
+    // context modal (one modal, one tab per agent)
+    openCtxModal: openCtxModal,
+    closeCtxModal: closeCtxModal,
+    setCtxTab: setCtxTab,
+    loadCtx: loadCtx,
+    // goal picker (the header's assign/change-goal dialog)
+    openGoalPicker: openGoalPicker,
+    closeGoalPicker: closeGoalPicker,
+    setGoal: setGoal,
+    saveGoalPicker: saveGoalPicker,
     // sidebar «Goals» section (read-only goal tree)
     loadSidebarGoals: loadSidebarGoals,
     // the create-task panel (the MAIN area overlay)

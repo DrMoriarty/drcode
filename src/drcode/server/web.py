@@ -35,6 +35,22 @@ Endpoint map (§5):
                             (`Task.messages` — serialized ModelMessage
                             dicts; the live-run counterpart is the /ws
                             channel's replay)
+`GET /tasks/{id}/header`    the task-header payload of the web client
+                            (title/kind/status + the creation and
+                            status-change stamps, the USD cost, the
+                            dev/testing rounds, the linked goal, the
+                            worktree-isolation branch and the context
+                            counter of the active/last agent — one read
+                            per selection, kept live by task_status
+                            frames)
+`GET /tasks/{id}/context`   the per-agent ≈ context breakdown (dev /
+                            tester / resolver tabs of the web client's
+                            context modal): the transcript's part-kind
+                            token layout from
+                            `context_layout.analyze_transcript`, the
+                            reconstructed system-prompt pieces when the
+                            live settings are wired, the exact API usage
+                            and the per-agent run model key
 `GET|PATCH /settings`       the project settings surface (S1,
                             :mod:`drcode.server.settings_api`): the
                             full masked dump / a partial in-place
@@ -90,6 +106,14 @@ from typing import Any
 
 from aiohttp import web
 
+from ..context_layout import (
+    AGENT_DEV,
+    AGENT_RESOLVER,
+    AGENT_TESTER,
+    agent_transcript,
+    analyze_transcript,
+    last_agent,
+)
 from ..mcp.reads import ProjectView
 from ..mcp.reads import get_task as _get_task_json
 from ..models import Task, TaskEvent, TaskKind, TaskStatus
@@ -101,6 +125,7 @@ from ..task_overlap import (
     build_overlap_warning,
     find_file_overlaps,
 )
+from ..transcript import last_context_tokens
 from . import auth
 from .blocks import StreamHub
 from .stream_ws import make_ws_handler
@@ -346,12 +371,193 @@ def task_summary(task: Task, manager: TaskManager) -> dict[str, Any]:
         "queue_head": task.queue_head,
         "created_at": _iso(task.created_at),
         "updated_at": _iso(task.updated_at),
+        # The task-header fields (the web client renders them from the
+        # list summaries too, before the per-task header fetch lands):
+        # when the current status was entered (the ticking timer's
+        # anchor), the cumulative USD cost, the failed-round counter and
+        # the isolation pin. Plain additive keys — older clients ignore
+        # them, so no current consumer breaks.
+        "status_changed_at": _iso(task.status_changed_at),
+        "cost_usd": task.cost_usd,
+        "fix_rounds": task.fix_rounds,
+        "model_request_count": task.model_request_count,
+        "isolation_pinned": task.isolation_pinned,
         "pending_input_count": len(task.pending_input),
         "has_clarification": task.clarification is not None,
     }
 
 
+# -- the task header (the web client's header strip + context modal) --------------
+
+
+#: Human labels of the three per-task agents (the context modal's tabs).
+_AGENT_LABELS = {
+    AGENT_DEV: "development",
+    AGENT_TESTER: "testing",
+    AGENT_RESOLVER: "resolver",
+}
+
+
+def _usage_payload(usage: Any) -> dict[str, int]:
+    """The exact API usage counters of a transcript (or their zero sums)
+    as a plain JSON body — only the four token fields a client renders."""
+    return {
+        "input_tokens": getattr(usage, "input_tokens", 0) or 0,
+        "output_tokens": getattr(usage, "output_tokens", 0) or 0,
+        "cache_read_tokens": getattr(usage, "cache_read_tokens", 0) or 0,
+        "cache_write_tokens": getattr(usage, "cache_write_tokens", 0) or 0,
+    }
+
+
+def _run_model_key(task: Task, agent: str) -> str | None:
+    """The model key the given agent's LAST run factually started with
+    (stamped at run start — models.py); None = never ran / old task file."""
+    if agent == AGENT_TESTER:
+        return task.last_tester_model_key
+    if agent == AGENT_RESOLVER:
+        return task.last_resolver_model_key
+    return task.last_model_key
+
+
+def _system_prompt_report(
+    ctx: WebContext, task: Task, agent: str
+) -> dict[str, Any] | None:
+    """The reconstructed system-prompt pieces of one agent's run, ≈-token
+    counted — the same wiring the TUI context dialog mirrors. `None` when
+    the live settings are not wired (tests over a bare manager): the modal
+    then shows the transcript breakdown only, never a wrong figure."""
+    if ctx.settings is None:
+        return None
+    root = ctx.manager.storage.root
+    from ..context_layout import (
+        system_components_coding,
+        system_components_resolver,
+        system_components_tester,
+    )
+
+    if agent == AGENT_TESTER:
+        components = system_components_tester(
+            allow_commit=ctx.settings.git_policy.tester.commits,
+            project_root=root,
+            allow_push=ctx.settings.git_policy.tester.pushes,
+        )
+    elif agent == AGENT_RESOLVER:
+        components = system_components_resolver(root)
+    else:
+        components = system_components_coding(
+            task.kind,
+            root,
+            research_git=ctx.settings.git_policy.research,
+        )
+    from ..transcript import estimate_tokens
+
+    pieces = [
+        {"label": label, "tokens": estimate_tokens(text or "")}
+        for label, text in components
+        if text
+    ]
+    return {
+        "pieces": pieces,
+        "total": sum(piece["tokens"] for piece in pieces),
+    }
+
+
+def _agent_context_report(ctx: WebContext, task: Task, agent: str) -> dict[str, Any]:
+    """One agent's tab of the context modal: the ≈ token layout of its
+    transcript by part kind (`context_layout.analyze_transcript` — the
+    same analysis the TUI dialog builds its report from), the exact API
+    usage, the run model key and the reconstructed system prompt when the
+    settings are wired."""
+    transcript = agent_transcript(task, agent)
+    stats = analyze_transcript(transcript)
+    return {
+        "agent": agent,
+        "label": _AGENT_LABELS[agent],
+        "model_key": _run_model_key(task, agent),
+        "message_count": stats.message_count,
+        "tool_calls": stats.tool_calls,
+        "compacted": stats.compacted,
+        "requests": stats.requests,
+        "usage": _usage_payload(stats.usage),
+        "last_cache_read": stats.last_cache_read,
+        "last_cache_write": stats.last_cache_write,
+        "system": _system_prompt_report(ctx, task, agent),
+        "components": [
+            {
+                "label": "user prompts",
+                "tokens": stats.user_prompts,
+                "count": stats.user_prompt_count,
+            },
+            {
+                "label": "retry prompts",
+                "tokens": stats.retry_prompts,
+                "count": stats.retry_prompt_count,
+            },
+            {
+                "label": "compaction summary",
+                "tokens": stats.summary,
+                "count": 1 if stats.summary else 0,
+            },
+            {"label": "generation", "tokens": stats.generation, "count": None},
+            {
+                "label": "tool results",
+                "tokens": stats.tool_results,
+                "count": stats.tool_result_count,
+            },
+        ],
+        "heaviest": [
+            {"tool_name": r.tool_name, "label": r.label, "tokens": r.tokens}
+            for r in stats.heaviest
+        ],
+    }
+
+
+def task_header(ctx: WebContext, task: Task) -> dict[str, Any]:
+    """The JSON payload of GET /tasks/{id}/header — everything the web
+    client's task-header strip renders for one task. Cheap metadata plus
+    the per-agent context counter (the TUI's `last_agent` +
+    `last_context_tokens` heuristic without the live-run maps — the web
+    client refreshes the reading on every task_status frame)."""
+    goal: dict[str, Any] | None = None
+    if task.goal_id:
+        try:
+            linked = ctx.manager.goals.get(task.goal_id)
+        except KeyError:
+            goal = None  # a deleted goal degrades to "no goal", never a 404
+        else:
+            goal = {"id": linked.id, "title": linked.title, "type": linked.type.value}
+    branch: dict[str, Any] | None = None
+    if ctx.task_env is not None:
+        info = ctx.task_env.worktree_info(task.id, task)
+        if info:
+            branch = {"name": info["branch"], "worktree": "path" in info}
+    counter_agent = last_agent(task)
+    counter_tokens = last_context_tokens(agent_transcript(task, counter_agent)) or 0
+    return {
+        "task": task.id,
+        "kind": task.kind.value,
+        "title": task.title,
+        "status": task.status.value,
+        "verification": task.verification.value if task.verification else None,
+        "created_at": _iso(task.created_at),
+        "status_changed_at": _iso(task.status_changed_at),
+        "cost_usd": task.cost_usd,
+        "model_request_count": task.model_request_count,
+        "rounds": {
+            "tester": len(task.tester_messages),
+            "resolver": len(task.resolver_messages),
+            "fix": task.fix_rounds,
+        },
+        "goal": goal,
+        "branch": branch,
+        "context": {"agent": counter_agent, "tokens": counter_tokens}
+        if counter_tokens
+        else None,
+    }
+
+
 def _parse_kind(value: Any) -> TaskKind:
+
     try:
         return TaskKind(str(value))
     except ValueError:
@@ -492,14 +698,19 @@ async def create_task(request: web.Request) -> web.Response:
 @_json_errors
 async def patch_task(request: web.Request) -> web.Response:
     """PATCH /tasks/{id} — the "правка" surface: rewrite the condition
-    (`text`), re-type (`kind`), replace dependencies (`depends_on`).
-    Fields compose; only not-yet-started tasks are editable (the MCP
-    gating matrix's rule, `editable_condition` decides the rest)."""
+    (`text`), re-type (`kind`), replace dependencies (`depends_on`),
+    link/unlink the product goal (`goal_id`: an id string or null).
+    Fields compose; only not-yet-started tasks are editable for
+    text/kind/deps (the MCP gating matrix's rule, `editable_condition`
+    decides the rest) — the goal link is bookkeeping, valid in every
+    status."""
     ctx: WebContext = request.app[CTX_KEY]
     body = await _json_body(request)
     task_id = request.match_info["task_id"]
     if not body:
-        raise ValueError("nothing to change — pass text, kind and/or depends_on")
+        raise ValueError(
+            "nothing to change — pass text, kind, depends_on and/or goal_id"
+        )
     kind = _parse_kind(body["kind"]) if "kind" in body else None
     depends_on = body.get("depends_on")
     if depends_on is not None and not isinstance(depends_on, list):
@@ -536,6 +747,23 @@ async def patch_task(request: web.Request) -> web.Response:
         # Dropping a blocker is the TUI's force-start; adding one makes
         # the advance a harmless no-op.
         ctx.hooks.schedule_advance()
+
+    if "goal_id" in body:
+        # The task-header's assign/change-goal button (the webui goal
+        # picker): the same link/unlink the TUI palette commands run.
+        # NOT status-gated — linking is bookkeeping on the task side,
+        # meaningful in every status (the goal auto-lifecycle listens to
+        # the transitions themselves).
+        goal_id = body["goal_id"]
+        if goal_id is not None and not isinstance(goal_id, str):
+            raise ValueError("goal_id must be a goal id string or null")
+        if goal_id:
+            try:
+                ctx.manager.link_goal(task_id, str(goal_id))
+            except ValueError as e:
+                raise ValueError(str(e)) from None
+        else:
+            ctx.manager.unlink_goal(task_id)
 
     fresh = ctx.manager.get(task_id)
     return web.json_response({"task": task_summary(fresh, ctx.manager)})
@@ -695,6 +923,39 @@ async def get_task_messages(request: web.Request) -> web.Response:
     return web.json_response({"task": task.id, "messages": task.messages})
 
 
+@_json_errors
+async def get_task_header(request: web.Request) -> web.Response:
+    """GET /tasks/{id}/header — the task-header strip's payload (see
+    :func:`task_header`). One read per selection; the client keeps it
+    live from the task_status frames, which re-anchor the ticking
+    status-duration timer."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task = _require_known(ctx, request.match_info["task_id"])
+    return web.json_response(task_header(ctx, task))
+
+
+@_json_errors
+async def get_task_context(request: web.Request) -> web.Response:
+    """GET /tasks/{id}/context — the context modal's per-agent breakdown
+    (a dev / tester / resolver tab each; an agent that never ran for the
+    task still gets a tab — its transcript is simply empty). The heavy
+    part is the sidecar transcript parse, the same cost
+    /tasks/{id}/messages already carries."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task = _require_known(ctx, request.match_info["task_id"])
+    agents = [
+        _agent_context_report(ctx, task, agent)
+        for agent in (AGENT_DEV, AGENT_TESTER, AGENT_RESOLVER)
+    ]
+    return web.json_response(
+        {
+            "task": task.id,
+            "agents": agents,
+            "cost_usd": task.cost_usd,
+        }
+    )
+
+
 def _wire_task_status_listeners(manager: TaskManager, hub: StreamHub) -> None:
     """Broadcast the task-lifecycle transitions to the WS subscribers
     (the listeners of ``task_manager.py:367-387``). The listener
@@ -748,6 +1009,8 @@ def make_app(ctx: WebContext) -> web.Application:
     app.router.add_get("/style.css", static_asset)
     app.router.add_get("/tasks/{task_id}", get_task)
     app.router.add_get("/tasks/{task_id}/messages", get_task_messages)
+    app.router.add_get("/tasks/{task_id}/header", get_task_header)
+    app.router.add_get("/tasks/{task_id}/context", get_task_context)
     app.router.add_patch("/tasks/{task_id}", patch_task)
     app.router.add_post("/tasks/{task_id}/input", send_input)
     app.router.add_post("/tasks/{task_id}/hold", set_hold)

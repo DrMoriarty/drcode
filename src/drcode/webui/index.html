@@ -86,6 +86,10 @@
       <span id="th-status" class="th-chip"></span>
       <span id="th-timer" class="th-chip th-timer" hidden></span>
       <span id="th-goal-row" class="th-chip th-dim">
+        <!-- The grey dot placeholder: visible only while the task has
+             NO goal (the «no goal» text was dropped — the dot + the
+             goal button carry the row). -->
+        <span id="th-goal-dot" class="th-goal-dot" hidden></span>
         <span id="th-goal"></span>
         <button id="th-goal-btn" class="th-btn" type="button"
                 title="assign / change the task's goal">goal</button>

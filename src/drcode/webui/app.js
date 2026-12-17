@@ -1971,6 +1971,7 @@
     var thCtxEl = document.getElementById("th-ctx");
     var thGoalRowEl = document.getElementById("th-goal-row");
     var thGoalEl = document.getElementById("th-goal");
+    var thGoalDotEl = document.getElementById("th-goal-dot");
     var thBranchEl = document.getElementById("th-branch");
     var thRoundsEl = document.getElementById("th-rounds");
     var thCostEl = document.getElementById("th-cost");
@@ -2510,10 +2511,13 @@
       if (thGoalRowEl) {
         thGoalRowEl.hidden = false;
         if (thGoalEl) {
+          /* No goal → no text at all: the grey dot span takes the
+           * chip's content (the «no goal» placeholder is gone). */
           thGoalEl.textContent = header.goal
             ? "◎ " + header.goal.title
-            : "◎ no goal";
+            : "";
         }
+        if (thGoalDotEl) { thGoalDotEl.hidden = !!header.goal; }
       }
       if (thBranchEl) {
         thBranchEl.textContent = header.branch ? "⎇ " + header.branch.name : "";

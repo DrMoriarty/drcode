@@ -1357,6 +1357,19 @@ body.drc-strip-live #app {
   max-width: 14rem;
 }
 
+/* The grey dot shown in place of the goal title when the task has NO
+ * goal (the «no goal» placeholder text was dropped): a small muted
+ * circle, the only content of the chip besides the goal button. */
+.th-goal-dot {
+  flex: 0 0 auto;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.th-goal-dot[hidden] { display: none; }
+
 /* -- shared modal chrome (the context modal + the goal picker) -------------------- */
 
 /* The same fixed layer the confirm dialog uses; the `hidden` attribute

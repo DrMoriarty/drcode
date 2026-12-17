@@ -125,7 +125,8 @@ Four layers are verified:
   the header strip above the history band (``#task-header``: kind, #id,
   ellipsized title, creation stamp, status, the ticking ⏱ status timer for
   active/testing, the 🧠 context counter, the goal chip with its
-  assign/change button, the ⎇ branch, the ⟳ rounds, the $ cost) fed by the
+  assign/change button (no goal → the grey dot placeholder instead of
+  the «no goal» text), the ⎇ branch, the ⟳ rounds, the $ cost) fed by the
   NEW ``GET /tasks/{id}/header`` endpoint (one read per selection, deduped
   refresh on the selected task's ``task_status``/``block_finish`` frames,
   locally ticked by ``tickHeader`` between fetches; the strip renders from a
@@ -1269,6 +1270,7 @@ const els = {
   "th-timer": Object.assign(new El("span"), { hidden: true }),
   "th-ctx": new El("button"),
   "th-goal-row": new El("span"),
+  "th-goal-dot": Object.assign(new El("span"), { hidden: true }),
   "th-goal": new El("span"),
   "th-goal-btn": new El("button"),
   "th-branch": Object.assign(new El("span"), { hidden: true }),
@@ -1707,6 +1709,7 @@ process.stdout.write(JSON.stringify({
     timer: { text: els["th-timer"].textContent, hidden: els["th-timer"].hidden },
     ctx: els["th-ctx"].textContent,
     goal: els["th-goal"].textContent,
+    goalDot: { hidden: els["th-goal-dot"].hidden },
     branch: { text: els["th-branch"].textContent, hidden: els["th-branch"].hidden },
     rounds: { text: els["th-rounds"].textContent, hidden: els["th-rounds"].hidden },
     cost: { text: els["th-cost"].textContent, hidden: els["th-cost"].hidden },
@@ -8105,6 +8108,51 @@ async def test_task_header_renders_on_selection_and_status_frame(
         if c["method"] == "GET" and c["path"].endswith("/header")
     ]
     assert header_gets == ["/tasks/t1/header"]
+
+
+@requires_node
+async def test_task_header_without_goal_shows_dot_not_text(tmp_path: Path) -> None:
+    # A task with NO goal: the chip keeps its place in the strip but the
+    # «no goal» placeholder text is gone — only the grey dot span (now
+    # visible) and the assign/change button remain. A goal arriving
+    # later (the real /header payload) hides the dot again.
+    dot_header = header_payload("queued", goal=None)
+    goal_header = header_payload(
+        "queued", goal={"id": "g1", "title": "Web UI", "type": "goal"}
+    )
+    routes = [
+        route("GET", r"^/tasks/t1/header$", json_=dot_header),
+    ]
+    base = [
+        {"op": {"op": "wireForms"}},
+        {
+            "frame": frame(
+                "task_created", task="t1", title="T", kind="feature", origin="rest"
+            )
+        },
+        {"op": {"op": "selectTask", "args": ["t1"]}},
+        {"wait": 0},
+    ]
+    dom = run_webui(tmp_path, routes=routes, sequence=base)
+    assert dom["header"]["visible"] is True
+    assert "no goal" not in dom["header"]["goal"]
+    assert dom["header"]["goal"] == ""
+    # the grey dot is the chip's only content; the goal button stays
+    # clickable (the assign/change entry point).
+    assert dom["header"]["goalDot"]["hidden"] is False
+    assert dom["toolbar"]["input"]["hidden"] is False  # the strip is alive
+    assert dom["goalPicker"]["visible"] is False
+
+    # The goal assigned: the dot hides, the title renders as before.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1/header$", json_=goal_header),
+        ],
+        sequence=base,
+    )
+    assert dom["header"]["goal"] == "◎ Web UI"
+    assert dom["header"]["goalDot"]["hidden"] is True
 
 
 @requires_node

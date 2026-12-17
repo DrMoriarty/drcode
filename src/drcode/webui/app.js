@@ -1886,23 +1886,32 @@
       if (!hd) {
         var collapsible = isCollapsible(block);
         var root = el("article", blockClass(block));
-        var head = el("div", "block-head");
-        head.appendChild(
-          el("span", "block-title", block.head || kindLabel(block.kind))
-        );
-        var preview = null;
-        if (collapsible) {
-          preview = el("span", "block-preview", blockPreview(block));
-          head.appendChild(preview);
-          head.addEventListener("click", function () {
-            blockOpen[block.id] = !blockOpen[block.id];
-            root.className = blockClass(block);
-            preview.textContent = blockPreview(block);
-          });
+        /* Assistant blocks are PLAIN TEXT (live stream and history
+         * alike): no head strip at all — the label row serves nothing
+         * on a non-collapsible block, and the timestamp chip goes with
+         * it. Only collapsible kinds (thinking / tool call) and the
+         * user block keep a head. */
+        var headless = (block.kind || "assistant") === "assistant";
+        var body = null;
+        if (!headless) {
+          var head = el("div", "block-head");
+          head.appendChild(
+            el("span", "block-title", block.head || kindLabel(block.kind))
+          );
+          var preview = null;
+          if (collapsible) {
+            preview = el("span", "block-preview", blockPreview(block));
+            head.appendChild(preview);
+            head.addEventListener("click", function () {
+              blockOpen[block.id] = !blockOpen[block.id];
+              root.className = blockClass(block);
+              preview.textContent = blockPreview(block);
+            });
+          }
+          if (block.at) { head.appendChild(el("span", "block-time", block.at)); }
+          root.appendChild(head);
         }
-        if (block.at) { head.appendChild(el("span", "block-time", block.at)); }
-        root.appendChild(head);
-        var body = el("div", "block-text");
+        body = el("div", "block-text");
         root.appendChild(body);
         timeline.appendChild(root);
         hd = handles[block.id] = { root: root, body: body, preview: preview };
@@ -2418,10 +2427,12 @@
         if (state.viewTask) {
           var entries = state.transcript || [];
           if (!entries.length) {
+            /* The explicit empty state: kind "assistant" → it renders
+             * as plain text too (no head strip), the message itself
+             * carries the meaning. */
             var empty = {
               id: "h:" + state.viewTask + ":empty",
               kind: "assistant",
-              head: "history",
               text: "(no recorded history)",
               begun: true,
               finished: true,

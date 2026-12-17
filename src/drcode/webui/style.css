@@ -315,6 +315,18 @@ body.drc-tb-system #app {
   flex-shrink: 0;
 }
 
+/* Assistant blocks are PLAIN TEXT: no panel box, no border — the
+ * message sits directly in the timeline (live stream and history
+ * alike). The head strip (label + timestamp chip) is not even built
+ * for them (app.js handle()); the streaming left edge is suppressed
+ * too, so an unfinished message stays chrome-free. */
+.block.assistant {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+.block.assistant.begun:not(.finished) { border-left: none; }
+
 .block-head {
   display: flex;
   align-items: baseline;
@@ -351,7 +363,6 @@ body.drc-tb-system #app {
 .block.collapsed > .block-text { display: none; }
 
 .block.reasoning > .block-head { color: var(--reasoning); }
-.block.assistant > .block-head { color: var(--assistant); }
 .block.tool_call > .block-head { color: var(--tool); }
 .block.user > .block-head { color: var(--accent); }
 

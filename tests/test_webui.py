@@ -280,6 +280,19 @@ async def test_style_css_served(client: TestClient) -> None:
     assert resp.content_type == "text/css"
 
 
+def css_rules(css: str, selector: str) -> list[str]:
+    """The bodies of every top-level `selector { … }` rule — a plain
+    text scan of the stylesheet (a node DOM shim cannot compute CSS
+    layout, so stylesheet contracts are asserted textually)."""
+    out = []
+    start = css.find(selector + " {")
+    while start >= 0:
+        body = css[start + len(selector) + 1 :]
+        out.append(body[: body.index("}")])
+        start = css.find(selector + " {", start + 1)
+    return out
+
+
 def test_style_css_timeline_scroll_discipline() -> None:
     """The #timeline scroll geometry contract (the desktop-shell "no
     scroll / squashed blocks" bug): scrolling is confined to #timeline,
@@ -292,23 +305,32 @@ def test_style_css_timeline_scroll_discipline() -> None:
     (a node DOM shim cannot compute flex layout)."""
     css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
 
-    def rules(selector: str) -> list[str]:
-        out = []
-        start = css.find(selector + " {")
-        while start >= 0:
-            body = css[start + len(selector) + 1 :]
-            out.append(body[: body.index("}")])
-            start = css.find(selector + " {", start + 1)
-        return out
-
     # The named-scroller discipline of the b10277c fix stays in place.
-    timeline = [r for r in rules("#timeline") if "overflow-y" in r]
+    timeline = [r for r in css_rules(css, "#timeline") if "overflow-y" in r]
     assert timeline, "no #timeline scroll rule"
     assert all("overflow-y: auto" in r and "min-height: 0" in r for r in timeline)
     # ...and the block items opt out of the shrink pass.
-    block = rules(".block")
+    block = css_rules(css, ".block")
     assert block, "no .block rule"
     assert all("flex-shrink: 0" in r for r in block)
+
+
+def test_style_css_assistant_block_is_plain_text() -> None:
+    """Assistant timeline blocks render as PLAIN TEXT: the
+    .block.assistant override strips the panel chrome (no border, no
+    panel background) — including the streaming left edge — and the
+    head-color rule for the no-longer-built .block-head is gone."""
+    css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
+
+    override = css_rules(css, ".block.assistant")
+    assert override, "no .block.assistant plain-text override"
+    assert all("border: none" in r and "background: transparent" in r for r in override)
+    # the streaming left edge is suppressed too: no visible border at all
+    streaming = css_rules(css, ".block.assistant.begun:not(.finished)")
+    assert streaming and all("border-left: none" in r for r in streaming)
+    # the head is not built for assistant blocks (app.js) — no stale
+    # label-color rule may survive for it
+    assert not css_rules(css, ".block.assistant > .block-head")
 
 
 async def test_static_without_token_is_401(client: TestClient) -> None:
@@ -1856,12 +1878,80 @@ async def test_replay_frames_render_history(tmp_path: Path) -> None:
     )
     first, second = blocks_of(dom)
     assert first["class"] == "block assistant begun finished"
-    assert first["children"][1]["text"] == "the answer is 42"
+    # plain text: no head strip, the body is the only child
+    assert first["children"][0]["class"] == "block-text"
+    assert first["children"][0]["text"] == "the answer is 42"
     assert second["class"] == "block tool_call collapsible collapsed"
     assert second["children"][1]["text"] == "run_bash(pytest)"
     assert [b["id"] for b in dom["state"]["blocks"]] == ["b1", "b2"]
     assert dom["state"]["blocks"][0]["finished"] is True
     assert dom["state"]["blocks"][1]["finished"] is False
+
+
+@requires_node
+async def test_assistant_block_renders_as_plain_text(tmp_path: Path) -> None:
+    # Assistant timeline blocks are plain text: no .block-head child at
+    # all (the label row serves nothing on a non-collapsible block, and
+    # the timestamp chip goes with the head) — the article carries
+    # exactly one .block-text child, in the live stream...
+    dom = run_webui(
+        tmp_path,
+        [
+            frame("view_reset", task="t1", epoch=1),
+            frame(
+                "block_new",
+                task="t1",
+                epoch=1,
+                block="b1",
+                kind="assistant",
+                at="2026-12-16T10:00:00+00:00",
+            ),
+            frame("block_begin", task="t1", epoch=1, block="b1"),
+            frame("block_append", task="t1", epoch=1, block="b1", text="hello"),
+            frame("block_finish", task="t1", epoch=1, block="b1"),
+        ],
+    )
+    (article,) = blocks_of(dom)
+    assert article["class"] == "block assistant begun finished"
+    assert [c["class"] for c in article["children"]] == ["block-text"]
+    assert article["children"][0]["text"] == "hello"
+
+    # ...in the rendered history (transcript entries of role assistant)...
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload("t1", serialized_transcript()),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    blocks = timeline_blocks(dom)
+    assert [c["class"] for c in blocks[2]["children"]] == ["block-text"]
+
+    # ...and in the empty-history placeholder (kind "assistant" too):
+    # headless, but the message itself stays readable.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1/messages$", json_={"task": "t1", "messages": []})
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    (empty,) = timeline_blocks(dom)
+    assert [c["class"] for c in empty["children"]] == ["block-text"]
+    assert empty["children"][0]["text"] == "(no recorded history)"
 
 
 @requires_node
@@ -1888,7 +1978,7 @@ async def test_view_reset_wipes_timeline_and_drops_stale_frames(
     assert [b["text"] for b in dom["state"]["blocks"]] == ["new run"]
     (article,) = blocks_of(dom)
     assert article["class"] == "block assistant begun"
-    assert article["children"][1]["text"] == "new run"
+    assert article["children"][0]["text"] == "new run"
 
 
 @requires_node
@@ -4528,13 +4618,19 @@ async def test_select_task_shows_history_in_main_timeline(tmp_path: Path) -> Non
         "block assistant begun finished",
         "block tool_call begun finished collapsible collapsed",
     ]
-    # the head is now structured: name, (collapsed) preview, right-edge stamp
-    titles = [b["children"][0]["children"][0]["text"] for b in blocks]
-    assert titles == ["user", "thinking", "assistant", "tool call"]
-    stamps = [b["children"][0]["children"][-1]["text"] for b in blocks]
-    assert stamps == ["10:00", "10:01", "10:01", "10:01"]
+    # the head is now structured: name, (collapsed) preview, right-edge
+    # stamp — except the assistant block, which is headless plain text
+    titled = [b for b in blocks if not b["class"].startswith("block assistant")]
+    assert [b["children"][0]["children"][0]["text"] for b in titled] == [
+        "user",
+        "thinking",
+        "tool call",
+    ]
+    stamps = [b["children"][0]["children"][-1]["text"] for b in titled]
+    assert stamps == ["10:00", "10:01", "10:01"]
     assert blocks[0]["children"][1]["text"] == "fix the bug"
-    assert blocks[2]["children"][1]["text"] == "Looking into it"
+    assert blocks[2]["children"][0]["text"] == "Looking into it"
+    assert blocks[2]["children"][0]["class"] == "block-text"
     # the failed-fetch paths of other panels stay quiet on success
     assert dom["toasts"] == []
 
@@ -4556,8 +4652,10 @@ async def test_select_task_without_history_shows_empty_state(tmp_path: Path) -> 
         ],
     )
     (block,) = timeline_blocks(dom)
-    assert block["children"][0]["children"][0]["text"] == "history"
-    assert block["children"][1]["text"] == "(no recorded history)"
+    # the empty state is kind "assistant" → headless plain text; the
+    # message itself stays readable without a "history" head
+    assert block["class"].startswith("block assistant")
+    assert block["children"][0]["text"] == "(no recorded history)"
 
     dom = run_webui(
         tmp_path,
@@ -4575,8 +4673,7 @@ async def test_select_task_without_history_shows_empty_state(tmp_path: Path) -> 
     # state the selection rendered (no error toast: the timeline is a
     # viewer, not a control op)
     (block,) = timeline_blocks(dom)
-    assert block["children"][0]["children"][0]["text"] == "history"
-    assert block["children"][1]["text"] == "(no recorded history)"
+    assert block["children"][0]["text"] == "(no recorded history)"
     assert dom["toasts"] == []
 
 
@@ -4864,7 +4961,7 @@ async def test_view_reset_of_viewed_task_rebuilds_history(tmp_path: Path) -> Non
         "block tool_call begun finished collapsible collapsed",
     ]
     live = blocks[4]
-    assert live["children"][1]["text"] == "new run"
+    assert live["children"][0]["text"] == "new run"
     messages = [c["path"] for c in dom["calls"] if c["path"].endswith("/messages")]
     assert messages == ["/tasks/t1/messages", "/tasks/t1/messages"]
 

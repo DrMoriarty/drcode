@@ -225,11 +225,6 @@ body.drc-tb-system #app {
 }
 
 
-#title {
-  font-weight: bold;
-  color: var(--accent);
-}
-
 #taskline, #model-status {
   color: var(--muted);
   font-size: 0.85rem;
@@ -252,6 +247,15 @@ body.drc-tb-system #app {
 .conn.live { color: var(--assistant); border-color: var(--assistant); }
 .conn.connecting { color: var(--muted); }
 .conn.closed { color: var(--error); border-color: var(--error); }
+
+/* Inside the desktop tab strip (tabs.js MOVES the #conn node there at
+ * boot when the shell bridge is present): right end of the same row,
+ * vertically centered (the strip stretches its items by default). The
+ * .conn margin-left:auto is inert here — the drag filler already
+ * absorbs the free space. */
+#drc-tabs .conn {
+  align-self: center;
+}
 
 /* -- timeline ---------------------------------------------------------------- */
 
@@ -1731,6 +1735,19 @@ body.drc-tb-system #app {
 #settings-refresh:hover { color: var(--text); border-color: var(--accent); }
 #settings-close:hover { color: var(--text); border-color: var(--error); }
 #settings-open:hover { color: var(--text); border-color: var(--accent); }
+
+/* The header's settings entry is ICON-ONLY (a gear, no text label —
+ * the header carries no wordy buttons); the svg inherits the button's
+ * currentColor so the hover recolor covers it. */
+#settings-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.2rem;
+  line-height: 0;
+}
+
+#settings-open svg { display: block; }
 
 #settings-tabs {
   display: flex;

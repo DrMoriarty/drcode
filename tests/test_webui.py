@@ -200,6 +200,32 @@ async def test_index_served(client: TestClient) -> None:
     assert 'id="conn"' in body
 
 
+async def test_index_header_is_one_service_row(client: TestClient) -> None:
+    """The header's redesign contract (one coherent service line):
+
+    - no wordy brand label: #title is gone from the markup entirely;
+    - the settings entry is an ICON-ONLY gear button (an svg named via
+      aria-label/title, never a text label);
+    - the live indicator #conn stays in the STATIC header: tabs.js
+      moves the node into the strip only when the desktop bridge is
+      present (see the node harness), the plain browser keeps it here.
+    """
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    assert 'id="title"' not in body
+    start = body.index('id="settings-open"')
+    btn_start = body.rindex("<button", 0, start)
+    btn = body[btn_start : body.index("</button>", start) + len("</button>")]
+    assert "<svg" in btn, "settings entry must render the gear icon"
+    assert 'aria-label="settings"' in btn
+    assert "title=" in btn
+    assert ">settings<" not in btn, "no text label on the icon-only button"
+    hdr = body[body.index('id="hdr"') : body.index("</header>")]
+    assert 'id="conn"' in hdr
+    assert 'class="conn ' in hdr
+
+
 async def test_app_js_served(client: TestClient) -> None:
     resp = await client.get("/app.js", params={"token": TOKEN})
     assert resp.status == 200
@@ -519,9 +545,12 @@ TABS_NODE_HARNESS = """\
 const fs = require("fs");
 
 // A minimal DOM: exactly the surface drcode/webui/tabs.js uses
-// (createElement / getElementById("app") / body.classList / the element
+// (createElement / getElementById / body.classList / the element
 // property set of the strip builder) plus click dispatch for the tab
 // actions. No pywebview bridge: the actions record the rejection path.
+// Elements register under their `id` so getElementById resolves the
+// strip (like a real DOM) and the #hdr / #conn pair the strip's
+// live-indicator adoption moves around.
 function classListOf(el) {
   return {
     add: (c) => { const s = new Set(el._cls.split(/\\s+/).filter(Boolean)); s.add(c); el._cls = [...s].join(" "); },
@@ -530,6 +559,7 @@ function classListOf(el) {
     contains: (c) => el._cls.split(/\\s+/).filter(Boolean).includes(c),
   };
 }
+const registry = {};
 class El {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
@@ -545,6 +575,8 @@ class El {
   }
   get className() { return this._cls; }
   set className(v) { this._cls = String(v); }
+  get id() { return this.attrs.id || ""; }
+  set id(v) { this.attrs.id = String(v); registry[String(v)] = this; }
   setAttribute(k, v) { this.attrs[k] = v; }
   appendChild(c) { if (c.parentNode) { c.parentNode.removeChild(c); } c.parentNode = this; this.children.push(c); return c; }
   insertBefore(c, ref) {
@@ -567,9 +599,19 @@ class El {
 }
 
 const app = new El("div");
+app.id = "app";
+const hdr = new El("header");
+hdr.id = "hdr";
+const conn = new El("span");
+conn.id = "conn";
+hdr.appendChild(conn); // the static markup: the pill lives in #hdr
+function connHost() {
+  if (!conn.parentNode) return null;
+  return conn.parentNode.id || "anonymous";
+}
 global.document = {
   readyState: "complete",
-  getElementById: (id) => (id === "app" ? app : null),
+  getElementById: (id) => registry[id] || null,
   createElement: (tag) => new El(tag),
   addEventListener: () => {},
   body: new El("body"),
@@ -578,9 +620,11 @@ global.window = { setTimeout, clearTimeout };
 
 const tabs = require(process.argv[2]);
 
-// 1. Browser mode / legacy shell: nothing is rendered.
+// 1. Browser mode / legacy shell: nothing is rendered, the live
+//    indicator stays where the static markup put it (#hdr).
 tabs.apply({ supported: false });
 const afterUnsupported = app.children.length;
+const connHostBrowser = connHost();
 
 // 2. Supported state (the shell's desktop_state payload): the strip is
 //    the FIRST child of #app, custom-titlebar classes are applied, each
@@ -598,6 +642,7 @@ const strip = app.children[0];
 const tabRows = strip.children[0].children;
 const report = {
   afterUnsupported,
+  connHostBrowser,
   stripFirst: !!strip && strip.id === "drc-tabs",
   stripClass: strip._cls,
   bodyClass: global.document.body._cls,
@@ -607,6 +652,11 @@ const report = {
   hasClose: tabRows.every((r) => r.children[1].tagName === "BUTTON"),
   hasPlus: strip.children[1].tagName === "BUTTON" && strip.children[1]._cls.includes("drc-tab-new"),
   hasDragFiller: strip.children.some((c) => c._cls.includes("pywebview-drag-region")),
+  // The strip ADOPTED the live indicator: same node, moved to the
+  // strip's right end (last child, after the drag filler).
+  connHostStrip: connHost(),
+  connLastInStrip: strip.children[strip.children.length - 1] === conn,
+  connSameNode: conn.tagName === "SPAN",
 };
 
 // 3. The shell's push channel re-renders (a background tab died).
@@ -672,6 +722,11 @@ setTimeout(function () {
       report.msgAfterClicks = strip.children[2].textContent;
       report.bridgeCalls = calls;
       report.tabsAfterClose = strip2.children[0].children.length;
+      // The shell's push says the strip is gone (no tabs anymore): the
+      // strip is torn down and the live indicator returns to #hdr.
+      global.window.__drcodeDesktop.onTabs({ supported: false });
+      report.connHostAfterRelease = connHost();
+      report.stripGoneAfterRelease = app.children.indexOf(strip) < 0;
       console.log(JSON.stringify(report));
     }, 20);
   }, 20);
@@ -698,6 +753,9 @@ def test_tabs_js_node_harness(tmp_path: Path) -> None:
     )
     report = json.loads(proc.stdout)
     assert report["afterUnsupported"] == 0
+    # Browser mode: the live indicator was NOT adopted — it stays in
+    # #hdr, exactly where the static markup has it.
+    assert report["connHostBrowser"] == "hdr"
     assert report["stripFirst"] is True
     assert "drc-tabs" in report["stripClass"]
     assert "drc-tb-custom" in report["stripClass"]
@@ -708,6 +766,12 @@ def test_tabs_js_node_harness(tmp_path: Path) -> None:
     assert report["hasClose"] is True
     assert report["hasPlus"] is True
     assert report["hasDragFiller"] is True
+    # With the strip present the live indicator is ADOPTED onto the
+    # strip's row (its right end) — the same #conn node app.js keeps
+    # updating, not a clone.
+    assert report["connHostStrip"] == "drc-tabs"
+    assert report["connLastInStrip"] is True
+    assert report["connSameNode"] is True
     # The push removed the dead tab.
     assert report["afterPushTabs"] == 1
     # Bridge-less clicks: degrade, never throw.
@@ -721,6 +785,10 @@ def test_tabs_js_node_harness(tmp_path: Path) -> None:
     ]
     assert report["activeAfterSwitch"] == 1
     assert report["tabsAfterClose"] == 1
+    # The strip torn down by the push: the live indicator is released
+    # back to #hdr so the pill never disappears with the row.
+    assert report["stripGoneAfterRelease"] is True
+    assert report["connHostAfterRelease"] == "hdr"
 
 
 async def test_index_carries_the_merge_screen(client: TestClient) -> None:

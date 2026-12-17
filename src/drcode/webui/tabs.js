@@ -28,6 +28,13 @@
  * updates into window.__drcodeDesktop.onTabs(state) when a background
  * session dies or a tab changes under us.
  *
+ * When the strip mounts it also ADOPTS the header's live indicator
+ * (#conn): the whole service line becomes one row — tabs left, the
+ * live/closed state pill at the strip's right end. The node MOVES (no
+ * clone), so app.js's cached #conn reference keeps updating it; if the
+ * strip is torn down (the shell's push says "no longer supported") the
+ * indicator is released back to #hdr.
+ *
  * Where the strip sits is the shell's titlebar decision (desktop/tabs.py):
  * state.titlebar === "custom" → the page renders UNDER the system title
  * bar (macOS full-size content view: the strip is the title bar, the
@@ -46,6 +53,7 @@
   var els = null; // rendered strip elements
   var busy = false; // a session-spawning round trip is in flight
   var msgTimer = null;
+  var connAdopted = false; // #conn currently lives in the strip
 
   function api(name) {
     var bridge = window.pywebview && window.pywebview.api;
@@ -152,6 +160,29 @@
     }
   }
 
+  // -- live indicator adoption ----------------------------------------------
+
+  /* With the strip present the live pill sits on the strip's row (its
+   * right end, after the drag filler). The node itself moves — no
+   * clone — so the #conn reference app.js cached at boot stays live. */
+  function adoptConn(strip) {
+    var conn = document.getElementById("conn");
+    if (!conn) return;
+    strip.appendChild(conn);
+    connAdopted = true;
+  }
+
+  /* The strip is going away (the shell's push said "not supported"
+   * anymore): the indicator returns to #hdr so the state pill never
+   * disappears with the row that hosted it. */
+  function releaseConn() {
+    if (!connAdopted) return;
+    connAdopted = false;
+    var conn = document.getElementById("conn");
+    var hdr = document.getElementById("hdr");
+    if (conn && hdr) hdr.appendChild(conn);
+  }
+
   // -- actions -----------------------------------------------------------
 
   function onActivate(tabId) {
@@ -251,9 +282,16 @@
     state = state0 && state0.supported ? state0 : null;
     if (!state) return; // browser mode / legacy shell: no strip at all
     var app = document.getElementById("app");
-    if (!app || document.getElementById("drc-tabs")) return;
+    if (!app) return;
+    if (document.getElementById("drc-tabs")) {
+      // The strip already exists (re-apply after boot): don't build a
+      // duplicate — just re-render from the fresh state.
+      render();
+      return;
+    }
     els = buildStrip();
     app.insertBefore(els.strip, app.firstChild);
+    adoptConn(els.strip);
     if (state.titlebar === "custom") {
       document.body.classList.add("drc-tb-custom");
       els.strip.classList.add("drc-tb-custom");
@@ -297,6 +335,7 @@
           if (!state && els && els.strip.parentNode) {
             var strip = els.strip;
             if (strip.parentNode) strip.parentNode.removeChild(strip);
+            releaseConn();
           }
           render();
         }

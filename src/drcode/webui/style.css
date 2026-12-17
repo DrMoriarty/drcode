@@ -598,18 +598,21 @@ body.drc-strip-live #app {
 
 #tasks {
   /* The collapsible status-categories container (renderTasks builds
-   * one .side-cat section per non-empty status): takes the remaining
-   * sidebar height and scrolls as one unit. */
+   * one .side-cat section per non-empty status): sits UNDER the
+   * Goals/Principles sections, takes the remaining sidebar height and
+   * scrolls as one unit. */
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
 }
 
-/* The sidebar's named sections. The task categories (#tasks) take the
- * remaining height; Goals and Principles sit under them as bounded,
- * independently scrolling sections (the trees never squeeze the tasks
- * away). Every toggleable head is a .cat-head: a flex row (chevron +
- * title) that highlights as clickable. */
+/* The sidebar's named sections. Goals and Principles sit at the TOP of
+ * the sidebar (above the task queue) as bounded, independently
+ * scrolling sections; the task categories (#tasks) take the remaining
+ * height below them (the trees never squeeze the tasks away — they
+ * only shrink under their own max-height). Every toggleable head is a
+ * .cat-head: a flex row (chevron + title) that highlights as
+ * clickable. */
 .side-sec-head {
   flex: 0 0 auto;
   padding: 0.35rem 0.6rem;
@@ -658,6 +661,9 @@ body.drc-strip-live #app {
   flex: 0 1 auto;
   max-height: 40%;
   min-height: 0;
+}
+
+#principles-section {
   border-top: 1px solid var(--border);
 }
 

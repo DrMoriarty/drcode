@@ -43,14 +43,13 @@
          fallback for a status the set does not know). Each header
          (a .cat-head) carries the ▾/▸ chevron; a header click toggles
          the category — SESSION-scoped (state.catsCollapsed, like
-         state.depsHidden; nothing persisted to the settings). Under
+         state.depsHidden; nothing persisted to the settings). Above
          the categories — the read-only «Goals» and «Principles»
          sections, same collapse discipline: the goal tree from
          GET /goals (kept live by the goals_changed WS frames) and the
          principles registry from GET /principles (kept live by the
          principles_changed frames) — titles + lifecycle status only,
          editing lives on the settings screen. -->
-    <div id="tasks" aria-label="task queue"></div>
     <section id="goals-section" aria-label="goals tree" class="empty">
       <div id="goals-head" class="side-sec-head cat-head"><span class="cat-chevron">▾</span><span class="cat-title">Goals</span></div>
       <ul id="goals" class="cat-list" aria-label="goals tree list"></ul>
@@ -59,6 +58,7 @@
       <div id="principles-head" class="side-sec-head cat-head"><span class="cat-chevron">▾</span><span class="cat-title">Principles</span></div>
       <ul id="principles" class="cat-list" aria-label="principles list"></ul>
     </section>
+    <div id="tasks" aria-label="task queue"></div>
   </aside>
   <div id="main-col">
     <!-- The selected task's header strip (above the history band): one

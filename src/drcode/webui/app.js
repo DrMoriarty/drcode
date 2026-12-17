@@ -70,7 +70,9 @@
  *     the selected task over the EXISTING GET /tasks/{id} endpoint
  *     (the full payload already carries "todos"): read-only rendering
  *     of Task.todos (text + done), always on while a task is selected
- *     (an empty checklist renders an explicit empty-state row). Loaded
+ *     (an empty checklist renders an explicit empty-state row); the
+ *     panel is rendered in the MAIN area — a side column next to the
+ *     history timeline (#main-row), never in the sidebar. Loaded
  *     on selection and refreshed the cheap live way: any block frame
  *     (todo_create / todo_update tool calls arrive as block/tool_call
  *     frames) or task_status frame of the selected task triggers ONE
@@ -844,7 +846,8 @@
    * "todos" ([{text, done}]), no new server surface. Read-only like
    * the TUI sidebar panel (tui/sidebar_view.refresh_todo_panel): the
    * agent owns the list (todo_create / todo_update are agent tools),
-   * the webui only renders it.
+   * the webui only renders it — in the MAIN area, as a side column
+   * next to the history timeline (#main-row), never in the sidebar.
    *
    * The feed is fetched
    *

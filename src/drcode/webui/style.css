@@ -731,6 +731,18 @@ body.drc-strip-live #app {
 .task:hover { background: rgba(90, 167, 232, 0.08); }
 .task.selected { background: rgba(90, 167, 232, 0.15); }
 
+.task-kind {
+  /* The colored kind letter (R/F/B) ahead of the #id — the same
+   * palette as the TUI search dialog (bug red / research yellow /
+   * everything else green). */
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--assistant);
+}
+
+.task-kind.kind-bug { color: var(--error); }
+.task-kind.kind-research { color: var(--warning); }
+
 .task-id { color: var(--muted); font-size: 0.8rem; }
 
 .task-title {

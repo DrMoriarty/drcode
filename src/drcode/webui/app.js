@@ -2301,6 +2301,12 @@
         (t.id === state.selected ? " selected" : "");
       var row = el("li", cls);
       row.action = { op: "select", task: t.id };
+      /* Kind letter before the #id (R/F/B), colored like the TUI
+       * search dialog palette: bug red, research yellow, feature
+       * (and any other kind) green. */
+      var kind = t.kind || "feature";
+      var kindLetter = kind === "bug" ? "B" : kind === "research" ? "R" : "F";
+      row.appendChild(el("span", "task-kind kind-" + kind, kindLetter));
       row.appendChild(el("span", "task-id", "#" + t.id));
       row.appendChild(el("span", "task-title", t.title || "(untitled)"));
       row.appendChild(el("span", "task-status", t.hold ? "hold" : (t.status || "?")));

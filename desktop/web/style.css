@@ -1,0 +1,412 @@
+/* DrCode Desktop — minimal chrome around the terminal. */
+
+/* Nerd font (bundled, no system install needed): the TUI renders Nerd glyphs. */
+@font-face {
+  font-family: "JetBrainsMono Nerd Font Mono";
+  src: url("fonts/JetBrainsMonoNerdFontMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+:root {
+  --bg: #16181d;
+  --fg: #d7dae0;
+  --muted: #8a919c;
+  --accent: #4f9cf9;
+  --card: #1e2128;
+  --border: #2c3038;
+  --danger: #e5534b;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 14px;
+}
+
+/* Tab bar on top, tab panes fill the rest. */
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+.hidden { display: none !important; }
+
+/* ---- tab bar ---- */
+
+/* The tab bar is a real tab STRIP: no bottom border of its own — the
+ * active tab's background (#16181d, same as the terminal/welcome pane)
+ * must flow into the workspace below, so the tab reads as attached to
+ * it rather than as a floating button. Tabs are bottom-aligned; the
+ * active one is a couple of pixels taller (classic raised-tab look). */
+#tabbar {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 40px;
+  padding: 7px 8px 0;
+  background: #1b1e24;
+  position: relative;
+  z-index: 10;
+}
+
+.tabs {
+  flex: 1;
+  display: flex;
+  align-items: flex-end; /* every tab's bottom edge flush with the pane */
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 5px 7px 5px 12px;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 7px 7px 0 0;
+  background: #20242c;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.tab.active {
+  background: var(--bg);
+  border-color: #3d434f;
+  color: var(--fg);
+  padding-top: 7px;
+}
+.tab-label { overflow: hidden; text-overflow: ellipsis; }
+.tab-close {
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--muted);
+}
+.tab-close:hover { background: #3d434f; color: var(--fg); }
+/* Close button only on the ACTIVE tab: clicking an inactive tab must
+ * switch to it, never risk hitting its close button instead. */
+.tab:not(.active) .tab-close { display: none; }
+
+.new-tab-btn {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-bottom: 4px; /* bottom-aligned strip: keep the "+" off the pane edge */
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #20242c;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.new-tab-btn:hover { background: #2b303a; color: var(--fg); }
+
+/* ---- tab panes ---- */
+
+#panes {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.tab-pane {
+  position: absolute;
+  inset: 0;
+}
+
+/* ---- welcome screen ---- */
+
+.welcome {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+}
+
+.welcome-card {
+  width: min(560px, 88vw);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 28px 32px;
+}
+
+.brand {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.brand-mark {
+  font-family: "JetBrainsMono Nerd Font Mono", monospace;
+  color: var(--accent);
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.brand-name { font-size: 20px; font-weight: 600; }
+
+/* Version badge (rendered by term.js from get_info()["version"]; absent
+   when the version file is unreadable). Baseline alignment comes from
+   .brand's align-items: baseline. */
+.brand-version {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.brand-sub { color: var(--muted); line-height: 1.5; margin: 0 0 20px; }
+.brand-sub code { color: var(--fg); }
+
+.btn {
+  display: inline-block;
+  border: 1px solid var(--border);
+  background: #262a32;
+  color: var(--fg);
+  border-radius: 7px;
+  padding: 9px 16px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.btn:hover { background: #2d323b; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: #10131a; font-weight: 600; }
+.btn-primary:hover { filter: brightness(1.08); }
+
+.welcome-actions { display: flex; gap: 10px; }
+.welcome-actions .btn-primary { flex: 1; }
+
+/* ---- settings dialog form ---- */
+
+.settings-form { display: flex; flex-direction: column; }
+.settings-label {
+  color: var(--muted);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  margin: 12px 0 5px;
+}
+.settings-input {
+  background: #16181d;
+  border: 1px solid var(--border);
+  color: var(--fg);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 14px;
+  font-family: inherit;
+  width: 100%;
+}
+.settings-input:focus { outline: none; border-color: var(--accent); }
+.settings-input.hidden { display: none; }
+
+/* Live font preview: styled inline from term.js with the same
+ * fontStackFor()/size chain the terminal renderer gets — the terminal
+ * background here mirrors the theme in term.js. white-space:pre keeps
+ * the two sample lines (ASCII + box-drawing glyphs) aligned. */
+.settings-preview {
+  margin-top: 0;
+  background: #16181d;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  color: var(--fg);
+  overflow: hidden;
+  white-space: pre;
+  line-height: 1.4;
+}
+
+.recents { margin-top: 22px; }
+.recents-title {
+  color: var(--muted);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  margin-bottom: 8px;
+}
+.recents-list { list-style: none; margin: 0; padding: 0; }
+.recents-list li {
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-family: "JetBrainsMono Nerd Font Mono", monospace;
+  font-size: 13px;
+}
+.recents-list li:hover { background: #2a2f38; }
+.recents-list li.occupied { cursor: not-allowed; }
+.recents-list li.occupied:hover { background: transparent; }
+/* The path stretches to fill the row (min-width: 0 keeps the ellipsis
+ * working inside flex), so the date lands at the RIGHT edge and the
+ * hover-only remove button can't push it off the margin. */
+.recents-list .path {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Folder name of a project already open in another tab: accent color
+ * plus bold weight, so the live project stands out at a glance. */
+.recents-list .path.open { color: var(--accent); font-weight: 700; }
+.recents-list .when { color: var(--muted); font-size: 12px; white-space: nowrap; }
+/* "open" badge on a recent project already live in another tab; it sits
+ * on the LEFT of the row, before the (highlighted) folder name. */
+.recents-list .open-mark {
+  color: var(--accent);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+/* Per-entry "remove from recents" button: invisible until the row is
+ * hovered, so it never competes with the path for attention. */
+.recents-list .remove {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  border-radius: 4px;
+  visibility: hidden;
+  flex-shrink: 0;
+}
+.recents-list li:hover .remove { visibility: visible; }
+.recents-list .remove:hover { color: var(--danger); background: #2a2f38; }
+
+.welcome-error {
+  margin-top: 16px;
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.hints { margin-top: 24px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.hints-title { color: var(--muted); text-transform: uppercase; font-size: 11px; letter-spacing: 0.08em; margin-bottom: 6px; }
+kbd {
+  background: #262a32;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-family: "JetBrainsMono Nerd Font Mono", monospace;
+  font-size: 11px;
+}
+
+/* ---- terminal ---- */
+
+.terminal {
+  position: absolute;
+  inset: 0;
+  padding: 4px 6px;
+}
+
+/* Floating font-settings entry point: overlaid on the live terminal in a
+ * corner. Absolute positioning means it never changes the terminal's box
+ * (fit/ResizeObserver/PTY resize stay exact); z-index below .overlay (20)
+ * so dialogs cover it. Deliberately unpretentious — the hotkey remains
+ * the primary path, this is just the discoverable one. */
+.font-btn {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 15;
+  padding: 2px 9px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(38, 42, 50, 0.85);
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0.6;
+  user-select: none;
+}
+.font-btn:hover { opacity: 1; color: var(--fg); background: #2d323b; }
+
+/* ---- dialogs ---- */
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 12, 16, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+}
+
+.dialog {
+  width: min(440px, 86vw);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 22px 26px;
+}
+.dialog-title { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+.dialog-text { color: var(--muted); line-height: 1.5; margin-bottom: 18px; }
+.dialog-actions { display: flex; gap: 10px; justify-content: flex-end; }
+.dialog-actions .btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+
+/* Transient notice (e.g. the WebGL → DOM renderer fallback): bottom-center,
+ * above the font button (15), below dialogs (.overlay 20) — a toast must
+ * never block a dialog the user is interacting with. Auto-hidden by JS
+ * after a few seconds; .hidden keeps it out of hit-testing. */
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  max-width: 70vw;
+  background: rgba(38, 42, 50, 0.95);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  padding: 7px 14px;
+  border-radius: 7px;
+  font-size: 12px;
+  z-index: 16;
+  user-select: none;
+  pointer-events: none;
+}
+
+.boot-error {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--danger);
+  color: #fff;
+  padding: 8px 14px;
+  border-radius: 7px;
+  font-size: 13px;
+  z-index: 30;
+}

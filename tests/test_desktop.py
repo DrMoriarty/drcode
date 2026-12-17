@@ -183,6 +183,9 @@ def _load_packaging(monkeypatch: pytest.MonkeyPatch, lib_dir: Path):
     )
     assert spec is not None and spec.loader is not None
     packaging = importlib.util.module_from_spec(spec)
+    # dataclasses (AppFlavor) resolve the module through sys.modules at
+    # class-creation time — register before exec.
+    sys.modules[spec.name] = packaging
     spec.loader.exec_module(packaging)
     monkeypatch.setattr(packaging, "SEED_SEARCH_DIRS", [lib_dir])
     return packaging

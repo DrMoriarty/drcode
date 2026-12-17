@@ -63,12 +63,14 @@
  *     an explicit confirm issues the deferred POST; Escape/cancel just
  *     closes it (wired in wireForms); hold/resume and input are
  *     reversible and skip the dialog;
- *   toggleActivity / closeActivity / loadActivity / extractActivity —
- *     the activity panel over the EXISTING GET /tasks/{id}/messages
- *     endpoint (no new server surface): the selected task's persistent
- *     dev transcript as a simple feed. Loaded ON DEMAND (panel open,
- *     explicit refresh, selection change while open) — never per tick;
- *     the open panel follows the live WS cheaply: a block_finish /
+ *   toggleActivity / closeActivity / loadActivity / extractActivity /
+ *     feedFromPayload — the activity panel over the EXISTING GET
+ *     /tasks/{id}/messages endpoint (no new server surface): the
+ *     selected task's persistent dev transcript PLUS its recorded
+ *     service/lifecycle events (Task.events, the payload's "events"
+ *     array) merged into one chronological feed. Loaded ON DEMAND (panel
+ *     open, explicit refresh, selection change while open) — never per
+ *     tick; the open panel follows the live WS cheaply: a block_finish /
  *     task_status frame of the selected task triggers one deduped
  *     refetch (opClaim), NO timer polling;
  *   loadTodos / extractTodos / maybeRefreshTodos — the todo panel of
@@ -96,7 +98,9 @@
  *     #timeline used to render only the current run's WS frames, so a
  *     selection never showed anything). The persistent history comes
  *     from the EXISTING GET /tasks/{id}/messages endpoint (rendered as
- *     settled blocks); the live continuation is the WS frames the hub
+ *     settled blocks; the payload's "events" — the task's recorded
+ *     service/lifecycle events — join the feed as muted "system" blocks
+ *     in chronological order); the live continuation is the WS frames the hub
  *     already fans out to every client, filtered by the reducer to the
  *     viewed task and appended below the transcript (no server-side
  *     subscription, no duplication: the transcript persists at node
@@ -184,11 +188,14 @@
   }
 
   var TRANSCRIPT_KIND = {
-    /* extractActivity role → the block kind the timeline renders. */
+    /* extractActivity role → the block kind the timeline renders. An
+     * unknown role falls back to "assistant" (headless plain text) —
+     * forward compatible with server-side feed additions. */
     user: "user",
     reasoning: "reasoning",
     assistant: "assistant",
     "tool-call": "tool_call",
+    system: "system",
   };
 
   /* Collapsible timeline blocks (thinking / tool calling): collapsed by
@@ -865,6 +872,45 @@
     return out;
   }
 
+  function eventEntries(events) {
+    /* TaskEvent dicts (the "events" array of GET /tasks/{id}/messages
+     * — the task's recorded service/lifecycle events) → feed entries
+     * with the dedicated "system" role. Same actEntry path as the
+     * transcript roles (truncation cap included); malformed items are
+     * skipped, never fatal. */
+    var out = [];
+    (events || []).forEach(function (ev) {
+      if (!ev || typeof ev !== "object") { return; }
+      if (typeof ev.text !== "string" || !ev.text) { return; }
+      actEntry(out, ev.at, "system", ev.text);
+    });
+    return out;
+  }
+
+  function mergeFeed(entries, events) {
+    /* Transcript entries + task events → ONE chronological feed: a
+     * stable sort over the clock-time stamps ("HH:MM", lexically
+     * ordered — the same granularity the feed displays). Entries
+     * without a stamp keep their position (the comparator is a no-op
+     * for them), so legacy transcripts without timestamps interleave
+     * undisturbed. */
+    var merged = entries.concat(eventEntries(events));
+    merged.sort(function (a, b) {
+      if (!a.at || !b.at) { return 0; }
+      return a.at < b.at ? -1 : a.at > b.at ? 1 : 0;
+    });
+    return merged;
+  }
+
+  function feedFromPayload(payload) {
+    /* The GET /tasks/{id}/messages payload → the full feed: the
+     * serialized transcript entries merged with the task's recorded
+     * events. Missing/legacy payloads (no "events" key) degrade to
+     * the transcript-only feed. */
+    if (!payload || typeof payload !== "object") { return []; }
+    return mergeFeed(extractActivity(payload.messages), payload.events);
+  }
+
   async function loadActivity(state, rest, taskId) {
     /* GET /tasks/{id}/messages → the feed entries. The request ordinal
      * (activityReq) discards a superseded response; opClaim collapses
@@ -877,7 +923,7 @@
       var payload = await rest("GET", "/tasks/" + taskId + "/messages", null);
       if (state.activityReq !== req) { return null; } // superseded by a newer fetch
       if (state.activityOpen && state.activityTask === taskId) {
-        state.activityEntries = extractActivity(payload && payload.messages);
+        state.activityEntries = feedFromPayload(payload);
         state.dom.renderActivity(state);
       }
       return state.activityEntries;
@@ -1342,7 +1388,7 @@
     try {
       var payload = await state.rest("GET", "/tasks/" + taskId + "/messages", null);
       if (state.transcriptReq !== req || state.viewTask !== taskId) { return null; }
-      state.transcript = extractActivity(payload && payload.messages);
+      state.transcript = feedFromPayload(payload);
       state.dom.renderTimeline(state);
       return state.transcript;
     } catch (e) {
@@ -2123,6 +2169,7 @@
       assistant: "assistant",
       reasoning: "thinking",
       "tool-call": "tool call",
+      system: "event",
     };
 
     function renderActivity(state) {
@@ -3123,6 +3170,7 @@
     closeActivity: closeActivity,
     loadActivity: loadActivity,
     extractActivity: extractActivity,
+    feedFromPayload: feedFromPayload,
     // todo panel (the selected task's checklist, read-only)
     loadTodos: loadTodos,
     extractTodos: extractTodos,

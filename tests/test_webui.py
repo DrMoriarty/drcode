@@ -57,7 +57,10 @@ Four layers are verified:
   the panel and fetches the transcript ON DEMAND (never per tick), the
   feed renders user prompts / thinking / assistant text / tool calls
   (``extractActivity``, the client-side mirror of
-  ``transcript.extract_display``), a task with no history shows the
+  ``transcript.extract_display``) plus the task's recorded
+  service/lifecycle events (the payload's ``"events"`` array —
+  ``Task.events`` — as ``"system"`` entries, chronologically merged by
+  ``feedFromPayload``), a task with no history shows the
   empty state, a failed fetch degrades into an error toast, an explicit
   toggle collapses without a refetch, a selection change while open
   re-targets the panel, and a ``block_finish`` / ``task_status`` WS
@@ -1448,6 +1451,16 @@ for (const step of seq) {
   }
 }
 
+// A direct seed of the timeline's transcript base (bypasses the REST
+// fetch): lets a spec render ARBITRARY feed entries — entry roles the
+// extractActivity mirror cannot produce yet — straight through
+// renderTimeline (the forward-compat contract of the renderer).
+if (spec.finalTranscript) {
+  st.viewTask = spec.viewTask || st.viewTask || "t1";
+  st.transcript = spec.finalTranscript;
+  st.dom.renderTimeline(st);
+}
+
 function dump(el) {
   return {
     tag: el.tagName,
@@ -1653,6 +1666,8 @@ def run_webui(
     ops: list[dict[str, Any]] | None = None,
     routes: list[dict[str, Any]] | None = None,
     sequence: list[dict[str, Any]] | None = None,
+    final_transcript: list[dict[str, Any]] | None = None,
+    view_task: str | None = None,
 ) -> dict[str, Any]:
     """Load the REAL app.js in node over the DOM shim, feed the WS
     frames, run the control ops against the REST-mock transport, dump
@@ -1672,6 +1687,11 @@ def run_webui(
                 # back to frames-then-ops (an empty list would win the
                 # `||` fallback and silently drop every op).
                 "sequence": sequence,
+                # The direct transcript-base seed (the harness renders it
+                # through renderTimeline after the sequence; `viewTask`
+                # seeds the viewed task when no selection ran).
+                "finalTranscript": final_transcript,
+                "viewTask": view_task,
             }
         ),
         encoding="utf-8",
@@ -3945,10 +3965,18 @@ async def test_filtered_empty_result_shows_empty_state(tmp_path: Path) -> None:
 # -- activity panel (the selected task's dev-transcript feed) ------------------------
 
 
-def transcript_payload(task_id: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
+def transcript_payload(
+    task_id: str,
+    messages: list[dict[str, Any]],
+    events: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """A §5 `GET /tasks/{id}/messages` payload: the serialized
-    ModelMessages exactly as the transcript sidecar stores them."""
-    return {"task": task_id, "messages": messages}
+    ModelMessages exactly as the transcript sidecar stores them, plus
+    the task's recorded service/lifecycle events (``Task.events``)."""
+    payload: dict[str, Any] = {"task": task_id, "messages": messages}
+    if events is not None:
+        payload["events"] = events
+    return payload
 
 
 def serialized_transcript() -> list[dict[str, Any]]:
@@ -4721,6 +4749,103 @@ async def test_select_task_shows_history_in_main_timeline(tmp_path: Path) -> Non
     assert blocks[2]["children"][0]["class"] == "block-text"
     # the failed-fetch paths of other panels stay quiet on success
     assert dom["toasts"] == []
+
+
+@requires_node
+async def test_transcript_system_events_render_in_timeline(tmp_path: Path) -> None:
+    # The task's recorded service/lifecycle events (the "events" array
+    # of GET /tasks/{id}/messages — Task.events) join the transcript
+    # entries in the history timeline as muted "system" blocks with the
+    # standard head strip (the "event" label + clock chip), interleaved
+    # chronologically with the transcript roles.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload(
+                    "t1",
+                    serialized_transcript(),
+                    events=[
+                        {
+                            "at": "2026-12-16T10:00:30+00:00",
+                            "kind": "system",
+                            "text": "run aborted",
+                        },
+                        {
+                            "at": "2026-12-16T10:02:00+00:00",
+                            "kind": "workflow",
+                            "text": "merge prepared",
+                        },
+                    ],
+                ),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    blocks = timeline_blocks(dom)
+    kinds = [b["class"].split()[1] for b in blocks]
+    # 10:00 user prompt → 10:00:30 event → 10:01 node → 10:02 event.
+    assert kinds == [
+        "user",
+        "system",
+        "reasoning",
+        "assistant",
+        "tool_call",
+        "system",
+    ]
+    system = [b for b in blocks if b["class"] == "block system begun finished"]
+    assert len(system) == 2
+    # The head strip: the "event" label + the clock-time chip (HH:MM,
+    # the same granularity every other block shows).
+    for block, (label, stamp, text) in zip(
+        system,
+        [
+            ("event", "10:00", "run aborted"),
+            ("event", "10:02", "merge prepared"),
+        ],
+    ):
+        head = block["children"][0]
+        assert head["class"] == "block-head"
+        assert head["children"][0]["text"] == label
+        assert head["children"][-1]["text"] == stamp
+        assert block["children"][-1]["text"] == text
+
+
+@requires_node
+async def test_timeline_unknown_entry_role_degrades_not_crashes(
+    tmp_path: Path,
+) -> None:
+    # Forward compat: an entry role the renderer does not know (a future
+    # server-side feed addition the extractActivity mirror has not
+    # caught up with) must not crash the render — it degrades to the
+    # plain assistant block via the TRANSCRIPT_KIND fallback, with the
+    # raw role string as the head label.
+    dom = run_webui(
+        tmp_path,
+        view_task="t1",
+        final_transcript=[
+            {"at": "10:00", "role": "hologram", "text": "from the future"},
+            {"at": "10:01", "role": "system", "text": "a known system entry"},
+        ],
+    )
+    blocks = timeline_blocks(dom)
+    assert [b["class"] for b in blocks] == [
+        "block assistant begun finished",
+        "block system begun finished",
+    ]
+    # the unknown role renders headless plain text, body intact...
+    assert blocks[0]["children"][0]["text"] == "from the future"
+    # ...and the known system entry keeps its "event" head strip.
+    head = blocks[1]["children"][0]
+    assert head["children"][0]["text"] == "event"
+    assert blocks[1]["children"][-1]["text"] == "a known system entry"
 
 
 @requires_node

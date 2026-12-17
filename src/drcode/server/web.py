@@ -922,12 +922,21 @@ async def static_asset(request: web.Request) -> web.Response:
 async def get_task_messages(request: web.Request) -> web.Response:
     """GET /tasks/{id}/messages — the task's persistent dev transcript
     (``Task.messages``: the serialized ModelMessage dicts exactly as the
-    ``<id>.transcript.json`` sidecar stores them). This is the
+    ``<id>.transcript.json`` sidecar stores them) PLUS the task's
+    recorded service/lifecycle events (``Task.events``, the TaskEvent
+    log the TUI renders as the muted system lines; kept OUT of
+    ``messages`` so resuming an agent never sees them). This is the
     WS channel's complement: the live stream covers the CURRENT run
     only, the recorded history of past nodes is fetched here."""
     ctx: WebContext = request.app[CTX_KEY]
     task = _require_known(ctx, request.match_info["task_id"])
-    return web.json_response({"task": task.id, "messages": task.messages})
+    return web.json_response(
+        {
+            "task": task.id,
+            "messages": task.messages,
+            "events": [event.model_dump(mode="json") for event in task.events],
+        }
+    )
 
 
 @_json_errors

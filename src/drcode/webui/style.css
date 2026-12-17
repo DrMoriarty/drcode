@@ -7,6 +7,10 @@
   --border: #2a3040;
   --text: #d8dce6;
   --muted: #7b8294;
+  /* System entries (the task's service/lifecycle events): subdued, but
+   * BRIGHTER than the --muted machinery grey — distinct, still well
+   * below --text. */
+  --system: #a3acbf;
   --reasoning: #8f7bd8;
   --assistant: #4f9d69;
   --tool: #c98a3d;
@@ -374,6 +378,19 @@ body.drc-tb-system #app {
 .block.reasoning > .block-head { color: var(--muted); }
 .block.reasoning > .block-text { color: var(--muted); }
 .block.tool_call > .block-head { color: var(--tool); }
+
+/* System history entries (the task's recorded service/lifecycle
+ * events, fetched with the transcript over GET /tasks/{id}/messages):
+ * they melt into the scroll surface like the thinking blocks (the
+ * #timeline dark background, no panel chip) and their head + body sit
+ * in the dedicated --system tone — brighter than the machinery grey,
+ * still subdued. Head strip (the "event" label + clock chip) is the
+ * standard non-collapsible one; no toggle. */
+.block.system {
+  background: var(--bg);
+}
+.block.system > .block-head { color: var(--muted); }
+.block.system > .block-text { color: var(--system); }
 
 .block-text {
   padding: 0.6rem 0.75rem;

@@ -29,6 +29,7 @@ from drcode.models import (
     GoalStatus,
     GoalType,
     PrincipleStatus,
+    TaskEvent,
     TaskKind,
     TaskStatus,
 )
@@ -185,6 +186,49 @@ async def test_get_task_detail_and_404(
     assert detail["pending_input"]["count"] == 1
 
     missing = await client.get("/tasks/nonexistent", headers=auth_headers())
+    assert missing.status == 404
+
+
+async def test_get_task_messages_carries_task_events(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """The messages payload joins the serialized transcript with the
+    task's recorded service/lifecycle events (``Task.events``): the
+    webui history feed renders them as the muted system entries, the
+    model context never sees them (they stay outside ``messages``)."""
+    task = manager.create("Eventful", "the body", kind=TaskKind.FEATURE)
+    task.messages = [
+        {
+            "kind": "request",
+            "role": "user",
+            "timestamp": "2026-12-16T10:00:00+00:00",
+            "parts": [
+                {
+                    "part_kind": "user-prompt",
+                    "content": "fix the bug",
+                    "timestamp": "2026-12-16T10:00:00+00:00",
+                }
+            ],
+        }
+    ]
+    task.events.append(TaskEvent(kind="system", text="run aborted"))
+    task.events.append(TaskEvent(kind="workflow", text="merge prepared"))
+    task.touch()
+    manager.storage.save(task)
+
+    resp = await client.get(f"/tasks/{task.id}/messages", headers=auth_headers())
+    assert resp.status == 200
+    payload = await resp.json()
+    assert payload["task"] == task.id
+    assert [m["parts"][0]["content"] for m in payload["messages"]] == ["fix the bug"]
+    events = payload["events"]
+    assert [e["kind"] for e in events] == ["system", "workflow"]
+    assert [e["text"] for e in events] == ["run aborted", "merge prepared"]
+    # ``at`` is a JSON-safe ISO stamp (model_dump(mode="json")), not a
+    # bare datetime the JSON encoder would choke on.
+    assert all(isinstance(e["at"], str) and "T" in e["at"] for e in events)
+
+    missing = await client.get("/tasks/nonexistent/messages", headers=auth_headers())
     assert missing.status == 404
 
 

@@ -556,6 +556,12 @@ def task_header(ctx: WebContext, task: Task) -> dict[str, Any]:
         },
         "goal": goal,
         "branch": branch,
+        # The toolbar's visibility inputs beyond the status: the held
+        # marker (status stays queued) and the cancel marker (a
+        # cancelled task is a completed status + this flag). Plain
+        # additive keys — older clients ignore them.
+        "hold": task.status is TaskStatus.HOLD,
+        "cancelled": task.cancelled,
         "context": {"agent": counter_agent, "tokens": counter_tokens}
         if counter_tokens
         else None,

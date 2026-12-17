@@ -115,7 +115,21 @@ Four layers are verified:
   refresh on the selected task's ``task_status``/``block_finish`` frames,
   locally ticked by ``tickHeader`` between fetches; the strip renders from a
   same-shaped sidebar-summary fallback while the fetch is in flight and
-  hides without a selection). The counter click opens ONE context modal
+  hides without a selection).
+
+- **Action toolbar (the selected task's context-dependent ops)** — the
+  strip's ``#task-toolbar`` (input / hold / merge / cancel / mark done /
+  re-type + the kind picker), replacing the sidebar's per-row buttons and
+  the bottom ops panel's lifecycle half: the visibility matrix
+  (``toolbarPlan``) mirrors the server's transition semantics — input
+  everywhere but a draft, hold/resume for queued / awaiting-clarification /
+  held, merge only for a completed task whose branch survived unmerged
+  (the header payload's ``branch`` chip), cancel / mark done everywhere but
+  a finished task, retype for the not-yet-started statuses (queued / hold /
+  draft); the destructive pair keeps the confirm dialog, the hold button
+  acts on the selected task, and every visible button carries the ``.action``
+  op stamp for the focus-return discipline. The header payload gained the
+  additive ``hold`` / ``cancelled`` markers the matrix reads. The counter click opens ONE context modal
   (``#ctx-modal``) over the NEW ``GET /tasks/{id}/context`` — one tab per
   agent (development / testing / resolver; the header counter's agent
   selected by default), each showing the ≈ transcript layout, the exact API
@@ -411,6 +425,7 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-retype-kind"',
         'id="task-retype"',
         'id="task-done"',
+        'id="task-toolbar"',
         'id="task-deps"',
         'id="task-deps-list"',
         'id="task-dep-add"',
@@ -493,6 +508,37 @@ async def test_index_deps_editor_lives_in_the_main_area(client: TestClient) -> N
     col = col[: col.index("</div>")]
     for marker in ("task-deps-list", "task-dep-add", "task-deps-head"):
         assert marker not in col, marker
+
+
+async def test_index_toolbar_lives_in_the_header_strip(client: TestClient) -> None:
+    # The context-dependent op buttons (input / hold / merge / cancel /
+    # mark done / re-type + the kind picker) are the header strip's
+    # #task-toolbar now: inside #task-header, before the right-pinned
+    # #th-ctx counter. The bottom ops panel (#task-selected-ops) keeps
+    # ONLY the activity toggle (its own change's scope).
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    hdr_start = body.index('id="task-header"')
+    ctx_pos = body.index('id="th-ctx"')
+    toolbar_start = body.index('id="task-toolbar"')
+    for marker in (
+        'id="tb-input"',
+        'id="tb-hold"',
+        'id="tb-merge"',
+        'id="tb-cancel"',
+        'id="task-done"',
+        'id="task-retype-kind"',
+        'id="task-retype"',
+    ):
+        pos = body.index(marker)
+        assert hdr_start < toolbar_start < pos < ctx_pos, marker
+    # The bottom ops panel keeps only the activity button.
+    ops_start = body.index('id="task-selected-ops"')
+    ops = body[ops_start : body.index("</div>", ops_start)]
+    assert 'id="task-activity"' in ops
+    for gone in ("task-done", "task-retype", "task-retype-kind"):
+        assert f'id="{gone}"' not in ops, gone
 
 
 async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None:
@@ -1118,6 +1164,16 @@ const els = {
   "task-dep-add": new El("select"),
   "task-dep-add-btn": new El("button"),
   "task-done": new El("button"),
+  // the header strip's action toolbar (the context-dependent ops that
+  // replaced the per-row buttons + the bottom ops panel; the done /
+  // retype ids are the ones the strip carries now)
+  "task-toolbar": Object.assign(new El("span"), { hidden: true }),
+  "tb-input": new El("button"),
+  "tb-hold": new El("button"),
+  "tb-merge": new El("button"),
+  "tb-cancel": new El("button"),
+  "task-retype-kind": Object.assign(new El("select"), { value: "feature" }),
+  "task-retype": new El("button"),
   // the create + input forms and their fields (wireForms submit handlers)
   "task-form": new El("form"),
   "task-text": new El("textarea"),
@@ -1621,6 +1677,23 @@ process.stdout.write(JSON.stringify({
     rounds: { text: els["th-rounds"].textContent, hidden: els["th-rounds"].hidden },
     cost: { text: els["th-cost"].textContent, hidden: els["th-cost"].hidden },
   },
+  toolbar: {
+    input: { hidden: els["tb-input"].hidden, action: els["tb-input"].action || null },
+    hold: {
+      hidden: els["tb-hold"].hidden,
+      label: els["tb-hold"].textContent,
+      action: els["tb-hold"].action || null,
+    },
+    merge: { hidden: els["tb-merge"].hidden, action: els["tb-merge"].action || null },
+    cancel: { hidden: els["tb-cancel"].hidden, action: els["tb-cancel"].action || null },
+    done: { hidden: els["task-done"].hidden, action: els["task-done"].action || null },
+    retype: {
+      hidden: els["task-retype"].hidden,
+      kindHidden: els["task-retype-kind"].hidden,
+      kind: els["task-retype-kind"].value,
+      action: els["task-retype"].action || null,
+    },
+  },
   ctxModal: {
     visible: !els["ctx-modal"].hidden,
     title: els["ctx-modal-title"].textContent,
@@ -1851,6 +1924,33 @@ def task_summary_payload(
         "updated_at": None,
         "pending_input_count": 0,
         "has_clarification": False,
+    }
+    payload.update(over)
+    return payload
+
+
+def task_header_payload(
+    task_id: str, title: str = "A task", status: str = "queued", **over: Any
+) -> dict[str, Any]:
+    """A §5 `GET /tasks/{id}/header` payload (the toolbar tests' canned
+    route body — the strip's chips plus the toolbar's visibility inputs:
+    `hold` / `cancelled` markers and the `branch` mergedness signal)."""
+    payload: dict[str, Any] = {
+        "task": task_id,
+        "title": title,
+        "kind": "feature",
+        "status": status,
+        "verification": None,
+        "created_at": None,
+        "status_changed_at": None,
+        "cost_usd": 0,
+        "model_request_count": 0,
+        "rounds": {"tester": 0, "resolver": 0, "fix": 0},
+        "goal": None,
+        "branch": None,
+        "hold": status == "hold",
+        "cancelled": False,
+        "context": None,
     }
     payload.update(over)
     return payload
@@ -2250,16 +2350,10 @@ async def test_task_created_and_status_frames_drive_panel(tmp_path: Path) -> Non
     assert first["children"][2]["text"] == "Fix it"
     assert first["children"][3]["text"] == "queued"
     assert second["class"] == "task status-queued"
-    # Every row carries the select op stamp and the four action buttons
-    # (the merge screen router included since M3).
+    # Every row carries the select op stamp — and NO op buttons: the
+    # context-dependent actions live in the header strip's #task-toolbar
+    # (the row ends with the status chip / badge).
     assert first["action"] == {"op": "select", "task": "t1"}
-    ops = [c["action"] for c in first["children"][4]["children"]]
-    assert ops == [
-        {"op": "input", "task": "t1"},
-        {"op": "hold", "task": "t1"},
-        {"op": "merge", "task": "t1"},
-        {"op": "cancel", "task": "t1"},
-    ]
     assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2"]
     # The status transition (a mutation elsewhere advanced the queue)…
     dom = run_webui(
@@ -2285,8 +2379,6 @@ async def test_task_created_and_status_frames_drive_panel(tmp_path: Path) -> Non
     (row,) = rows_of(dom)
     assert row["class"] == "task status-hold hold"
     assert row["children"][3]["text"] == "hold"
-    assert row["children"][4]["children"][1]["action"] == {"op": "hold", "task": "t1"}
-    assert row["children"][4]["children"][1]["text"] == "resume"
 
 
 @requires_node
@@ -2326,11 +2418,12 @@ async def test_task_row_status_chip_right_aligns_on_id_line(
 ) -> None:
     # The status chip must NOT trail the title as a loose third inline
     # item: it rides the SAME flex line as the #id, pinned to the right
-    # edge by .task-status { margin-left: auto } (the .conn pattern),
-    # while the .task-ops toolbar keeps its own second line via
-    # flex-basis: 100%. The DOM shim cannot compute flex layout, so the
-    # geometry is asserted as: chip before .task-ops among the inline
-    # children + a textual scan of the shipped stylesheet.
+    # edge by .task-status { margin-left: auto } (the .conn pattern).
+    # The per-row op buttons are GONE (they live in the header strip's
+    # #task-toolbar now), so the row ends with the chip / badge — the
+    # DOM shim cannot compute flex layout, so the geometry is asserted
+    # as: chip after the title among the inline children + a textual
+    # scan of the shipped stylesheet.
     dom = run_webui(
         tmp_path,
         frames=[
@@ -2346,12 +2439,11 @@ async def test_task_row_status_chip_right_aligns_on_id_line(
     )
     (row,) = rows_of(dom)
     classes = [c["class"] for c in row["children"]]
-    # First flex line: kind letter, #id, title, status chip (and any
-    # badge) — the ops toolbar wraps to the second line AFTER the chip.
+    # The single flex line: kind letter, #id, title, status chip — and
+    # NO ops toolbar anywhere in the row.
     assert "task-status" in classes
     assert classes.index("task-status") > classes.index("task-title")
-    ops_positions = [i for i, c in enumerate(classes) if c == "task-ops"]
-    assert ops_positions and ops_positions[0] > classes.index("task-status")
+    assert not [c for c in classes if c == "task-ops"], "rows carry no ops"
     css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
     status_rules = css_rules(css, ".task-status")
     assert status_rules, "no .task-status rule"
@@ -2359,6 +2451,8 @@ async def test_task_row_status_chip_right_aligns_on_id_line(
     # (.task.status-active .task-status …), so ANY base rule carrying
     # the auto margin is the contract here.
     assert any("margin-left: auto" in r for r in status_rules)
+    # The row toolbar's stylesheet block is gone with the buttons.
+    assert not css_rules(css, ".task-ops")
 
 
 @requires_node
@@ -2628,7 +2722,6 @@ async def test_hold_resume_and_cancel_hit_their_endpoints(tmp_path: Path) -> Non
     )
     (row,) = rows_of(dom)
     assert row["class"] == "task status-hold hold"
-    assert row["children"][4]["children"][1]["text"] == "resume"
     # And the cancel merge completes the row.
     dom = run_webui(
         tmp_path,
@@ -3224,9 +3317,9 @@ async def test_deps_cycle_conflict_degrades_to_error_toast(
 
 @requires_node
 async def test_cancel_button_opens_confirm_without_post(tmp_path: Path) -> None:
-    # The contract: the cancel button (a destructive op -- it aborts the
-    # active run on the server) opens the modal confirm and sends
-    # NOTHING; no POST /cancel exists before an explicit confirm.
+    # The contract: the toolbar's cancel button (a destructive op -- it
+    # aborts the active run on the server) opens the modal confirm and
+    # sends NOTHING; no POST /cancel exists before an explicit confirm.
     dom = run_webui(
         tmp_path,
         routes=[
@@ -3235,6 +3328,8 @@ async def test_cancel_button_opens_confirm_without_post(tmp_path: Path) -> None:
                 r"^/tasks$",
                 json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
             ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
             route(
                 "POST",
                 r"^/tasks/t1/cancel$",
@@ -3244,10 +3339,11 @@ async def test_cancel_button_opens_confirm_without_post(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
-            {"clickRow": "cancel"},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "tb-cancel"},
         ],
     )
-    assert [c["method"] for c in dom["calls"]] == ["GET"]
+    assert {c["method"] for c in dom["calls"]} == {"GET"}
     assert dom["confirm"]["visible"] is True
     assert (
         dom["confirm"]["text"] == "Cancel task #t1 (Alpha)? This aborts its active run"
@@ -3268,6 +3364,8 @@ async def test_cancel_confirm_sends_post_and_merges(tmp_path: Path) -> None:
                 r"^/tasks$",
                 json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
             ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
             route(
                 "POST",
                 r"^/tasks/t1/cancel$",
@@ -3281,7 +3379,8 @@ async def test_cancel_confirm_sends_post_and_merges(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
-            {"clickRow": "cancel"},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "tb-cancel"},
             {"click": "confirm-ok"},
         ],
     )
@@ -3311,6 +3410,8 @@ async def test_confirm_dialog_escape_and_cancel_close_without_action(
                 r"^/tasks$",
                 json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
             ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
             route(
                 "POST",
                 r"^/tasks/t1/cancel$",
@@ -3320,15 +3421,16 @@ async def test_confirm_dialog_escape_and_cancel_close_without_action(
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
-            {"clickRow": "cancel"},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "tb-cancel"},
             {"key": "Enter"},  # not the dismiss key -- dialog stays open
             {"key": "Escape"},
-            {"clickRow": "cancel"},  # reopen...
+            {"click": "tb-cancel"},  # reopen...
             {"click": "confirm-cancel"},  # ...and dismiss with the button
             {"click": "confirm-ok"},  # late confirm on a closed dialog
         ],
     )
-    assert [c["method"] for c in dom["calls"]] == ["GET"]
+    assert {c["method"] for c in dom["calls"]} == {"GET"}
     assert dom["confirm"]["visible"] is False
     assert dom["state"]["confirm"] is None
     assert dom["toasts"] == []
@@ -3442,6 +3544,8 @@ async def test_hold_stays_instant_and_ignores_confirm(tmp_path: Path) -> None:
                 r"^/tasks$",
                 json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
             ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
             route(
                 "POST",
                 r"^/tasks/t1/hold$",
@@ -3451,7 +3555,8 @@ async def test_hold_stays_instant_and_ignores_confirm(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
-            {"clickRow": "cancel"},  # dialog open...
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "tb-cancel"},  # dialog open...
             {"op": {"op": "setHold", "args": ["t1", True]}},  # ...hold still instant
         ],
     )
@@ -3460,6 +3565,210 @@ async def test_hold_stays_instant_and_ignores_confirm(tmp_path: Path) -> None:
         {"method": "POST", "path": "/tasks/t1/hold", "body": {"on": True}}
     ]
     assert dom["confirm"]["visible"] is True  # untouched pending dialog
+
+
+# -- the header strip's action toolbar: the visibility matrix -------------------------
+
+
+def toolbar_scenario(
+    tmp_path: Path, status: str, summary_over: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """One toolbar-matrix scenario: a single task with the given status,
+    selected (loadTasks → wireForms → selectTask), the /header fetch
+    canned with the same-shaped payload. Returns the harness dump — the
+    toolbar block carries every button's hidden flag / label / action
+    stamp."""
+    summary = task_summary_payload("t1", title="Alpha", status=status)
+    summary.update(summary_over or {})
+    return run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks$", json_={"tasks": [summary]}),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+            route(
+                "GET",
+                r"^/tasks/t1/header$",
+                json_=task_header_payload("t1", status=status, **(summary_over or {})),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            # selectTask is a synchronous state op — the /header fetch it
+            # fires must land before the dump (the toolbar's merge
+            # visibility reads the payload's branch chip).
+            {"wait": 1},
+        ],
+    )["toolbar"]
+
+
+def assert_visible(tb: dict[str, Any], *ops: str) -> None:
+    for op in ("input", "hold", "merge", "cancel", "done", "retype"):
+        assert tb[op]["hidden"] == (op not in ops), op
+        if op not in ops:
+            assert tb[op]["action"] is None, op
+
+
+@requires_node
+async def test_toolbar_matrix_queued_and_testing(tmp_path: Path) -> None:
+    # queued: everything but merge applies (hold, cancel, mark done,
+    # retype + the kind picker, input). testing: only input / cancel /
+    # mark done — a testing task can neither be held (set_hold's
+    # holdable statuses are queued/clarification) nor re-typed, and the
+    # tester owns its completion (mark done is still the user's
+    # skip-the-wait exit).
+    tb = toolbar_scenario(tmp_path, "queued")
+    assert_visible(tb, "input", "hold", "cancel", "done", "retype")
+    assert tb["hold"]["label"] == "hold"
+    assert tb["retype"]["kindHidden"] is False
+
+    tb = toolbar_scenario(tmp_path, "testing")
+    assert_visible(tb, "input", "cancel", "done")
+
+
+@requires_node
+async def test_toolbar_matrix_hold_and_clarification(tmp_path: Path) -> None:
+    # A held task shows RESUME (the same button, flipped label — resume
+    # returns to queued / awaiting-clarification); an awaiting-
+    # clarification task is holdable again (set_hold's second holdable
+    # status) but NOT re-typable (the not-started gate refuses a task
+    # with a pending question — answer it first).
+    tb = toolbar_scenario(tmp_path, "hold")
+    assert_visible(tb, "input", "hold", "cancel", "done", "retype")
+    assert tb["hold"]["label"] == "resume"
+
+    tb = toolbar_scenario(tmp_path, "clarification")
+    assert_visible(tb, "input", "hold", "cancel", "done")
+    assert tb["hold"]["label"] == "hold"
+
+
+@requires_node
+async def test_toolbar_matrix_draft(tmp_path: Path) -> None:
+    # A draft has no run to receive input: the input button hides, the
+    # draft-conversion path (retype) and the destructive exits stay.
+    tb = toolbar_scenario(tmp_path, "draft")
+    assert_visible(tb, "cancel", "done", "retype")
+
+
+@requires_node
+async def test_toolbar_matrix_completed(tmp_path: Path) -> None:
+    # A completed task: ONLY input stays (there is nothing left to
+    # hold/cancel/done/retype), and merge appears ONLY when the task's
+    # branch survived completion unmerged (the header payload's branch
+    # chip — worktree removal keeps the branch exactly while it holds
+    # unmerged commits).
+    tb = toolbar_scenario(tmp_path, "completed")
+    assert_visible(tb, "input")
+
+    tb = toolbar_scenario(
+        tmp_path, "completed", {"branch": {"name": "drcode/t1", "worktree": False}}
+    )
+    assert_visible(tb, "input", "merge")
+    assert tb["merge"]["action"] == {"op": "tb-merge", "task": "t1"}
+
+
+@requires_node
+async def test_toolbar_matrix_cancelled_and_unmerged_elsewhere(tmp_path: Path) -> None:
+    # A cancelled task (completed + the marker) never offers cancel /
+    # mark done / merge, even with a surviving branch. And a branch on a
+    # non-completed task does NOT unlock merge (the mergedness signal
+    # counts only at completion).
+    tb = toolbar_scenario(
+        tmp_path,
+        "completed",
+        {
+            "cancelled": True,
+            "branch": {"name": "drcode/t1", "worktree": False},
+        },
+    )
+    assert_visible(tb, "input")
+
+    tb = toolbar_scenario(
+        tmp_path, "queued", {"branch": {"name": "drcode/t1", "worktree": True}}
+    )
+    assert_visible(tb, "input", "hold", "cancel", "done", "retype")
+
+
+@requires_node
+async def test_toolbar_hold_button_resumes_via_selected(tmp_path: Path) -> None:
+    # The toolbar's hold acts on the SELECTED task (no per-row task id
+    # anymore): a held task's click sends POST hold {on: false} — the
+    # resume transition (set_hold returns it to queued /
+    # awaiting-clarification).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", status="hold")]},
+            ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+            route(
+                "GET",
+                r"^/tasks/t1/header$",
+                json_=task_header_payload("t1", status="hold"),
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/hold$",
+                json_={"task": task_summary_payload("t1", status="queued")},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "tb-hold"},
+        ],
+    )
+    hold_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert hold_calls == [
+        {"method": "POST", "path": "/tasks/t1/hold", "body": {"on": False}}
+    ]
+
+
+@requires_node
+async def test_toolbar_retype_uses_the_strip_picker(tmp_path: Path) -> None:
+    # The retype button + the kind picker moved INTO the strip: the
+    # click reads the picker's value and PATCHes the selected task's
+    # kind (setKind), like the bottom-panel button it replaced.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+            route(
+                "GET",
+                r"^/tasks/t1/header$",
+                json_=task_header_payload("t1"),
+            ),
+            route(
+                "PATCH",
+                r"^/tasks/t1$",
+                json_={"task": task_summary_payload("t1", kind="bug")},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"set": {"id": "task-retype-kind", "value": "bug"}},
+            {"click": "task-retype"},
+        ],
+    )
+    patches = [c for c in dom["calls"] if c["method"] == "PATCH"]
+    assert patches == [
+        {"method": "PATCH", "path": "/tasks/t1", "body": {"kind": "bug"}}
+    ]
 
 
 # -- hardening: double clicks, focus trap, stale loadTasks ---------------------------
@@ -3478,6 +3787,8 @@ async def test_double_click_hold_sends_one_request(tmp_path: Path) -> None:
                 r"^/tasks$",
                 json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
             ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
             route(
                 "POST",
                 r"^/tasks/t1/hold$",
@@ -3488,9 +3799,10 @@ async def test_double_click_hold_sends_one_request(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
-            {"clickRow": "hold"},  # request #1 goes out, 40 ms in flight
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "tb-hold"},  # request #1 goes out, 40 ms in flight
             {"wait": 5},
-            {"clickRow": "hold"},  # in flight -> claimed, nothing sent
+            {"click": "tb-hold"},  # in flight -> claimed, nothing sent
             {"wait": 80},
         ],
     )
@@ -3772,11 +4084,14 @@ async def test_confirm_dialog_focus_trap_and_return(tmp_path: Path) -> None:
                 r"^/tasks$",
                 json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
             ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
         ],
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
-            {"clickRow": "cancel"},  # opener click focuses the row button…
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "tb-cancel"},  # opener click focuses the toolbar button…
             # …then confirmShow moves focus to the dialog's first button
             {"key": "Tab"},  # cancel -> confirm (still inside the dialog)
             {"key": "Tab"},  # confirm -> cancel (wrapped)
@@ -3788,9 +4103,9 @@ async def test_confirm_dialog_focus_trap_and_return(tmp_path: Path) -> None:
     # the static #confirm-cancel, unlike the dynamically stamped rows)
     assert dom["confirm"]["visible"] is False  # closed by Escape at the end
     assert dom["state"]["confirm"] is None
-    # the focus returned to the initiating row button (op-cancel, t1)
+    # the focus returned to the initiating toolbar button (tb-cancel, t1)
     assert dom["active"] is not None
-    assert dom["active"]["action"] == {"op": "cancel", "task": "t1"}
+    assert dom["active"]["action"] == {"op": "tb-cancel", "task": "t1"}
 
 
 @requires_node
@@ -3805,11 +4120,14 @@ async def test_confirm_dialog_tab_stays_inside_while_open(tmp_path: Path) -> Non
                 r"^/tasks$",
                 json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
             ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
         ],
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
-            {"clickRow": "cancel"},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "tb-cancel"},
             {"key": "Tab"},  # cancel -> confirm-ok
         ],
     )

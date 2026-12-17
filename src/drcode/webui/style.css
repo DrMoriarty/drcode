@@ -784,12 +784,10 @@ body.drc-strip-live #app {
 
 .task.needs-input .badge { border-color: var(--error); color: var(--error); }
 
-.task-ops {
-  display: flex;
-  gap: 0.25rem;
-  flex-basis: 100%;
-}
-
+/* The per-row op buttons are gone from the sidebar rows (every
+ * context-dependent action lives in the header strip's #task-toolbar
+ * now); the .task-op chrome survives for the dependency chips' ×
+ * remove buttons (.task-op.dep-remove). */
 .task-op {
   background: transparent;
   color: var(--muted);
@@ -802,7 +800,6 @@ body.drc-strip-live #app {
 }
 
 .task-op:hover { color: var(--text); border-color: var(--accent); }
-.task-op.op-cancel:hover { color: var(--error); border-color: var(--error); }
 
 /* The input row of the SELECTED task lives at the bottom of #main-col
  * (under the scrolling #timeline), NOT in the sidebar. Same show/hide
@@ -818,42 +815,15 @@ body.drc-strip-live #app {
 
 #task-input-form { display: flex; gap: 0.4rem; }
 
-/* The lifecycle ops of the SELECTED task (mark done / re-type), under
-   its input row — same visual language as the per-row .task-op. */
+/* The selected-task ops row under the input form: only the activity
+ * toggle remains here — the lifecycle ops (mark done / re-type) moved
+ * into the header strip's #task-toolbar. */
 #task-selected-ops {
   display: flex;
   gap: 0.4rem;
   margin-top: 0.4rem;
   align-items: center;
 }
-
-#task-retype-kind {
-  flex: 1 1 auto;
-  min-width: 0;
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0.25rem 0.4rem;
-  font: inherit;
-  font-size: 0.75rem;
-}
-
-#task-retype,
-#task-done {
-  flex: 0 0 auto;
-  background: transparent;
-  color: var(--muted);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  font: inherit;
-  font-size: 0.72rem;
-  padding: 0.15rem 0.5rem;
-  cursor: pointer;
-}
-
-#task-retype:hover { color: var(--text); border-color: var(--accent); }
-#task-done:hover { color: var(--assistant); border-color: var(--assistant); }
 
 #task-input-text {
   flex: 1 1 auto;
@@ -1069,9 +1039,46 @@ body.drc-strip-live #app {
   cursor: pointer;
 }
 
-/* The context counter is pinned to the RIGHT edge of the strip: the
- * info chips fill left→right, #th-ctx rides the far end. */
-#th-ctx { margin-left: auto; }
+/* The ACTION TOOLBAR rides the strip's right end (the auto margin the
+ * context counter used to carry): info chips fill left→right, then the
+ * context-dependent ops, then #th-ctx at the far edge. Every button
+ * hides itself (the [hidden] rule) when the task's current status does
+ * not allow the action; the whole group collapses to zero width when
+ * nothing is applicable. */
+#task-toolbar {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+#task-toolbar[hidden] { display: none; }
+
+#task-toolbar .tb-btn[hidden],
+#task-toolbar .tb-kind[hidden] { display: none; }
+
+/* The retype group: the compact kind picker ahead of its commit
+ * button — same chrome, no flex growth inside the strip. */
+#task-toolbar .tb-kind {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.05rem 0.2rem;
+  cursor: pointer;
+}
+
+/* Destructive op hover: red, like the old row-level .op-cancel. */
+#task-toolbar .tb-btn.tb-danger:hover {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+/* The context counter follows the toolbar at the far edge. */
+#th-ctx { flex: 0 0 auto; }
 
 /* -- deps picker of the CREATE panel --------------------------------------------- */
 

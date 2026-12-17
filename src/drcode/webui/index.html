@@ -81,16 +81,18 @@
   <div id="main-col">
     <!-- The selected task's header strip (above the history band): one
          line of chips fed by GET /tasks/{id}/header and the task_status
-         frames. The info chips fill the strip left→right; the context
-         counter is a BUTTON pinned to the RIGHT edge of the strip
-         (margin-left: auto) — the click opens the per-agent context
-         modal (#ctx-modal); the goal chip carries the assign/change
-         button (#th-goal-btn → #goal-picker). The strip also hosts the
-         selected task's dependency editor (#th-deps: one chip per
-         dependency + the compact add-picker — the same element ids the
-         right column used to carry). Every child is optional at render
-         time (a chip hides when its datum is absent), and the whole
-         strip is hidden without a selection. -->
+         frames. The info chips fill the strip left→right; the ACTION
+         TOOLBAR (#task-toolbar: input / hold / merge / cancel / mark
+         done / re-type — each hidden unless the task's current status
+         allows it) rides right of the chips; the context counter is a
+         BUTTON pinned to the RIGHT edge of the strip — the click opens
+         the per-agent context modal (#ctx-modal); the goal chip carries
+         the assign/change button (#th-goal-btn → #goal-picker). The
+         strip also hosts the selected task's dependency editor
+         (#th-deps: one chip per dependency + the compact add-picker —
+         the same element ids the right column used to carry). Every
+         child is optional at render time (a chip hides when its datum is
+         absent), and the whole strip is hidden without a selection. -->
     <div id="task-header" hidden aria-label="selected task header">
       <span id="th-kind" class="th-chip th-kind"></span>
       <span id="th-id" class="th-chip th-id"></span>
@@ -110,6 +112,46 @@
         <span id="task-deps-list" class="th-deps-list"></span>
         <select id="task-dep-add" aria-label="add dependency"></select>
         <button id="task-dep-add-btn" type="button">add</button>
+      </span>
+      <!-- The selected task's ACTION TOOLBAR: the context-dependent ops
+           that used to live as per-row buttons in the sidebar (.task-ops)
+           and in the bottom ops panel (#task-selected-ops), gathered in
+           the header strip instead. Each button hides itself when the
+           action is not applicable to the task's CURRENT status (the
+           server's transition semantics of task_manager.py — the
+           visibility matrix is rendered by renderHeader):
+           input     — always, except a draft (nothing to focus into);
+           hold      — queued / awaiting-clarification (resume: a held
+                       task, back to queued/clarification);
+           merge     — completed AND an unmerged branch (the header
+                       payload's branch chip: the branch survives
+                       completion only while it holds unmerged commits);
+           cancel    — every status except completed/cancelled;
+           mark done — every status except completed/cancelled;
+           retype    — queued / hold / draft (the statuses set_kind
+                       accepts).
+           The #th-ctx counter stays the strip's rightmost element. -->
+      <span id="task-toolbar" class="th-toolbar" aria-label="selected task actions">
+        <button id="tb-input" class="th-btn tb-btn" type="button"
+                title="focus the input field">input</button>
+        <button id="tb-hold" class="th-btn tb-btn" type="button"
+                title="hold / resume">hold</button>
+        <button id="tb-merge" class="th-btn tb-btn" type="button"
+                title="open the merge screen">merge</button>
+        <button id="tb-cancel" class="th-btn tb-btn tb-danger" type="button"
+                title="cancel the task">cancel</button>
+        <button id="task-done" class="th-btn tb-btn" type="button"
+                title="mark done">mark done</button>
+        <select id="task-retype-kind" class="tb-kind" aria-label="selected task kind">
+          <option value="feature">feature</option>
+          <option value="bug">bug</option>
+          <option value="research">research</option>
+          <option value="idea">idea</option>
+          <option value="goal">goal</option>
+          <option value="milestone">milestone</option>
+        </select>
+        <button id="task-retype" class="th-btn tb-btn" type="button"
+                title="change the task's kind">retype</button>
       </span>
       <button id="th-ctx" class="th-chip th-btn" type="button"
               title="context breakdown (≈ per-agent)">ctx</button>
@@ -142,16 +184,9 @@
         <button id="task-input-send" type="submit">Send</button>
       </div>
       <div id="task-selected-ops">
-        <select id="task-retype-kind" aria-label="selected task kind">
-          <option value="feature">feature</option>
-          <option value="bug">bug</option>
-          <option value="research">research</option>
-          <option value="idea">idea</option>
-          <option value="goal">goal</option>
-          <option value="milestone">milestone</option>
-        </select>
-        <button id="task-retype" type="button">retype</button>
-        <button id="task-done" type="button">mark done</button>
+        <!-- Only the activity toggle remains here: the lifecycle ops
+             (mark done / re-type) moved into the header strip's
+             #task-toolbar (the context-dependent action toolbar). -->
         <button id="task-activity" type="button">activity</button>
       </div>
     </form>

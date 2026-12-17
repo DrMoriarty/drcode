@@ -129,7 +129,7 @@
  *   openMerge / closeMerge / applyMergeFrame — the routing seams to the
  *     MERGE SCREEN (M3), whose logic lives in merge.js (window.DRMerge
  *     in the browser, require("./merge.js") in the headless harness):
- *     a per-task "merge" row button routes to the screen, the reducer's
+ *     the header toolbar's "merge" button routes to the screen, the reducer's
  *     `merge_state` case patches the open screen from the server's
  *     post-mutation frames (no polling), and the screen's irreversible
  *     mains (commit / abort / ff) go through the SAME confirm gate —
@@ -1097,7 +1097,11 @@
    * renders from the fallback summary the moment a selection happens,
    * then swaps to the full payload when the fetch lands. A failed fetch
    * degrades SILENTLY: the strip is a viewer (like the history timeline),
-   * the stale/fallback chips stay. */
+   * the stale/fallback chips stay. The strip also carries the selected
+   * task's ACTION TOOLBAR (#task-toolbar — renderToolbar / the pure
+   * toolbarPlan matrix): the context-dependent ops that replaced the
+   * sidebar's per-row buttons and the bottom ops panel's lifecycle half,
+   * each button hidden unless the task's current status allows it. */
 
   function pad2(n) {
     return (n < 10 ? "0" : "") + n;
@@ -1143,6 +1147,38 @@
 
   var TIMER_STATUSES = { active: true, testing: true };
 
+  function toolbarPlan(header) {
+    /* The status → visible-actions matrix of the header toolbar (the
+     * server's transition semantics of task_manager.py, mirrored
+     * client-side — every button hides when its action cannot apply):
+     *
+     * - input: always, except a draft (there is no run to receive it);
+     * - hold: "hold" for queued / awaiting-clarification (set_hold's
+     *   holdable statuses), "resume" for a held task, hidden otherwise;
+     * - merge: completed (and not cancelled) AND an unmerged branch — the header payload's
+     *   `branch` chip survives completion only while the task's
+     *   drcode/<id> branch holds unmerged commits (worktree removal
+     *   keeps it on purpose), so its presence IS the mergedness signal;
+     * - cancel / mark done: every status except a finished one
+     *   (completed, or cancelled — a completed status with the
+     *   cancelled marker);
+     * - retype: queued / hold / draft — the statuses set_kind accepts.
+     * A missing header (no selection) hides everything. */
+    var status = header ? header.status || "?" : null;
+    var cancelled = !!(header && header.cancelled);
+    var finished = status === "completed" || cancelled;
+    return {
+      input: !!status && status !== "draft",
+      hold: status === "queued" || status === "clarification"
+        ? "hold"
+        : status === "hold" ? "resume" : null,
+      merge: status === "completed" && !cancelled && !!(header && header.branch),
+      cancel: !!status && !finished,
+      done: !!status && !finished,
+      retype: status === "queued" || status === "hold" || status === "draft",
+    };
+  }
+
   function headerAgeSeconds(header) {
     /* Seconds in the CURRENT status — live only for the statuses where
      * the stay is meaningful (active/testing, the TUI timer's rule) and
@@ -1187,6 +1223,8 @@
       cost_usd: t && typeof t.cost_usd === "number" ? t.cost_usd : 0,
       rounds: { tester: 0, resolver: 0, fix: t ? t.fix_rounds || 0 : 0 },
       goal: goal ? { id: goal.id, title: goal.title } : null,
+      hold: t ? !!t.hold : false,
+      cancelled: t ? !!t.cancelled : false,
       branch: null,
       context: null,
     };
@@ -1939,6 +1977,15 @@
     var thBranchEl = document.getElementById("th-branch");
     var thRoundsEl = document.getElementById("th-rounds");
     var thCostEl = document.getElementById("th-cost");
+    // The header strip's action toolbar (the context-dependent ops that
+    // replaced the sidebar's per-row buttons + the bottom ops panel).
+    var tbInputEl = document.getElementById("tb-input");
+    var tbHoldEl = document.getElementById("tb-hold");
+    var tbMergeEl = document.getElementById("tb-merge");
+    var tbCancelEl = document.getElementById("tb-cancel");
+    var tbDoneEl = document.getElementById("task-done");
+    var tbRetypeEl = document.getElementById("task-retype");
+    var tbRetypeKindEl = document.getElementById("task-retype-kind");
     var ctxModalEl = document.getElementById("ctx-modal");
     var ctxTitleEl = document.getElementById("ctx-modal-title");
     var ctxTabsEl = document.getElementById("ctx-tabs");
@@ -2026,12 +2073,6 @@
         hd = handles[block.id] = { root: root, body: body, preview: preview };
       }
       return hd;
-    }
-
-    function opButton(label, op, taskId) {
-      var btn = el("button", "task-op op-" + op, label);
-      btn.action = { op: op, task: taskId };
-      return btn;
     }
 
     function renderDeps(state) {
@@ -2290,9 +2331,11 @@
     }
 
     function taskRow(state, t) {
-      /* One task row (unchanged shape: id, title, status chip, the
-       * clarification/pending badges and the four op buttons) — moved
-       * out of renderTasks when the flat list became categories. */
+      /* One task row (id, title, status chip, the clarification/pending
+       * badges) — moved out of renderTasks when the flat list became
+       * categories. The row's per-task op buttons are GONE: every
+       * context-dependent action lives in the header strip's
+       * #task-toolbar now (a click on the row just selects the task). */
       var cls = "task status-" + (t.status || "?") +
         (t.hold ? " hold" : "") +
         (t.has_clarification ? " needs-input" : "") +
@@ -2315,12 +2358,6 @@
       } else if (t.pending_input_count) {
         row.appendChild(el("span", "badge", t.pending_input_count + " queued"));
       }
-      var ops = el("div", "task-ops");
-      ops.appendChild(opButton("input", "input", t.id));
-      ops.appendChild(opButton(t.hold ? "resume" : "hold", "hold", t.id));
-      ops.appendChild(opButton("merge", "merge", t.id));
-      ops.appendChild(opButton("cancel", "cancel", t.id));
-      row.appendChild(ops);
       return row;
     }
 
@@ -2396,6 +2433,48 @@
       });
     }
 
+    function renderToolbar(header) {
+      /* The action toolbar of the header strip: visibility per the
+       * toolbarPlan matrix, the hold button's label swap and the
+       * .action stamps (the confirm-dialog focus discipline + the
+       * headless tests' dispatch walk — every visible button carries
+       * its op + task). */
+      if (!header) { return; }
+      var plan = toolbarPlan(header);
+      if (tbInputEl) {
+        tbInputEl.hidden = !plan.input;
+        tbInputEl.action = plan.input
+          ? { op: "tb-input", task: header.task } : null;
+      }
+      if (tbHoldEl) {
+        tbHoldEl.hidden = !plan.hold;
+        tbHoldEl.textContent = plan.hold || "hold";
+        tbHoldEl.action = plan.hold
+          ? { op: "tb-hold", task: header.task } : null;
+      }
+      if (tbMergeEl) {
+        tbMergeEl.hidden = !plan.merge;
+        tbMergeEl.action = plan.merge
+          ? { op: "tb-merge", task: header.task } : null;
+      }
+      if (tbCancelEl) {
+        tbCancelEl.hidden = !plan.cancel;
+        tbCancelEl.action = plan.cancel
+          ? { op: "tb-cancel", task: header.task } : null;
+      }
+      if (tbDoneEl) {
+        tbDoneEl.hidden = !plan.done;
+        tbDoneEl.action = plan.done
+          ? { op: "tb-done", task: header.task } : null;
+      }
+      if (tbRetypeKindEl) { tbRetypeKindEl.hidden = !plan.retype; }
+      if (tbRetypeEl) {
+        tbRetypeEl.hidden = !plan.retype;
+        tbRetypeEl.action = plan.retype
+          ? { op: "tb-retype", task: header.task } : null;
+      }
+    }
+
     function renderHeader(state) {
       /* The selected task's header strip: one chip per datum, each
        * hiding itself when its value is absent (no branch, zero
@@ -2468,6 +2547,7 @@
         thCostEl.textContent = cost || "";
         thCostEl.hidden = !cost;
       }
+      renderToolbar(header);
     }
 
     function ctxRow(label, tokens, count) {
@@ -2941,20 +3021,6 @@
           if (state.activityOpen) {
             loadActivity(state, rest, a.task);
           }
-        } else if (a.op === "hold") {
-          var task = state.tasksById[a.task];
-          setHold(state, rest, a.task, !(task && task.hold));
-        } else if (a.op === "merge") {
-          // The merge screen (M3): route to it for this task (an
-          // explicit open — never fired on its own).
-          openMergeVia(mergeMod, state, rest, a.task);
-        } else if (a.op === "cancel") {
-          // Destructive: opens the confirm dialog, sends nothing yet.
-          askConfirm(state, "cancel", a.task);
-        } else if (a.op === "input") {
-          selectTask(state, a.task);
-          var box = document.getElementById("task-input-text");
-          if (box) { box.focus(); }
         }
       });
     }
@@ -2971,10 +3037,52 @@
         });
       });
     }
-    // The selected-task panel's lifecycle ops: mark done + re-type.
-    // Both act on `state.selected` (the panel only shows for a selected
-    // task) and degrade into error toasts like every other control op.
-    // Mark done is destructive (aborts the active run) → confirm dialog.
+    // The selected task's action toolbar (#task-toolbar in the header
+    // strip): the context-dependent ops that replaced the sidebar's
+    // per-row buttons and the bottom ops panel. Every button acts on
+    // `state.selected` (the toolbar only shows for a selected task) and
+    // degrades into error toasts like every other control op; the
+    // destructive ones (cancel, mark done) go through the confirm
+    // dialog. Visibility per status is renderHeader's job (the
+    // toolbarPlan matrix) — the handlers fire only from a visible
+    // button.
+    var tbInputBtn = document.getElementById("tb-input");
+    if (tbInputBtn) {
+      tbInputBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        var box = document.getElementById("task-input-text");
+        if (box) { box.focus(); }
+      });
+    }
+    var tbHoldBtn = document.getElementById("tb-hold");
+    if (tbHoldBtn) {
+      tbHoldBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (!state.selected) { return; }
+        var task = state.tasksById[state.selected];
+        setHold(state, rest, state.selected, !(task && task.hold));
+      });
+    }
+    var tbMergeBtn = document.getElementById("tb-merge");
+    if (tbMergeBtn) {
+      tbMergeBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (!state.selected) { return; }
+        // The merge screen (M3): route to it for this task (an
+        // explicit open — never fired on its own).
+        openMergeVia(mergeMod, state, rest, state.selected);
+      });
+    }
+    var tbCancelBtn = document.getElementById("tb-cancel");
+    if (tbCancelBtn) {
+      tbCancelBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        // Destructive: opens the confirm dialog, sends nothing yet.
+        if (state.selected) { askConfirm(state, "cancel", state.selected); }
+      });
+    }
+    // Mark done is destructive (aborts the active run) → confirm
+    // dialog; re-type reads the picker's current value.
     var doneBtn = document.getElementById("task-done");
     if (doneBtn) {
       doneBtn.addEventListener("click", function (e) {
@@ -3363,6 +3471,9 @@
     tickHeader: tickHeader,
     maybeRefreshHeader: maybeRefreshHeader,
     clearHeader: clearHeader,
+    // the strip's action toolbar (the pure visibility matrix — the
+    // headless tests' introspection seam)
+    toolbarPlan: toolbarPlan,
     // context modal (one modal, one tab per agent)
     openCtxModal: openCtxModal,
     closeCtxModal: closeCtxModal,

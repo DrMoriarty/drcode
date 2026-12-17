@@ -984,7 +984,12 @@ body.drc-strip-live #app {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
+  /* Yield to overflow like the other secondary chips: the dep chip
+   * list (overflow: hidden below) absorbs the pressure, the dep+
+   * button stays whole. */
+  flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 
 #th-deps[hidden] { display: none; }
@@ -1036,6 +1041,11 @@ body.drc-strip-live #app {
   align-items: center;
   gap: 0.3rem;
   min-width: 0;
+  /* Under extreme pressure (every secondary chip already collapsed)
+   * the toolbar is the last absorber LEFT of #th-ctx: shrinking it
+   * clips ITS OWN buttons at its right edge instead of spilling them
+   * under the ctx chip / past the strip's clip. */
+  overflow: hidden;
 }
 
 #task-toolbar[hidden] { display: none; }
@@ -1062,8 +1072,30 @@ body.drc-strip-live #app {
   border-color: var(--error);
 }
 
-/* The context counter follows the toolbar at the far edge. */
-#th-ctx { flex: 0 0 auto; }
+/* The context counter follows the toolbar at the far edge. It must
+ * NEVER compress: flex-shrink 0 keeps the chip out of the flex
+ * shrink-off and min-width: max-content forbids rendering the button
+ * narrower than its label ("🧠 123k"), so the fill number stays fully
+ * visible at any window width. When the strip overflows, the flexible
+ * .th-title absorbs the pressure first (flex-shrink 1 + ellipsis),
+ * never this chip. */
+#th-ctx {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  min-width: max-content;
+}
+
+/* Narrow-strip tiers (@container against #task-header's own inline
+ * size): as the strip narrows, whole chips drop out in importance
+ * order. The ellipsis shrinking above degrades them gradually first;
+ * these tiers remove the leftovers so the residual pressure never
+ * pushes the right-pinned #th-ctx counter past the strip's clip. */
+@container (max-width: 980px) { #th-created { display: none; } }
+@container (max-width: 900px) { #th-rounds { display: none; } }
+@container (max-width: 840px) { #th-branch { display: none; } }
+@container (max-width: 780px) { #th-goal-row, #th-deps { display: none; } }
+@container (max-width: 700px) { #th-timer { display: none; } }
+@container (max-width: 640px) { #th-cost { display: none; } }
 
 /* -- deps picker of the CREATE panel --------------------------------------------- */
 
@@ -1279,6 +1311,11 @@ body.drc-strip-live #app {
   min-width: 0;
   overflow: hidden;
   font-size: 0.78rem;
+  /* Container for the narrow-strip tiers below (@container rules):
+   * the strip hides its least important chips by ITS OWN rendered
+   * width, so the right-pinned #th-ctx counter keeps its full label
+   * at any window width. */
+  container-type: inline-size;
 }
 
 #task-header[hidden] { display: none; }
@@ -1290,6 +1327,21 @@ body.drc-strip-live #app {
 }
 
 .th-chip[hidden] { display: none; }
+
+/* Overflow pressure absorbers, least important first: the secondary
+ * info chips YIELD (shrink to a 0 floor with an ellipsis) before the
+ * header's overflow clip can reach the right-pinned #th-ctx counter.
+ * The key ids (#th-kind, #th-id, #th-status) and #th-ctx itself stay
+ * unsrunk. */
+#th-created,
+#th-rounds,
+#th-branch,
+#th-cost {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .th-chip.th-dim { color: var(--muted); }
 
@@ -1345,12 +1397,22 @@ body.drc-strip-live #app {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
+  /* Yield to overflow like the other secondary chips (see the
+   * absorbers rule above): the goal TEXT ellipsizes, the dot and the
+   * goal button keep their size. */
+  flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 
 #th-goal-row[hidden] { display: none; }
 
+#th-goal-row .th-goal-dot,
+#th-goal-row .th-btn { flex-shrink: 0; }
+
 #th-goal {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

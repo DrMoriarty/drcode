@@ -173,14 +173,18 @@
   }
 
   /* The strip is going away (the shell's push said "not supported"
-   * anymore): the indicator returns to #hdr so the state pill never
-   * disappears with the row that hosted it. */
+   * anymore): the indicator returns to #hdr — back to its slot RIGHT
+   * before the settings button, keeping the header's trailing group
+   * order (#conn → #settings-open → #deps-toggle) intact. */
   function releaseConn() {
     if (!connAdopted) return;
     connAdopted = false;
     var conn = document.getElementById("conn");
     var hdr = document.getElementById("hdr");
-    if (conn && hdr) hdr.appendChild(conn);
+    if (!conn || !hdr) return;
+    var settings = document.getElementById("settings-open");
+    if (settings) hdr.insertBefore(conn, settings);
+    else hdr.appendChild(conn);
   }
 
   // -- actions -----------------------------------------------------------

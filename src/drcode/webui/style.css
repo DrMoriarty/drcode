@@ -262,6 +262,10 @@ body.drc-tb-system #app {
 #model-status.error { color: var(--error); }
 #model-status.probe { color: var(--warning); }
 
+/* Right-aligned trailing group of the header row: .conn opens the
+ * group (#conn → #settings-open → #deps-toggle in the markup), so its
+ * margin-left:auto pushes the pill AND both buttons to the right edge,
+ * leaving #taskline/#model-status on the left. */
 .conn {
   margin-left: auto;
   font-size: 0.8rem;

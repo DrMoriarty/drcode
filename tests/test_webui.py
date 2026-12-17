@@ -245,6 +245,25 @@ async def test_index_header_carries_the_deps_toggle(client: TestClient) -> None:
     assert "title=" in btn
 
 
+async def test_index_header_trailing_group_order(client: TestClient) -> None:
+    """The header's trailing group is right-aligned as one unit: the
+    live indicator #conn opens it, then the settings gear, then the
+    deps toggle — the .conn margin-left:auto pushes the whole trio to
+    the right edge (see .conn in style.css)."""
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    hdr = body[body.index('id="hdr"') : body.index("</header>")]
+    assert 'id="conn"' in hdr
+    assert 'id="settings-open"' in hdr
+    assert 'id="deps-toggle"' in hdr
+    assert (
+        hdr.index('id="conn"')
+        < hdr.index('id="settings-open"')
+        < hdr.index('id="deps-toggle"')
+    )
+
+
 async def test_app_js_served(client: TestClient) -> None:
     resp = await client.get("/app.js", params={"token": TOKEN})
     assert resp.status == 200

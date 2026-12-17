@@ -22,6 +22,18 @@ lines, the contract in `serve_session.py`) and the webview opens
 (`src/drcode/webui/`). A serve exit closes the window; closing the
 window terminates the serve process.
 
+**Launching without `--project`** (double-click in Finder, `open -a`,
+the `.desktop` entry): before anything spawns the shell shows a native
+modal folder dialog (`choose_project_standalone()` in `app.py` — a
+direct `NSOpenPanel` on macOS, a GTK3 `FileChooserDialog` on Linux; the
+pywebview loop is not running yet, so the window-based
+`DesktopApi.choose_project` cannot be used here). The picked folder is
+used as the serve process's cwd — exactly the path an explicit
+`--project` takes — and is recorded as a recent. Cancelling the dialog
+(or a failed platform dialog) exits cleanly with code 0 and no console
+output: the frozen shell is built with `console=False`, so nothing is
+printed anywhere. An explicit `--project` skips the dialog entirely.
+
 ## Layout
 
 | file | role |

@@ -12,6 +12,9 @@ Run from the repo root (dev mode)::
 
     uv run --group desktop python desktop/app.py --dev --project /path/to/project
 
+Launching without ``--project`` (double-click in Finder, ``open -a``)
+shows a native folder dialog first; cancelling it exits cleanly.
+
 Frozen builds are produced by ``desktop/packaging.py`` (see that module).
 """
 
@@ -336,22 +339,123 @@ def set_system_clipboard(text: str) -> bool:
     return False
 
 
+def _choose_project_macos() -> str | None:
+    """Standalone NSOpenPanel — used BEFORE the pywebview loop exists.
+
+    ``DesktopApi.choose_project`` needs a live window and therefore a
+    running GUI loop; a Finder/Dock launch has neither yet. AppKit is
+    already a runtime dependency (pywebview's cocoa backend imports it,
+    and ``set_system_clipboard`` uses it directly).
+    """
+    try:
+        # pyobjc ships with pywebview on macOS; pyright's pyobjc stubs
+        # lack these names, hence the dual suppression.
+        from AppKit import (
+            NSApplication,  # type: ignore[import-not-found,reportAttributeAccessIssue]
+            NSOpenPanel,  # type: ignore[import-not-found,reportAttributeAccessIssue]
+        )
+
+        # A modal panel needs an NSApplication even though no window
+        # exists yet; sharedApplication() creates it lazily.
+        NSApplication.sharedApplication()
+        panel = NSOpenPanel.openPanel()
+        panel.setCanChooseDirectories_(True)
+        panel.setCanChooseFiles_(False)
+        panel.setAllowsMultipleSelection_(False)
+        panel.setMessage_("Choose a project folder for DrCode")
+        # NSModalResponseOK == 1 (resolved as a literal so the frozen
+        # build never depends on the constant's availability).
+        if panel.runModal() != 1:
+            return None
+        urls = panel.URLs()
+        if not urls:
+            return None
+        return str(urls[0].path()) or None
+    except Exception:  # noqa: BLE001 - no console under console=False: degrade, never traceback
+        return None
+
+
+def _choose_project_linux_gtk() -> str | None:
+    """Standalone GTK3 folder dialog — used BEFORE the pywebview loop
+    exists (the gtk backend is already a hidden import; GTK3 matches
+    the WebKitGTK libs the shell bundles)."""
+    try:
+        import gi  # type: ignore[import-not-found]
+
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk  # type: ignore[import-not-found]
+
+        dialog = Gtk.FileChooserDialog(
+            title="Choose a project folder for DrCode",
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+        )
+        dialog.add_buttons(
+            "_Cancel", Gtk.ResponseType.CANCEL, "_Open", Gtk.ResponseType.OK
+        )
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        try:
+            # run() runs its own nested main loop — no gtk.main() needed.
+            if dialog.run() != Gtk.ResponseType.OK:
+                return None
+            return dialog.get_filename() or None
+        finally:
+            dialog.destroy()
+    except Exception:  # noqa: BLE001 - no console under console=False: degrade, never traceback
+        return None
+
+
+def choose_project_standalone() -> str | None:
+    """Native folder picker for a launch WITHOUT ``--project``.
+
+    A double-click in Finder / ``open -a`` carries no project, but
+    ``drcode serve`` needs one (its cwd) before it can start. The
+    pywebview GUI loop is not running yet, so this cannot go through
+    ``DesktopApi.choose_project`` (that needs a live window) — each
+    platform gets a direct native modal call instead. Cancel, or a
+    failed platform dialog, returns None: the caller exits quietly
+    with code 0 (the frozen shell is built with console=False, so any
+    traceback would be invisible anyway).
+    """
+    if sys.platform == "darwin":
+        return _choose_project_macos()
+    if sys.platform.startswith("linux"):
+        return _choose_project_linux_gtk()
+    return None
+
+
 def _main_serve(args: argparse.Namespace, payload: Path) -> int:
     """The default launch mode: the payload as ``drcode serve``, the
     webview on the bundled webui served by it.
 
     ``--project`` reaches the server as its working directory (``drcode
     serve`` operates on ``Path.cwd()``), not through any shell-side
-    bridge. A clean exit of the serve process closes the window — the
-    core is gone, the thin client has nothing left to show — and the
-    shell exits with the serve process's exit code.
+    bridge. A launch WITHOUT ``--project`` (Finder double-click,
+    ``open -a``) gets a native folder dialog before anything spawns;
+    cancelling it exits cleanly with code 0. A clean exit of the serve
+    process closes the window — the core is gone, the thin client has
+    nothing left to show — and the shell exits with the serve process's
+    exit code.
     """
+    picked: str | None = None
     if not args.project:
-        raise SystemExit(
-            "serve mode requires --project: the directory `drcode serve` runs over"
-        )
+        # GUI launch without --project: ask for the project folder with
+        # a native modal dialog BEFORE the webview loop exists (the
+        # pywebview-based DesktopApi.choose_project needs a live
+        # window, which does not exist yet).
+        picked = choose_project_standalone()
+        if not picked:
+            # Cancel (or a failed platform dialog): a clean, quiet exit
+            # — the frozen shell has console=False, so neither the
+            # user nor anyone else would see a traceback.
+            return 0
+        args.project = picked
     project = str(Path(args.project).resolve())
     if not Path(project).is_dir():
+        if picked is not None:
+            # A native folder dialog should never return a
+            # non-directory; degrade quietly rather than die with a
+            # message no console-less bundle can show.
+            return 0
         raise SystemExit(f"not a directory: {project}")
 
     window_holder: dict = {}
@@ -428,7 +532,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--project",
-        help="open this project directory immediately (required in serve mode)",
+        help=(
+            "open this project directory immediately; when omitted, a "
+            "native folder dialog asks for it (cancel exits cleanly)"
+        ),
     )
     parser.add_argument(
         "--dev",

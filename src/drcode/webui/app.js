@@ -2025,16 +2025,29 @@
       if (!hd) {
         var collapsible = isCollapsible(block);
         var root = el("article", blockClass(block));
-        /* Assistant and user blocks are PLAIN TEXT (live stream and
-         * history alike): no head strip at all — the label row serves
-         * nothing on a non-collapsible block, and the timestamp chip
-         * goes with it. Only collapsible kinds (thinking / tool call)
-         * keep a head. The user block keeps its frame/background; just
-         * the "USER" label row above the text is dropped. */
+        /* Assistant blocks are PLAIN TEXT (live stream and history
+         * alike): no head strip at all — the label row serves nothing
+         * on a non-collapsible block. The user block KEEPS a head row,
+         * minus the "USER" label (dropped in 74383cc): the timestamp
+         * chip always, plus the task title on the feed's starter
+         * message only (renderTimeline stamps block.head there); no
+         * title AND no timestamp in the data → no row at all. Only
+         * collapsible kinds (thinking / tool call) keep the full
+         * labeled head. */
         var kind = block.kind || "assistant";
-        var headless = kind === "assistant" || kind === "user";
         var body = null;
-        if (!headless) {
+        if (kind === "user") {
+          if (block.head || block.at) {
+            var uhead = el("div", "block-head");
+            if (block.head) {
+              uhead.appendChild(el("span", "block-title", block.head));
+            }
+            if (block.at) {
+              uhead.appendChild(el("span", "block-time", block.at));
+            }
+            root.appendChild(uhead);
+          }
+        } else if (kind !== "assistant") {
           var head = el("div", "block-head");
           head.appendChild(
             el("span", "block-title", block.head || kindLabel(block.kind))
@@ -2736,7 +2749,9 @@
         /* Full rebuild of the main timeline: the selected task's
          * persistent transcript entries first (as settled blocks,
          * collapsible kinds headed with role label + clock time, the
-         * user/assistant kinds plain text), then the live run blocks
+         * assistant kind plain text, the user kind headed with the
+         * clock time — plus the task title on the feed's FIRST user
+         * block, the task's starter message), then the live run blocks
          * of the current view. Without a selection this is exactly the
          * old blocks-only render; an open view with no (yet) fetched
          * history shows the explicit empty state. A rebuild that
@@ -2748,6 +2763,7 @@
         while (timeline.children.length) {
           timeline.removeChild(timeline.children[timeline.children.length - 1]);
         }
+        var starterSeen = false;
         if (state.viewTask) {
           var entries = state.transcript || [];
           if (!entries.length) {
@@ -2764,23 +2780,49 @@
             };
             handle(empty).body.textContent = empty.text;
           } else {
+            /* The feed's FIRST user block is the task's starter
+             * message: its head carries the task title (small font —
+             * the .block-head styling) above the text. Every later
+             * user block stays textless: timestamp chip only. An
+             * unknown title (the task list not loaded yet) degrades
+             * to the timestamp-only head. */
+            var starterTitle =
+              (state.tasksById[state.viewTask] || {}).title || "";
             entries.forEach(function (entry, i) {
+              var kind = TRANSCRIPT_KIND[entry.role] || "assistant";
               var pb = {
                 // task-scoped: blockOpen keys the collapse toggle by id
                 id: "h:" + state.viewTask + ":" + i,
-                kind: TRANSCRIPT_KIND[entry.role] || "assistant",
-                head: ACT_ROLE_LABEL[entry.role] || entry.role,
+                kind: kind,
                 at: entry.at || null,
                 text: entry.text,
                 begun: true,
                 finished: true,
                 thinking: false,
               };
+              if (kind === "user") {
+                if (!starterSeen) {
+                  pb.head = starterTitle;
+                  starterSeen = true;
+                }
+              } else {
+                pb.head = ACT_ROLE_LABEL[entry.role] || entry.role;
+              }
               handle(pb).body.textContent = pb.text;
             });
           }
         }
         state.blocks.forEach(function (b) {
+          if (
+            (b.kind || "assistant") === "user" &&
+            !starterSeen &&
+            state.viewTask
+          ) {
+            /* A live user block with no user history above it: the
+             * starter of a feed whose transcript is still empty. */
+            b.head = (state.tasksById[state.viewTask] || {}).title || "";
+            starterSeen = true;
+          }
           var hd = handle(b);
           hd.root.className = blockClass(b);
           hd.body.textContent = b.text;

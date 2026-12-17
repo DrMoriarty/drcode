@@ -402,6 +402,15 @@ body.drc-strip-live #app {
 .block.reasoning > .block-text { color: var(--muted); }
 .block.tool_call > .block-head { color: var(--tool); }
 
+/* User blocks: the head row (timestamp chip; the starter message's
+ * task title) sits in the accent tone. The title is a name, not a
+ * label — keep its casing, the small head font does the de-emphasis. */
+.block.user > .block-head { color: var(--accent); }
+.block.user > .block-head .block-title {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
 /* System history entries (the task's recorded service/lifecycle
  * events, fetched with the transcript over GET /tasks/{id}/messages):
  * they melt into the scroll surface like the thinking blocks (the

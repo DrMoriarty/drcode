@@ -364,13 +364,17 @@ def test_style_css_assistant_block_is_plain_text() -> None:
     assert not css_rules(css, ".block.assistant > .block-head")
 
 
-def test_style_css_user_block_keeps_frame_no_head_rule() -> None:
+def test_style_css_user_block_keeps_frame_head_in_accent() -> None:
     """User timeline blocks keep their panel frame (no .block.user
-    override touches border/background) — but the head row is not built
-    for them anymore (app.js), so no stale head-color rule survives."""
+    override touches border/background) — but their head row (timestamp
+    chip, the starter message's task title) is styled: accent color,
+    the title keeps its casing (a name, not a label)."""
     css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
     assert not css_rules(css, ".block.user")
-    assert not css_rules(css, ".block.user > .block-head")
+    head_rules = css_rules(css, ".block.user > .block-head")
+    assert any("--accent" in r for r in head_rules)
+    title_rules = css_rules(css, ".block.user > .block-head .block-title")
+    assert any("text-transform" in r for r in title_rules)
 
 
 def test_style_css_reasoning_block_melts_into_timeline() -> None:
@@ -2254,16 +2258,25 @@ async def test_assistant_block_renders_as_plain_text(tmp_path: Path) -> None:
 
 
 @requires_node
-async def test_user_block_renders_headless(tmp_path: Path) -> None:
+async def test_user_block_head_timestamp_and_starter_title(
+    tmp_path: Path,
+) -> None:
     # User timeline blocks keep their frame (the .block class stays, so
-    # the panel background/border survive) but carry NO .block-head row
-    # anymore — the uppercase "USER" label above the text is gone, in
-    # the live stream...
+    # the panel background/border survive) and their head row — minus
+    # the "USER" label (dropped in 74383cc): the timestamp chip ALWAYS,
+    # in the live stream...
     dom = run_webui(
         tmp_path,
         [
             frame("view_reset", task="t1", epoch=1),
-            frame("block_new", task="t1", epoch=1, block="b1", kind="user"),
+            frame(
+                "block_new",
+                task="t1",
+                epoch=1,
+                block="b1",
+                kind="user",
+                at="2026-12-16T10:00:00+00:00",
+            ),
             frame("block_begin", task="t1", epoch=1, block="b1"),
             frame("block_append", task="t1", epoch=1, block="b1", text="hello"),
             frame("block_finish", task="t1", epoch=1, block="b1"),
@@ -2271,11 +2284,18 @@ async def test_user_block_renders_headless(tmp_path: Path) -> None:
     )
     (article,) = blocks_of(dom)
     assert article["class"] == "block user begun finished"
-    assert not any(c["class"] == "block-head" for c in article["children"])
-    assert [c["class"] for c in article["children"]] == ["block-text"]
-    assert article["children"][0]["text"] == "hello"
+    (head,) = [c for c in article["children"] if c["class"] == "block-head"]
+    # a later user block: no title text, the clock chip only (live
+    # blocks carry the raw ISO stamp — the same the other kinds show)
+    assert [c["class"] for c in head["children"]] == ["block-time"]
+    assert head["children"][0]["text"] == "2026-12-16T10:00:00+00:00"
+    (text,) = [c for c in article["children"] if c["class"] == "block-text"]
+    assert text["text"] == "hello"
 
-    # ...and in the rendered history (transcript entry of role user).
+    # ...and in the rendered history: the FIRST user block of the feed
+    # (the task's starter message) additionally carries the task title
+    # in its head — here the task list is not loaded, so the title
+    # degrades to the timestamp-only head.
     dom = run_webui(
         tmp_path,
         routes=[
@@ -2294,9 +2314,57 @@ async def test_user_block_renders_headless(tmp_path: Path) -> None:
     )
     (user, *_rest) = timeline_blocks(dom)
     assert user["class"] == "block user begun finished"
-    assert not any(c["class"] == "block-head" for c in user["children"])
-    assert [c["class"] for c in user["children"]] == ["block-text"]
-    assert user["children"][0]["text"] == "fix the bug"
+    (uhead,) = [c for c in user["children"] if c["class"] == "block-head"]
+    assert [c["class"] for c in uhead["children"]] == ["block-time"]
+    assert uhead["children"][0]["text"] == "10:00"
+    (utext,) = [c for c in user["children"] if c["class"] == "block-text"]
+    assert utext["text"] == "fix the bug"
+
+
+@requires_node
+async def test_starter_user_block_head_carries_task_title(
+    tmp_path: Path,
+) -> None:
+    # The feed's FIRST user block (the task's starter message) heads
+    # with the task title in the small .block-head font + the clock
+    # chip; the word "User" stays dropped.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Fix the login bug"),
+                    ]
+                },
+            ),
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload("t1", serialized_transcript()),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    (user, _reasoning, *_rest) = timeline_blocks(dom)
+    assert user["class"] == "block user begun finished"
+    head = user["children"][0]
+    assert head["class"] == "block-head"
+    title, stamp = head["children"]
+    assert title["class"] == "block-title"
+    assert title["text"] == "Fix the login bug"
+    assert stamp["class"] == "block-time"
+    assert stamp["text"] == "10:00"
+    assert user["children"][1]["class"] == "block-text"
+    assert user["children"][1]["text"] == "fix the bug"
 
 
 @requires_node
@@ -5169,6 +5237,7 @@ async def test_select_task_shows_history_in_main_timeline(tmp_path: Path) -> Non
         ],
         sequence=[
             {"op": {"op": "wireForms"}},
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t1", "Alpha")]}},
             {"op": {"op": "selectTask", "args": ["t1"]}},
             {"wait": 0},
         ],
@@ -5182,8 +5251,9 @@ async def test_select_task_shows_history_in_main_timeline(tmp_path: Path) -> Non
         "block tool_call begun finished collapsible collapsed",
     ]
     # the head is now structured: name, (collapsed) preview, right-edge
-    # stamp — for the collapsible kinds only; the assistant AND user
-    # blocks are headless plain text
+    # stamp — for the collapsible kinds only; the assistant block is
+    # headless plain text, the user block's head is the starter's:
+    # task title + clock chip (still no "USER" label)
     titled = [
         b
         for b in blocks
@@ -5195,9 +5265,13 @@ async def test_select_task_shows_history_in_main_timeline(tmp_path: Path) -> Non
     ]
     stamps = [b["children"][0]["children"][-1]["text"] for b in titled]
     assert stamps == ["10:01", "10:01"]
-    # the user block keeps its frame (the .block class) but no head row
-    assert [c["class"] for c in blocks[0]["children"]] == ["block-text"]
-    assert blocks[0]["children"][0]["text"] == "fix the bug"
+    # the user block's head: the task title (the starter message) + time
+    (utitle, ustamp) = blocks[0]["children"][0]["children"]
+    assert utitle["class"] == "block-title"
+    assert utitle["text"] == "Alpha"
+    assert ustamp["class"] == "block-time"
+    assert ustamp["text"] == "10:00"
+    assert blocks[0]["children"][1]["text"] == "fix the bug"
     assert blocks[2]["children"][0]["text"] == "Looking into it"
     assert blocks[2]["children"][0]["class"] == "block-text"
     # the failed-fetch paths of other panels stay quiet on success
@@ -5450,7 +5524,7 @@ async def test_selection_switch_swaps_timeline_history(tmp_path: Path) -> None:
     assert dom["state"]["viewTask"] == "t2"
     blocks = timeline_blocks(dom)
     assert len(blocks) == 4
-    assert blocks[0]["children"][0]["text"] == "fix the bug"
+    assert blocks[0]["children"][1]["text"] == "fix the bug"
     messages = [c["path"] for c in dom["calls"] if c["path"].endswith("/messages")]
     assert messages == ["/tasks/t1/messages", "/tasks/t2/messages"]
 

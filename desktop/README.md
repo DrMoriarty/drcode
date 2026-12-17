@@ -1,4 +1,4 @@
-# DrCode Desktop
+# DrCodeDesktop
 
 Thin native client around the drcode serve core: a pywebview window
 that spawns the existing `drcode` onedir bundle (see
@@ -62,7 +62,7 @@ the serve process's stderr tail.
 ```bash
 bash scripts/build-binary.sh     # payload first: dist/drcode/
 uv sync --group desktop --group build
-uv run --group desktop --group build python -m desktop.packaging --target macos     # DrCode.app → drcode-desktop-<version>-<target>.zip
+uv run --group desktop --group build python -m desktop.packaging --target macos     # DrCodeDesktop.app → drcode-desktop-<version>-<target>.zip
 uv run --group desktop --group build python -m desktop.packaging --target appimage  # drcode-desktop-<version>-<target>.AppImage (Linux)
 uv run --group desktop --group build python -m desktop.packaging --target deb       # drcode-desktop-<version>-<target>.deb (Linux)
 ```
@@ -82,8 +82,8 @@ uv run --group desktop --group build python -m desktop.packaging --target deb   
   distro's WebKitGTK instead of bundling it.
 
 The shell is built into `dist-desktop/`/`build-desktop/` (NOT the repo
-root `dist/`): on macOS's case-insensitive filesystem, a `DrCode` output
-would collide with the payload's `drcode` directory and corrupt it.
+root `dist/`): on macOS's case-insensitive filesystem, a shell output
+named like the payload (`drcode`) would collide with it and corrupt it.
 
 ## Dev mode / smoke run
 

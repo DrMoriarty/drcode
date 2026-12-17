@@ -134,7 +134,7 @@ jobs:
           path: out/*
           if-no-files-found: error
 
-  # DrCode Desktop: the pywebview shell (desktop/) built around the
+  # DrCodeDesktop: the pywebview shell (desktop/) built around the
   # freshly built drcode onedir payload (downloaded from the `build` job
   # unchanged — the shell never modifies its payload).
   desktop:
@@ -148,7 +148,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macOS Apple Silicon: DrCode.app (ad-hoc signed; real
+          # macOS Apple Silicon: DrCodeDesktop.app (ad-hoc signed; real
           # Developer ID signing + notarization is a release-time,
           # external-to-CI condition)
           - os: macos-latest
@@ -189,7 +189,7 @@ jobs:
       - name: Install dependencies (desktop shell group)
         run: uv sync --group desktop --group build
 
-      - name: Build DrCode.app (macOS)
+      - name: Build DrCodeDesktop.app (macOS)
         if: runner.os == 'macOS'
         run: uv run --group desktop --group build python -m desktop.packaging --target macos --out out
 

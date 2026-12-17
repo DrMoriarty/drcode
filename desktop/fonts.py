@@ -1,4 +1,4 @@
-"""System font enumeration for the DrCode Desktop shell.
+"""System font enumeration for the DrCodeDesktop shell.
 
 The webview cannot list the fonts it can render, so the Python side asks
 the OS once per process and exposes the family-name set through the

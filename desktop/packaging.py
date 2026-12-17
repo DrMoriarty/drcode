@@ -1,10 +1,10 @@
-"""Packaging for DrCode Desktop.
+"""Packaging for DrCodeDesktop.
 
 Builds the shell with PyInstaller (desktop.spec) around the pre-built
 drcode onedir payload (``scripts/build-binary.sh`` → ``dist/drcode/``)
 and produces per-platform distributables:
 
-  macos      DrCode.app (inside a drcode-desktop-<version>-<target>.zip)
+  macos      DrCodeDesktop.app (inside a drcode-desktop-<version>-<target>.zip)
              — Info.plist + icon + ad-hoc codesign (real Developer ID
              signing is an external condition: set
              DRCODE_CODESIGN_IDENTITY, otherwise ad-hoc)
@@ -38,7 +38,7 @@ REPO = Path(__file__).resolve().parent.parent
 DESKTOP = Path(__file__).resolve().parent
 VERSION_FILE = REPO / "version"
 
-APP_NAME = "DrCode"
+APP_NAME = "DrCodeDesktop"
 BUNDLE_ID = "com.drmoriarty.drcode-desktop"
 
 # Shared libraries the AppImage must bundle even though ldd cannot trace
@@ -159,7 +159,7 @@ def ensure_icns(png_path: Path, icns_path: Path) -> Path:
     """macOS icns via iconutil (ships with macOS)."""
     if icns_path.exists() and icns_path.stat().st_mtime >= png_path.stat().st_mtime:
         return icns_path
-    iconset = icns_path.parent / "DrCode.iconset"
+    iconset = icns_path.parent / f"{APP_NAME}.iconset"
     iconset.mkdir(parents=True, exist_ok=True)
     try:
         from PIL import Image
@@ -189,8 +189,7 @@ def build_shell(payload_dir: Path, dist_dir: Path) -> Path:
     The shell gets its OWN dist/work directories (`dist-desktop/`,
     `build-desktop/`): the repo's `dist/` and `build/` belong to the
     drcode payload build, and on macOS's case-insensitive filesystem a
-    shell output named `DrCode` would collide with the payload's
-    `drcode` dir, corrupting the payload.
+    shell output named like the payload (`drcode`) would corrupt it.
     """
     env = dict(os.environ)
     env["DRCODE_PAYLOAD"] = str(payload_dir)
@@ -441,14 +440,14 @@ def build_appimage(shell_dir: Path, dist_out: Path) -> Path:
 
     apprun = app_dir / "AppRun"
     apprun.write_text(
-        "\n".join(  # noqa: FLY002 - readability over micro-optimization
+        "\n".join(
             [
                 "#!/bin/sh",
                 'HERE="$(dirname "$(readlink -f "$0")")"',
                 'export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
                 'export GI_TYPELIB_PATH="$HERE/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"',
                 'export GDK_PIXBUF_MODULEDIR="$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders"',
-                'exec "$HERE/usr/bin/DrCode/DrCode" "$@"',
+                f'exec "$HERE/usr/bin/{APP_NAME}/{APP_NAME}" "$@"',
                 "",
             ]
         ),
@@ -577,7 +576,7 @@ def build_macos(payload_dir: Path, dist_out: Path) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build DrCode Desktop distributables")
+    parser = argparse.ArgumentParser(description="Build DrCodeDesktop distributables")
     parser.add_argument("--target", choices=["macos", "appimage", "deb"], required=True)
     parser.add_argument(
         "--payload", help="drcode onedir bundle dir (default dist/drcode)"

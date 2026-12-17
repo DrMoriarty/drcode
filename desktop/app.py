@@ -1,4 +1,4 @@
-"""DrCode Desktop — thin native client around the drcode serve core.
+"""DrCodeDesktop — thin native client around the drcode serve core.
 
 pywebview window + the ``drcode serve`` lifecycle (the OpenCode
 pattern): the shell spawns the unmodified onedir bundle
@@ -44,7 +44,7 @@ except ImportError as exc:  # pragma: no cover
         f"(desktop dependency group in pyproject.toml). Import error: {exc}"
     ) from exc
 
-APP_TITLE = "DrCode"
+APP_TITLE = "DrCodeDesktop"
 WINDOW_DEFAULTS = {"width": 1100, "height": 760, "min_size": (480, 320)}
 
 
@@ -362,7 +362,7 @@ def _choose_project_macos() -> str | None:
         panel.setCanChooseDirectories_(True)
         panel.setCanChooseFiles_(False)
         panel.setAllowsMultipleSelection_(False)
-        panel.setMessage_("Choose a project folder for DrCode")
+        panel.setMessage_("Choose a project folder for DrCodeDesktop")
         # NSModalResponseOK == 1 (resolved as a literal so the frozen
         # build never depends on the constant's availability).
         if panel.runModal() != 1:
@@ -386,7 +386,7 @@ def _choose_project_linux_gtk() -> str | None:
         from gi.repository import Gtk  # type: ignore[import-not-found]
 
         dialog = Gtk.FileChooserDialog(
-            title="Choose a project folder for DrCode",
+            title="Choose a project folder for DrCodeDesktop",
             action=Gtk.FileChooserAction.SELECT_FOLDER,
         )
         dialog.add_buttons(
@@ -525,7 +525,7 @@ def _main_serve(args: argparse.Namespace, payload: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="DrCode Desktop shell")
+    parser = argparse.ArgumentParser(description="DrCodeDesktop shell")
     parser.add_argument(
         "--payload",
         help="path to the drcode onedir bundle executable (default: auto-resolve)",

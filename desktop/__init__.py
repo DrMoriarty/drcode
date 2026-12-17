@@ -1,1 +1,1 @@
-"""DrCode Desktop: a thin pywebview client around `drcode serve`."""
+"""DrCodeDesktop: a thin pywebview client around `drcode serve`."""

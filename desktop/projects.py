@@ -1,4 +1,4 @@
-"""Recent-projects storage for DrCode Desktop.
+"""Recent-projects storage for DrCodeDesktop.
 
 A tiny JSON file at ``~/.config/drcode-desktop.json`` (XDG_CONFIG_HOME
 aware). This is the *desktop shell's* own config and is deliberately

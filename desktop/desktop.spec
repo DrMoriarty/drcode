@@ -1,13 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for the DrCode Desktop SHELL (not the drcode payload).
+"""PyInstaller spec for the DrCodeDesktop SHELL (not the drcode payload).
 
 The shell is a small pywebview app (desktop/app.py + sibling modules).
 The drcode TUI bundle itself is NOT rebuilt here — an already-built
 onedir bundle (scripts/build-binary.sh → dist/drcode/) is copied into
 the app as a data directory, untouched:
 
-  - macos:  dist/DrCode.app  (BUNDLE, Contents/Frameworks/resources/drcode)
-  - linux:  dist/DrCode/     (onedir, then AppImage/.deb via packaging.py)
+  - macos:  dist/DrCodeDesktop.app  (BUNDLE, Contents/Frameworks/resources/drcode)
+  - linux:  dist/DrCodeDesktop/     (onedir, then AppImage/.deb via packaging.py)
 
 Build via `python -m desktop.packaging --target <macos|appimage|deb>`,
 which also generates the icon and runs codesign. The payload location can
@@ -91,7 +91,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="DrCode",
+    name="DrCodeDesktop",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -110,18 +110,18 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="DrCode",
+    name="DrCodeDesktop",
 )
 
 if sys.platform == "darwin":
     icns = os.environ.get("DRCODE_DESKTOP_ICNS", str(DESKTOP / "build" / "icon.icns"))
     app = BUNDLE(
         coll,
-        name="DrCode.app",
+        name="DrCodeDesktop.app",
         icon=icns if Path(icns).is_file() else None,
         info_plist={
-            "CFBundleName": "DrCode",
-            "CFBundleDisplayName": "DrCode",
+            "CFBundleName": "DrCodeDesktop",
+            "CFBundleDisplayName": "DrCodeDesktop",
             "CFBundleIdentifier": "com.drmoriarty.drcode-desktop",
             "CFBundleShortVersionString": VERSION,
             "CFBundleVersion": VERSION,

@@ -1,4 +1,4 @@
-"""Tests for the DrCode Desktop shell (desktop/).
+"""Tests for the DrCodeDesktop shell (desktop/).
 
 Headless checks of the pieces the shell owns: recent-projects storage,
 font settings/enumeration, the child environment for the serve payload,
@@ -507,11 +507,11 @@ def test_frozen_js_dir_shim_finds_macos_resources(
     import app as app_mod  # type: ignore[import-not-found]
     import webview.util
 
-    fake_app = tmp_path / "DrCode.app" / "Contents"
+    fake_app = tmp_path / "DrCodeDesktop.app" / "Contents"
     (fake_app / "MacOS").mkdir(parents=True)
     resources_js = fake_app / "Resources" / "webview_js"
     resources_js.mkdir(parents=True)
-    fake_exe = fake_app / "MacOS" / "DrCode"
+    fake_exe = fake_app / "MacOS" / "DrCodeDesktop"
     fake_exe.write_text("")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(fake_app / "Frameworks"), raising=False)

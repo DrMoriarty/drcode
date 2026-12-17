@@ -1202,6 +1202,89 @@ async def test_get_settings_empty_secret_stays_empty(
     assert payload["voice_api_key"] == ""
 
 
+def _seed_mcp_descriptor(project_root: Path, port: int = 8765) -> None:
+    """Write a plausible `.drcode/mcp.json` (the shape the live server
+    lifecycle publishes; the token content is irrelevant here)."""
+    (project_root / ".drcode" / "mcp.json").write_text(
+        json.dumps(
+            {
+                "port": port,
+                "token": "a" * 64,
+                "pid": 4711,
+                "started_at": "2026-12-16T12:00:00+00:00",
+            }
+        )
+    )
+
+
+async def test_get_statusbar_reports_all_indicators(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    """GET /statusbar — the one-row projection: the toggles come from
+    the live ProjectSettings, the MCP address from the `.drcode/mcp.json`
+    descriptor (host:port only, never the token) and the GitHub time
+    from the sync-state sidecar."""
+    seed_settings(
+        project_root,
+        github_enabled=True,
+        mcp_enabled=True,
+        notifications_enabled=True,
+        voice_api_url="http://gateway/v1",
+        voice_tts_completed=True,
+    )
+    _seed_mcp_descriptor(project_root)
+    (project_root / ".drcode" / "github_state.json").write_text(
+        json.dumps(
+            {
+                "last_sync": "2026-12-16T12:34:00+00:00",
+                "imported": {"7": "t-ab12"},
+            }
+        )
+    )
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        resp = await client.get("/statusbar", headers=auth_headers())
+        assert resp.status == 200
+        payload = await resp.json()
+    assert payload["tts"] == {"on": True}
+    assert payload["notifications"] == {"on": True}
+    assert payload["github"] == {
+        "on": True,
+        "last_sync": "2026-12-16T12:34:00+00:00",
+    }
+    assert payload["mcp"] == {"on": True, "addr": "127.0.0.1:8765"}
+
+
+async def test_get_statusbar_defaults_off_and_hides_absent_parts(
+    manager: TaskManager, hooks: WebHooks, project_root: Path
+) -> None:
+    """The default project: every indicator off, no sync time, no MCP
+    address — even a STALE descriptor on disk publishes nothing while
+    the setting is off (and the token never leaves the file anyway).
+    TTS needs the audio endpoint AND an enabled announcement: a url
+    alone announces nothing."""
+    seed_settings(project_root, voice_api_url="http://gateway/v1")
+    _seed_mcp_descriptor(project_root)
+    ctx = settings_ctx_with(manager, hooks, project_root)
+    async with settings_client(ctx) as client:
+        payload = await (await client.get("/statusbar", headers=auth_headers())).json()
+    assert payload["tts"] == {"on": False}
+    assert payload["notifications"] == {"on": False}
+    assert payload["github"] == {"on": False, "last_sync": None}
+    assert payload["mcp"] == {"on": False, "addr": None}
+
+
+async def test_get_statusbar_without_infrastructure_is_501(
+    manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The bare-shell refusal, same as the /settings surface."""
+    async with settings_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks)
+    ) as client:
+        resp = await client.get("/statusbar", headers=auth_headers())
+        assert resp.status == 501
+
+
 async def test_patch_single_field_preserves_the_others(
     manager: TaskManager, hooks: WebHooks, project_root: Path
 ) -> None:
@@ -1348,6 +1431,8 @@ async def test_patch_broadcasts_settings_changed(
     # The frame carries the fresh masked dump — a second client
     # re-renders without a follow-up GET.
     assert frame["settings"]["notifications_enabled"] is True
+    # …and the status-bar projection: the patched toggle is already on.
+    assert frame["statusbar"]["notifications"] == {"on": True}
 
 
 async def test_settings_without_infrastructure_is_501(
@@ -1698,6 +1783,8 @@ async def test_models_put_broadcasts_settings_changed(
     # override fields live there) and the models projection (the slots).
     assert frame["settings"]["role_max_tokens"] == {"tester": 16384}
     assert frame["models"]["slots"]["coding"] == {"provider": "acme", "model": "big-1"}
+    # …and the status-bar projection rides the same frame.
+    assert frame["statusbar"]["tts"] == {"on": False}
 
 
 async def test_models_without_infrastructure_is_501(

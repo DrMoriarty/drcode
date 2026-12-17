@@ -32,11 +32,12 @@ html, body {
   overscroll-behavior: none;
 }
 
-/* The W2 layout: task panel (aside) left, the stream (main) right. */
+/* The W2 layout: task panel (aside) left, the stream (main) right.
+ * The bottom grid row (#statusbar) is the one-line settings strip. */
 #app {
   display: grid;
   grid-template-columns: 20rem 1fr;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto 1fr auto;
   height: 100vh;
   overflow: hidden;
 }
@@ -88,6 +89,31 @@ html, body {
   border-bottom: 1px solid var(--border);
   flex: 0 0 auto;
 }
+
+/* -- status bar ------------------------------------------------------------ */
+
+/* The bottom grid row of #app (spans both columns): one line of
+ * read-only setting indicators, the muted counterpart of the header.
+ * The chips + separators are rendered by app.js's renderStatusbar. */
+#statusbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0;
+  padding: 0.25rem 1rem;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  flex: 0 0 auto;
+  min-height: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+#statusbar .sb-chip { flex: 0 0 auto; }
+
+#statusbar .sb-sep { flex: 0 0 auto; }
 
 /* -- desktop tab strip (tabs.js; only inside the DrCodeDesktop shell) ---
  *

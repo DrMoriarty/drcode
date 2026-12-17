@@ -62,6 +62,11 @@ Endpoint map (§5):
                             "custom" / null) plus the per-role
                             override fields, applied through the
                             same function the TUI dialog applies
+`GET /statusbar`            the status-bar projection (also
+                            :mod:`drcode.server.settings_api`): the
+                            one-row tts / notifications / github /
+                            mcp state — the boot seed, the live
+                            updates ride the settings_changed frames
 `GET|POST /goals`           the goals registry (S3): the display tree
                             (`top_level()` + `display_children()`) /
                             a create (the web capture analog)

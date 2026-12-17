@@ -991,6 +991,10 @@ const els = {
   "task-create-dep-add-btn": new El("button"),
   // the task-list filters (search box + status/kind selects + reset)
   "task-filter-text": Object.assign(new El("input"), { value: "" }),
+  // the status bar (the bottom row of setting indicators; the chips +
+  // separators are rendered fresh by the adapter, so the footer starts
+  // empty, exactly like the served page)
+  statusbar: new El("footer"),
   "task-filter-status": Object.assign(new El("select"), { value: "" }),
   "task-filter-kind": Object.assign(new El("select"), { value: "" }),
   "task-filter-clear": new El("button"),
@@ -1382,6 +1386,13 @@ process.stdout.write(JSON.stringify({
   timeline: dump(els.timeline),
   tasks: dump(els.tasks),
   goals: dump(els.goals),
+  statusbar: {
+    // the real DOM derives a parent's textContent from the children;
+    // the shim stores it per node, so the full line is reconstructed
+    // from the rendered chips + separators.
+    text: dump(els.statusbar).children.map((c) => c.text).join(""),
+    chips: dump(els.statusbar).children,
+  },
   conn: { text: els.conn.textContent, class: els.conn.className },
   modelStatus: {
     text: els["model-status"].textContent,
@@ -5767,6 +5778,115 @@ async def test_sidebar_goals_empty_state_and_failed_fetch(tmp_path: Path) -> Non
     )
     assert dom["goals"]["children"] == []
     assert dom["toasts"][0]["children"][0]["text"] == "goals"
+
+
+def statusbar_payload(**over: Any) -> dict[str, Any]:
+    """The GET /statusbar projection (and the ``statusbar`` object the
+    server attaches to every settings_changed frame). The last_sync
+    stamp is deliberately timezone-free: the client renders the LOCAL
+    HH:MM, and a naive ISO parses as local in both the browser and node."""
+    payload: dict[str, Any] = {
+        "tts": {"on": False},
+        "notifications": {"on": True},
+        "github": {"on": True, "last_sync": "2026-12-16T12:34:00"},
+        "mcp": {"on": True, "addr": "127.0.0.1:8765"},
+    }
+    payload.update(over)
+    return payload
+
+
+@requires_node
+async def test_statusbar_renders_seed_and_frame(tmp_path: Path) -> None:
+    """The status bar seeds itself from GET /statusbar at boot (the
+    loadStatusbar op), renders the one indicator line «TTS: off ·
+    Notifications: on · GitHub: on · last sync 12:34 · MCP: on
+    127.0.0.1:8765», and a settings_changed frame carrying a fresh
+    statusbar payload re-renders it live — WITHOUT a second fetch (the
+    frame is the only update channel, no poller)."""
+    dom = run_webui(
+        tmp_path,
+        ops=[{"op": "wireForms"}, {"op": "loadStatusbar"}],
+        routes=[route("GET", r"^/statusbar$", json_=statusbar_payload())],
+    )
+    assert (
+        dom["statusbar"]["text"]
+        == "TTS: off · Notifications: on · GitHub: on · last sync 12:34"
+        " · MCP: on 127.0.0.1:8765"
+    )
+    chips = dom["statusbar"]["chips"]
+    assert [c["text"] for c in chips if c["class"] != "sb-sep"] == [
+        "TTS: off",
+        "Notifications: on",
+        "GitHub: on · last sync 12:34",
+        "MCP: on 127.0.0.1:8765",
+    ]
+    assert [c["text"] for c in chips if c["class"] == "sb-sep"] == [
+        " · ",
+        " · ",
+        " · ",
+    ]
+    assert calls_to(dom, "GET", r"^/statusbar$") is not None
+    assert len(calls_to(dom, "GET", r"^/statusbar$")) == 1
+
+    # A settings_changed frame with a fresh payload re-renders the bar
+    # without any follow-up GET.
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadStatusbar"}},
+            {
+                "frame": frame(
+                    "settings_changed",
+                    settings={},
+                    statusbar=statusbar_payload(
+                        tts={"on": True},
+                        github={"on": False, "last_sync": None},
+                        mcp={"on": False, "addr": None},
+                    ),
+                )
+            },
+        ],
+        routes=[route("GET", r"^/statusbar$", json_=statusbar_payload())],
+    )
+    assert (
+        dom["statusbar"]["text"]
+        == "TTS: on · Notifications: on · GitHub: off · MCP: off"
+    )
+    assert len(calls_to(dom, "GET", r"^/statusbar$")) == 1
+
+
+@requires_node
+async def test_statusbar_degrades_silently_and_skips_absent_parts(
+    tmp_path: Path,
+) -> None:
+    """A payload from an older server (missing groups) reads the
+    missing parts as off / absent; a failed seed fetch (a server shell
+    without the settings surface) degrades SILENTLY — no toast, the
+    bar just stays empty."""
+    dom = run_webui(
+        tmp_path,
+        ops=[{"op": "loadStatusbar"}],
+        routes=[
+            route(
+                "GET",
+                r"^/statusbar$",
+                json_={"tts": {"on": True}, "notifications": {"on": False}},
+            )
+        ],
+    )
+    assert (
+        dom["statusbar"]["text"]
+        == "TTS: on · Notifications: off · GitHub: off · MCP: off"
+    )
+
+    dom = run_webui(
+        tmp_path,
+        ops=[{"op": "loadStatusbar"}],
+        routes=[route("GET", r"^/statusbar$", status=501, json_={"error": "nope"})],
+    )
+    assert dom["statusbar"]["text"] == ""
+    assert dom["toasts"] == []
 
 
 async def test_settings_project_patch_sends_only_changed_fields(tmp_path: Path) -> None:

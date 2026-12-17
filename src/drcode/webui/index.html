@@ -153,6 +153,14 @@
       </div>
     </form>
   </div>
+  <!-- The status bar: the bottom grid row of #app (under #main-col),
+       one line of read-only setting indicators — TTS / Notifications /
+       GitHub (+ the last sync time) / MCP (+ the loopback address).
+       Fed by GET /statusbar (the boot seed) and the statusbar payload
+       riding every settings_changed WS frame; rendered by the
+       adapter's renderStatusbar (the chips + the " · " separators are
+       built in app.js, so the empty bar is just an empty footer). -->
+  <footer id="statusbar" aria-label="settings status"></footer>
   <div id="task-create-panel" hidden aria-label="new task creation screen">
     <div id="task-create-head">
       <span id="task-create-title">new task</span>

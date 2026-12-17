@@ -30,6 +30,12 @@ SAME store (``<project>/.drcode/settings.json``) the TUI dialogs write.
                                       stored custom models (``api_key``
                                       masked) + the per-role override
                                       fields of the live settings
+`GET /statusbar`                      the one-row status-bar
+                                      projection (tts / notifications /
+                                      github + last_sync / mcp + the
+                                      loopback address) — the boot
+                                      seed; the live updates ride the
+                                      ``settings_changed`` frames
 `PUT /settings/models`                an apply of the same draft the
                                       project-model-settings dialog
                                       applies: custom models stored and
@@ -104,7 +110,9 @@ from typing import Any
 from aiohttp import web
 from pydantic import ValidationError
 
+from ..github import GitHubSyncStateStore
 from ..goals import Goal, GoalStore
+from ..mcp.endpoint import LOOPBACK_HOST, load_endpoint
 from ..models import GoalType, Principle, PrincipleStatus
 from ..principles import PrincipleStore
 from ..providers import (
@@ -127,6 +135,7 @@ __all__ = [
     "get_model_settings",
     "get_principles",
     "get_settings",
+    "get_statusbar",
     "mask_settings",
     "patch_goal",
     "patch_principle",
@@ -135,6 +144,7 @@ __all__ = [
     "put_model_settings",
     "register_registry_routes",
     "register_settings_routes",
+    "statusbar_payload",
 ]
 
 #: The ProjectSettings fields that hold credentials. A GET masks them; a
@@ -245,9 +255,77 @@ async def patch_settings(request: web.Request) -> web.Response:
     masked = mask_settings(live)
     if ctx.stream_hub is not None:
         # The payload rides along: a second web client re-renders its
-        # dialogs without a follow-up GET.
-        ctx.stream_hub.broadcast_frame({**frame, "settings": masked})
+        # dialogs without a follow-up GET. The status-bar projection
+        # rides too — the one row of setting indicators re-renders on
+        # the same frame.
+        ctx.stream_hub.broadcast_frame(
+            {**frame, "settings": masked, "statusbar": statusbar_payload(ctx)}
+        )
     return web.json_response(masked)
+
+
+# -- the status bar (one projection of the toggle-ish settings) -----------------------
+
+
+def statusbar_payload(ctx: WebContext) -> dict[str, Any]:
+    """The one-row projection the web client's status bar renders: the
+    on/off state of the TTS announcements, the ntfy notifications, the
+    GitHub sync (with the last successful sync time) and the embedded
+    MCP server (with its loopback address when it is up).
+
+    One LIGHT read, no polling: the projection rides every
+    ``settings_changed`` broadcast (see :func:`patch_settings` /
+    :func:`put_model_settings`), so a connected client re-renders the
+    bar without a follow-up GET; :func:`get_statusbar` is the boot
+    seed. Deliberately secret-free: the MCP bearer token NEVER leaves
+    ``.drcode/mcp.json`` — only the ``host:port`` pair is published
+    here (the same discipline the TUI follows).
+
+    TTS is on when the audio endpoint is configured AND at least one
+    TTS announcement is enabled (an api url alone announces nothing);
+    the GitHub time comes from the sync-state sidecar
+    (``.drcode/github_state.json``, a degraded/corrupt file reads as
+    "never synced"); the MCP address only appears while the setting is
+    on AND the descriptor file describes a live-looking endpoint (a
+    stale descriptor is simply "on, address unknown").
+    """
+    live = ctx.settings
+    assert live is not None  # the callers gate through _require_settings_ctx
+    tts_on = bool(live.voice_api_url) and any(
+        (
+            live.voice_tts_completed,
+            live.voice_tts_tester_failed,
+            live.voice_tts_queue_empty,
+            live.voice_tts_clarification,
+        )
+    )
+    # The project root is where both sidecars live: the sync state the
+    # TUI's periodic cycles stamp and the MCP descriptor the server
+    # lifecycle writes on every (re)start.
+    project_root = ctx.manager.storage.root
+    endpoint = load_endpoint(project_root) if live.mcp_enabled else None
+    last_sync = GitHubSyncStateStore(project_root).load().last_sync
+    return {
+        "tts": {"on": tts_on},
+        "notifications": {"on": live.notifications_enabled},
+        "github": {
+            "on": live.github_enabled,
+            "last_sync": last_sync.isoformat() if last_sync is not None else None,
+        },
+        "mcp": {
+            "on": live.mcp_enabled,
+            "addr": f"{LOOPBACK_HOST}:{endpoint.port}" if endpoint else None,
+        },
+    }
+
+
+@_json_errors
+async def get_statusbar(request: web.Request) -> web.Response:
+    """GET /statusbar — the boot seed of the status-bar projection
+    (the live updates ride the ``settings_changed`` frames, so the
+    client never polls this)."""
+    ctx, _live, _store = _require_settings_ctx(request)
+    return web.json_response(statusbar_payload(ctx))
 
 
 # -- the project model settings (S2: GET|PUT /settings/models) ------------------------
@@ -509,7 +587,12 @@ async def put_model_settings(request: web.Request) -> web.Response:
         # PLUS the models projection, so a second web client re-renders
         # both the settings and the model dialogs without a follow-up GET.
         ctx.stream_hub.broadcast_frame(
-            {**frame, "settings": mask_settings(live), "models": dumped}
+            {
+                **frame,
+                "settings": mask_settings(live),
+                "models": dumped,
+                "statusbar": statusbar_payload(ctx),
+            }
         )
     return web.json_response(dumped)
 
@@ -523,6 +606,10 @@ def register_settings_routes(app: web.Application) -> None:
     # the drcode.json slots + the per-role override fields.
     app.router.add_get("/settings/models", get_model_settings)
     app.router.add_put("/settings/models", put_model_settings)
+    # The status-bar projection: one light read, the boot seed of the
+    # row of setting indicators (the live updates ride the
+    # settings_changed frames above).
+    app.router.add_get("/statusbar", get_statusbar)
 
 
 # -- the goals & principles registry (S3: /goals, /principles) ------------------------

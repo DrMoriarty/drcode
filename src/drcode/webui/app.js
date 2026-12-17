@@ -263,6 +263,11 @@
       depsHidden: false,
       // -- sidebar «Goals» section (the read-only goal display tree) --
       goals: [],
+      // -- status bar (the bottom row of setting indicators) --
+      // statusbar: the GET /statusbar payload (the boot seed) or the
+      // statusbar object riding a settings_changed WS frame; null =
+      // nothing rendered yet (the bar stays empty).
+      statusbar: null,
       // -- task header (the selected task's summary strip) --
       // header: the GET /tasks/{id}/header payload of headerTask (or a
       // same-shaped fallback built from the sidebar summary while the
@@ -391,9 +396,17 @@
     // fresh masked settings (+ the models projection after a PUT),
     // goals_changed / principles_changed the fresh registries. Like the
     // merge/task events they are NOT addressed to the block view —
-    // handled before the epoch logic.
-    if (ev === "settings_changed" && settingsMod) {
-      return settingsMod.applySettingsFrame(state, frame);
+    // handled before the epoch logic. The status-bar projection rides
+    // the same frame (the server attaches it to every settings
+    // broadcast): patch + re-render even without the settings module —
+    // the bar is part of the run view, not of the settings screen.
+    if (ev === "settings_changed") {
+      if (frame.statusbar) {
+        state.statusbar = frame.statusbar;
+        state.dom.renderStatusbar(state);
+      }
+      if (settingsMod) { return settingsMod.applySettingsFrame(state, frame); }
+      return state;
     }
     if (ev === "goals_changed") {
       // The sidebar's «Goals» section first: the frame carries the
@@ -1512,6 +1525,64 @@
     }
   }
 
+  // -- status bar (the bottom row of setting indicators) -------------------------
+
+  function sbOnOff(v) {
+    return v ? "on" : "off";
+  }
+
+  function sbTime(iso) {
+    /* The "12:34" of a last-sync stamp: the local HH:MM of the ISO
+     * datetime the server sends. An absent/unparseable stamp reads as
+     * absent (the chip then just skips the "last sync" part) — a
+     * corrupt sidecar must not break the bar. NOTE: `new Date(null)`
+     * parses as the epoch, so the falsy check comes FIRST. */
+    if (!iso) { return null; }
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) { return null; }
+    function two(n) { return n < 10 ? "0" + n : "" + n; }
+    return two(d.getHours()) + ":" + two(d.getMinutes());
+  }
+
+  function renderStatusbarParts(sb) {
+    /* The chip texts of one statusbar payload, in render order (the
+     * adapter interleaves the " · " separators). A missing group reads
+     * as off — a payload from an older server degrades, never breaks. */
+    var gh = "GitHub: " + sbOnOff(sb.github && sb.github.on);
+    var sync = sbTime(sb.github && sb.github.last_sync);
+    if (sync) { gh += " · last sync " + sync; }
+    var mcp = "MCP: " + sbOnOff(sb.mcp && sb.mcp.on);
+    if (sb.mcp && sb.mcp.addr) { mcp += " " + sb.mcp.addr; }
+    return [
+      { cls: "sb-chip sb-tts", text: "TTS: " + sbOnOff(sb.tts && sb.tts.on) },
+      {
+        cls: "sb-chip sb-notifications",
+        text: "Notifications: " + sbOnOff(sb.notifications && sb.notifications.on),
+      },
+      { cls: "sb-chip sb-github", text: gh },
+      { cls: "sb-chip sb-mcp", text: mcp },
+    ];
+  }
+
+  async function loadStatusbar(state, rest) {
+    /* The status bar's boot seed: GET /statusbar once, the projection
+     * stored verbatim and rendered by the adapter's renderStatusbar.
+     * Live updates ride the settings_changed WS frames (the payload
+     * the server attaches) — this fetch is the initial seed only, no
+     * second poller. A failed fetch degrades SILENTLY (no toast): a
+     * server shell without the settings surface (501) must not toast
+     * at every boot — the bar just keeps its empty state. */
+    if (!rest) { return null; }
+    try {
+      var payload = await rest("GET", "/statusbar", null);
+      state.statusbar = payload;
+      state.dom.renderStatusbar(state);
+      return payload;
+    } catch (e) {
+      return null;
+    }
+  }
+
   async function createTask(state, rest, fields) {
     if (!opClaim(state, "create")) { return null; }
     try {
@@ -1740,6 +1811,9 @@
     var todoTitleEl = document.getElementById("todo-title");
     var todoListEl = document.getElementById("todo-list");
     var goalsEl = document.getElementById("goals");
+    // The status bar: the bottom grid row of #app (one line of setting
+    // indicators; the chips + separators are rendered fresh per update).
+    var statusbarEl = document.getElementById("statusbar");
     var createPanelEl = document.getElementById("task-create-panel");
     var newOpenBtnEl = document.getElementById("task-new-open");
     // The task-header strip + the context/goal modals (every lookup
@@ -2450,6 +2524,25 @@
       },
       renderTasks: renderTasks,
       renderGoals: renderGoals,
+      renderStatusbar: function (state) {
+        /* The full rebuild of the status bar: clear the footer, then
+         * lay out the four chips with their " · " separator spans, so
+         * the footer's textContent IS the full line both in the
+         * browser and in the headless shim. Null state = empty bar
+         * (nothing fetched yet). */
+        if (!statusbarEl) { return; }
+        while (statusbarEl.children.length) {
+          statusbarEl.removeChild(
+            statusbarEl.children[statusbarEl.children.length - 1]
+          );
+        }
+        if (!state.statusbar) { return; }
+        var parts = renderStatusbarParts(state.statusbar);
+        parts.forEach(function (p, i) {
+          if (i > 0) { statusbarEl.appendChild(el("span", "sb-sep", " · ")); }
+          statusbarEl.appendChild(el("span", p.cls, p.text));
+        });
+      },
       renderActivity: renderActivity,
       renderTodos: renderTodos,
       renderHeader: renderHeader,
@@ -2982,6 +3075,7 @@
     wireForms(state, rest);
     loadTasks(state, rest);
     loadSidebarGoals(state, rest);
+    loadStatusbar(state, rest);
     // The header's ticking status timer (active/testing only — see
     // tickHeader): one cheap re-render a second, no fetches.
     setInterval(function () { tickHeader(state); }, 1000);
@@ -3036,6 +3130,8 @@
     saveGoalPicker: saveGoalPicker,
     // sidebar «Goals» section (read-only goal tree)
     loadSidebarGoals: loadSidebarGoals,
+    // status bar (the bottom row of setting indicators)
+    loadStatusbar: loadStatusbar,
     // the create-task panel (the MAIN area overlay)
     openCreate: openCreate,
     closeCreate: closeCreate,

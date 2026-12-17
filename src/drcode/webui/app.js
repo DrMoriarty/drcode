@@ -191,12 +191,38 @@
     "tool-call": "tool_call",
   };
 
+  /* Collapsible timeline blocks (thinking / tool calling): collapsed by
+   * default, the head click toggles. blockOpen remembers the toggle by
+   * block id across renderTimeline rebuilds (the DOM is recreated, the
+   * ids are not); live block_new/begin/append/... updates reuse the same
+   * handle, so a toggle survives streaming content untouched. */
+  var COLLAPSIBLE_KIND = { reasoning: true, tool_call: true };
+  var blockOpen = {};
+
+  function isCollapsible(block) {
+    return !!COLLAPSIBLE_KIND[block.kind || ""];
+  }
+
   function blockClass(block) {
     var cls = "block " + (block.kind || "assistant");
     if (block.begun) { cls += " begun"; }
     if (block.finished) { cls += " finished"; }
     if (block.thinking) { cls += " thinking"; }
+    if (isCollapsible(block)) {
+      cls += " collapsible " + (blockOpen[block.id] ? "open" : "collapsed");
+    }
     return cls;
+  }
+
+  var PREVIEW_MAX = 90;
+
+  function blockPreview(block) {
+    /* The collapsed-state preview between the block name and the
+     * timestamp: the first non-empty line of the text (the thinking
+     * opening or the tool command), clipped. */
+    var line = (block.text || "").replace(/^[ \t\r\n]+/, "").split("\n")[0];
+    if (line.length > PREVIEW_MAX) { line = line.slice(0, PREVIEW_MAX - 1) + "…"; }
+    return line;
   }
 
   // -- state (frame reducer) ---------------------------------------------------
@@ -1416,14 +1442,28 @@
     function handle(block) {
       var hd = handles[block.id];
       if (!hd) {
+        var collapsible = isCollapsible(block);
         var root = el("article", blockClass(block));
-        root.appendChild(
-          el("div", "block-head", block.head || kindLabel(block.kind))
+        var head = el("div", "block-head");
+        head.appendChild(
+          el("span", "block-title", block.head || kindLabel(block.kind))
         );
+        var preview = null;
+        if (collapsible) {
+          preview = el("span", "block-preview", blockPreview(block));
+          head.appendChild(preview);
+          head.addEventListener("click", function () {
+            blockOpen[block.id] = !blockOpen[block.id];
+            root.className = blockClass(block);
+            preview.textContent = blockPreview(block);
+          });
+        }
+        if (block.at) { head.appendChild(el("span", "block-time", block.at)); }
+        root.appendChild(head);
         var body = el("div", "block-text");
         root.appendChild(body);
         timeline.appendChild(root);
-        hd = handles[block.id] = { root: root, body: body };
+        hd = handles[block.id] = { root: root, body: body, preview: preview };
       }
       return hd;
     }
@@ -1713,7 +1753,7 @@
           var entries = state.transcript || [];
           if (!entries.length) {
             var empty = {
-              id: "h:empty",
+              id: "h:" + state.viewTask + ":empty",
               kind: "assistant",
               head: "history",
               text: "(no recorded history)",
@@ -1725,11 +1765,11 @@
           } else {
             entries.forEach(function (entry, i) {
               var pb = {
-                id: "h:" + i,
+                // task-scoped: blockOpen keys the collapse toggle by id
+                id: "h:" + state.viewTask + ":" + i,
                 kind: TRANSCRIPT_KIND[entry.role] || "assistant",
-                head:
-                  (ACT_ROLE_LABEL[entry.role] || entry.role) +
-                  (entry.at ? " · " + entry.at : ""),
+                head: ACT_ROLE_LABEL[entry.role] || entry.role,
+                at: entry.at || null,
                 text: entry.text,
                 begun: true,
                 finished: true,
@@ -1747,7 +1787,11 @@
       },
       addBlock: function (block) { handle(block); },
       paint: function (block) { handle(block).root.className = blockClass(block); },
-      setText: function (block) { handle(block).body.textContent = block.text; },
+      setText: function (block) {
+        var hd = handle(block);
+        hd.body.textContent = block.text;
+        if (hd.preview) { hd.preview.textContent = blockPreview(block); }
+      },
       setConn: function (state) {
         if (!connEl) { return; }
         connEl.textContent = state === "live" ? "live"

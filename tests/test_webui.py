@@ -901,6 +901,22 @@ for (const step of seq) {
     })(els[ci.id]);
     if (found) { els[ci.id].fire("click", { target: found }); }
     await tick();
+  } else if (step.clickBlock !== undefined) {
+    // A click on a timeline block's head (the collapse toggle): find
+    // the article whose class carries the named kind token and fire on
+    // its .block-head (the click listener sits there).
+    let target = null;
+    (function walk(node) {
+      if (target) { return; }
+      if (node.tagName === "ARTICLE" &&
+          (" " + node.className + " ").indexOf(" " + step.clickBlock + " ") >= 0) {
+        target = node.children.find((c) => c.className === "block-head") || null;
+        return;
+      }
+      node.children.forEach(walk);
+    })(els.timeline);
+    if (target) { target.fire("click"); }
+    await tick();
   } else if (step.key !== undefined) {
     (docListeners.keydown || []).forEach((fn) =>
       fn({ key: step.key, shiftKey: !!step.shift, preventDefault() {} })
@@ -1212,10 +1228,18 @@ async def test_block_lifecycle_renders_reasoning_stream(tmp_path: Path) -> None:
     ]
     (article,) = blocks_of(dom)
     assert article["tag"] == "ARTICLE"
-    assert article["class"] == "block reasoning begun finished thinking"
+    assert article["class"] == (
+        "block reasoning begun finished thinking collapsible collapsed"
+    )
     head, body = article["children"]
     assert head["class"] == "block-head"
-    assert head["text"] == "reasoning"
+    title, preview, time = head["children"]
+    assert title["class"] == "block-title"
+    assert title["text"] == "reasoning"
+    assert preview["class"] == "block-preview"
+    assert preview["text"] == "thinking"
+    assert time["class"] == "block-time"
+    assert time["text"] == "2026-12-16T10:00:00+00:00"
     assert body["class"] == "block-text"
     assert body["text"] == "thinking"
 
@@ -1237,10 +1261,74 @@ async def test_tool_call_block_is_one_frame(tmp_path: Path) -> None:
         ],
     )
     (article,) = blocks_of(dom)
-    assert article["class"] == "block tool_call"
-    assert article["children"][0]["text"] == "tool call"
+    assert article["class"] == "block tool_call collapsible collapsed"
+    title, preview = article["children"][0]["children"]
+    assert title["text"] == "tool call"
+    assert preview["text"] == "run_bash(ls -la)"
     assert article["children"][1]["text"] == "run_bash(ls -la)"
     assert dom["state"]["blocks"][0]["text"] == "run_bash(ls -la)"
+
+
+@requires_node
+async def test_collapsible_blocks_toggle_and_survive_live_updates(
+    tmp_path: Path,
+) -> None:
+    # Thinking / tool-call blocks start collapsed (head only); a head
+    # click expands the block, another click collapses it back; a live
+    # append (block_new/begin/append/... reuse the same handle) keeps
+    # the toggle and refreshes the collapsed preview.
+    frames = [
+        frame("block_new", task="t1", epoch=1, block="b1", kind="reasoning"),
+        frame("block_append", task="t1", epoch=1, block="b1", text="let me look"),
+        frame(
+            "block_new",
+            task="t1",
+            epoch=1,
+            block="b2",
+            kind="tool_call",
+            text="run_bash(pytest -q)",
+        ),
+    ]
+    dom = run_webui(
+        tmp_path,
+        sequence=[*[{"frame": f} for f in frames], {"clickBlock": "reasoning"}],
+    )
+    reasoning, tool = blocks_of(dom)
+    assert reasoning["class"] == "block reasoning collapsible open"
+    # the OTHER block keeps its own collapsed state
+    assert tool["class"] == "block tool_call collapsible collapsed"
+
+    # a live append does not reset the toggle, the preview follows the text
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            *[{"frame": f} for f in frames],
+            {"clickBlock": "reasoning"},
+            {
+                "frame": frame(
+                    "block_append", task="t1", epoch=1, block="b1", text=" more"
+                )
+            },
+        ],
+    )
+    reasoning, tool = blocks_of(dom)
+    assert reasoning["class"] == "block reasoning collapsible open"
+    assert tool["class"] == "block tool_call collapsible collapsed"
+    preview = reasoning["children"][0]["children"][1]
+    assert preview["text"] == "let me look more"
+
+    # a second click collapses the block back
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            *[{"frame": f} for f in frames],
+            {"clickBlock": "reasoning"},
+            {"clickBlock": "reasoning"},
+        ],
+    )
+    (reasoning, tool) = blocks_of(dom)
+    assert reasoning["class"] == "block reasoning collapsible collapsed"
+    assert tool["class"] == "block tool_call collapsible collapsed"
 
 
 @requires_node
@@ -1270,7 +1358,7 @@ async def test_replay_frames_render_history(tmp_path: Path) -> None:
     first, second = blocks_of(dom)
     assert first["class"] == "block assistant begun finished"
     assert first["children"][1]["text"] == "the answer is 42"
-    assert second["class"] == "block tool_call"
+    assert second["class"] == "block tool_call collapsible collapsed"
     assert second["children"][1]["text"] == "run_bash(pytest)"
     assert [b["id"] for b in dom["state"]["blocks"]] == ["b1", "b2"]
     assert dom["state"]["blocks"][0]["finished"] is True
@@ -3077,6 +3165,46 @@ def activity_entries(dom: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 @requires_node
+async def test_history_block_toggle_survives_timeline_rebuild(
+    tmp_path: Path,
+) -> None:
+    # The history view renders the transcript as settled blocks; a
+    # collapsed-state toggle of a history reasoning block survives a
+    # renderTimeline rebuild (the blockOpen map keys it by block id —
+    # transcript ids are task-scoped, so tasks don't cross-toggle).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload("t1", serialized_transcript()),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "mergeTask", "args": [task_summary_payload("t1", "Alpha")]}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"clickBlock": "reasoning"},
+            # a refetch rebuilds the whole timeline (transcript + live tail)
+            {"op": {"op": "loadViewedTranscript", "args": []}},
+        ],
+    )
+    blocks = timeline_blocks(dom)
+    reasoning = [b for b in blocks if " reasoning " in f" {b['class']} "]
+    assert len(reasoning) == 1
+    assert reasoning[0]["class"] == "block reasoning begun finished collapsible open"
+    title, preview, stamp = reasoning[0]["children"][0]["children"]
+    assert title["text"] == "thinking"
+    assert preview["text"] == "let me look"
+    # the timestamp sits in its own right-edge span
+    assert stamp["class"] == "block-time"
+    assert stamp["text"] == "10:01"
+
+
+@requires_node
 async def test_activity_open_fetches_messages_of_selected_task(
     tmp_path: Path,
 ) -> None:
@@ -3732,17 +3860,15 @@ async def test_select_task_shows_history_in_main_timeline(tmp_path: Path) -> Non
     blocks = timeline_blocks(dom)
     assert [b["class"] for b in blocks] == [
         "block user begun finished",
-        "block reasoning begun finished",
+        "block reasoning begun finished collapsible collapsed",
         "block assistant begun finished",
-        "block tool_call begun finished",
+        "block tool_call begun finished collapsible collapsed",
     ]
-    heads = [b["children"][0]["text"] for b in blocks]
-    assert heads == [
-        "user · 10:00",
-        "thinking · 10:01",
-        "assistant · 10:01",
-        "tool call · 10:01",
-    ]
+    # the head is now structured: name, (collapsed) preview, right-edge stamp
+    titles = [b["children"][0]["children"][0]["text"] for b in blocks]
+    assert titles == ["user", "thinking", "assistant", "tool call"]
+    stamps = [b["children"][0]["children"][-1]["text"] for b in blocks]
+    assert stamps == ["10:00", "10:01", "10:01", "10:01"]
     assert blocks[0]["children"][1]["text"] == "fix the bug"
     assert blocks[2]["children"][1]["text"] == "Looking into it"
     # the failed-fetch paths of other panels stay quiet on success
@@ -3766,7 +3892,7 @@ async def test_select_task_without_history_shows_empty_state(tmp_path: Path) -> 
         ],
     )
     (block,) = timeline_blocks(dom)
-    assert block["children"][0]["text"] == "history"
+    assert block["children"][0]["children"][0]["text"] == "history"
     assert block["children"][1]["text"] == "(no recorded history)"
 
     dom = run_webui(
@@ -3785,7 +3911,7 @@ async def test_select_task_without_history_shows_empty_state(tmp_path: Path) -> 
     # state the selection rendered (no error toast: the timeline is a
     # viewer, not a control op)
     (block,) = timeline_blocks(dom)
-    assert block["children"][0]["text"] == "history"
+    assert block["children"][0]["children"][0]["text"] == "history"
     assert block["children"][1]["text"] == "(no recorded history)"
     assert dom["toasts"] == []
 
@@ -3825,12 +3951,12 @@ async def test_viewed_task_live_frames_append_below_history(tmp_path: Path) -> N
     blocks = timeline_blocks(dom)
     assert [b["class"] for b in blocks[:4]] == [
         "block user begun finished",
-        "block reasoning begun finished",
+        "block reasoning begun finished collapsible collapsed",
         "block assistant begun finished",
-        "block tool_call begun finished",
+        "block tool_call begun finished collapsible collapsed",
     ]
     live = blocks[4]
-    assert live["class"] == "block reasoning"
+    assert live["class"] == "block reasoning collapsible collapsed"
     assert live["children"][1]["text"] == "stream"
     assert dom["state"]["epoch"] == 7
 
@@ -3975,9 +4101,9 @@ async def test_viewed_task_status_transition_reloads_timeline(tmp_path: Path) ->
     blocks = timeline_blocks(dom)
     assert [b["class"] for b in blocks] == [
         "block user begun finished",
-        "block reasoning begun finished",
+        "block reasoning begun finished collapsible collapsed",
         "block assistant begun finished",
-        "block tool_call begun finished",
+        "block tool_call begun finished collapsible collapsed",
     ]
     assert dom["state"]["blocks"] == []
     # a non-transition status frame (same status) does not reload
@@ -4069,9 +4195,9 @@ async def test_view_reset_of_viewed_task_rebuilds_history(tmp_path: Path) -> Non
     blocks = timeline_blocks(dom)
     assert [b["class"] for b in blocks[:4]] == [
         "block user begun finished",
-        "block reasoning begun finished",
+        "block reasoning begun finished collapsible collapsed",
         "block assistant begun finished",
-        "block tool_call begun finished",
+        "block tool_call begun finished collapsible collapsed",
     ]
     live = blocks[4]
     assert live["children"][1]["text"] == "new run"

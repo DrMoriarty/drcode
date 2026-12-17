@@ -130,6 +130,9 @@ html, body {
 }
 
 .block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
   padding: 0.25rem 0.75rem;
   font-size: 0.72rem;
   text-transform: uppercase;
@@ -137,6 +140,29 @@ html, body {
   color: var(--muted);
   border-bottom: 1px solid var(--border);
 }
+
+.block-title { flex: none; }
+.block-time {
+  flex: none;
+  margin-left: auto;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+/* Collapsible blocks (thinking / tool calling): collapsed by default,
+ * a head click toggles (app.js stamps .open/.collapsed on the block). */
+.block.collapsible > .block-head { cursor: pointer; user-select: none; }
+.block-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.block.open > .block-preview { display: none; }
+.block.collapsed > .block-text { display: none; }
 
 .block.reasoning > .block-head { color: var(--reasoning); }
 .block.assistant > .block-head { color: var(--assistant); }
@@ -157,7 +183,7 @@ html, body {
 
 /* A streaming block that has not finished yet keeps a subtle left edge. */
 .block.begun:not(.finished) { border-left: 3px solid var(--accent); }
-.block.thinking > .block-head::after {
+.block.thinking > .block-title::after {
   content: " …";
   color: var(--accent);
 }

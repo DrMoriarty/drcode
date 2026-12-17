@@ -983,6 +983,8 @@ process.stdout.write(JSON.stringify({
     activityEntries: st.activityEntries || [],
     todosTask: st.todosTask || null,
     todos: st.todos || [],
+    viewTask: st.viewTask || null,
+    transcript: st.transcript || [],
     settings: st.settings || null,
   },
   calls: calls,
@@ -2170,10 +2172,12 @@ async def test_done_button_opens_confirm_without_post(tmp_path: Path) -> None:
             {"click": "task-done"},
         ],
     )
-    # loadTasks's list GET + the todo panel's detail GET; NO post yet.
+    # loadTasks's list GET + the todo panel's detail GET + the main
+    # timeline's transcript GET; NO post yet.
     assert [(c["method"], c["path"]) for c in dom["calls"]] == [
         ("GET", "/tasks"),
         ("GET", "/tasks/t1"),
+        ("GET", "/tasks/t1/messages"),
     ]
     assert dom["confirm"]["visible"] is True
     assert (
@@ -2783,6 +2787,7 @@ async def test_activity_open_fetches_messages_of_selected_task(
     dom = run_webui(
         tmp_path,
         routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
             route(
                 "GET",
                 r"^/tasks/t1/messages$",
@@ -2823,6 +2828,7 @@ async def test_activity_toggle_collapses_without_refetch(tmp_path: Path) -> None
     dom = run_webui(
         tmp_path,
         routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
             route(
                 "GET",
                 r"^/tasks/t1/messages$",
@@ -2898,6 +2904,7 @@ async def test_activity_refresh_button_refetches(tmp_path: Path) -> None:
     dom = run_webui(
         tmp_path,
         routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
             route(
                 "GET",
                 r"^/tasks/t1/messages$",
@@ -2951,6 +2958,7 @@ async def test_activity_block_finish_frame_refreshes_open_panel_deduped(
     dom = run_webui(
         tmp_path,
         routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
             route(
                 "GET",
                 r"^/tasks/t1/messages$",
@@ -3027,8 +3035,12 @@ async def test_activity_panel_follows_selection_and_task_removal(
         ],
     )
     paths = [c["path"] for c in dom["calls"] if c["method"] == "GET"]
+    # The t1 fetch is the activity panel's (the selection preceded the
+    # wiring — no rest seam yet); the t2 pair is the selection's main-
+    # timeline transcript + the re-targeted panel.
     assert [p for p in paths if p.endswith("/messages")] == [
         "/tasks/t1/messages",
+        "/tasks/t2/messages",
         "/tasks/t2/messages",
     ]
     assert "/tasks/t2" in paths  # the todo detail GET of the NEW selection
@@ -3108,7 +3120,7 @@ async def test_todo_panel_renders_checklist_of_selected_task(
             {"wait": 0},
         ],
     )
-    (call,) = [c for c in dom["calls"] if c["method"] == "GET"]
+    (call,) = [c for c in dom["calls"] if c["method"] == "GET" and not c["path"].endswith("/messages")]
     assert call["path"] == "/tasks/t1"
     assert dom["todos"]["visible"] is True
     assert dom["todos"]["title"] == "todos 1/2"
@@ -3208,7 +3220,10 @@ async def test_todo_panel_refetches_on_block_frame_of_selected_task(
         ],
     )
     gets = [c for c in dom["calls"] if c["method"] == "GET"]
-    assert [c["path"] for c in gets] == ["/tasks/t1", "/tasks/t1"]
+    assert [c["path"] for c in gets if not c["path"].endswith("/messages")] == [
+        "/tasks/t1",
+        "/tasks/t1",
+    ]
     assert dom["todos"]["title"] == "todos 1/2"
     first, _second = todo_rows(dom)
     assert first["class"] == "todo done"
@@ -3239,7 +3254,9 @@ async def test_todo_panel_refetches_on_block_frame_of_selected_task(
         ],
     )
     gets = [c for c in dom["calls"] if c["method"] == "GET"]
-    assert [c["path"] for c in gets] == ["/tasks/t1"]
+    assert [c["path"] for c in gets if not c["path"].endswith("/messages")] == [
+        "/tasks/t1"
+    ]
 
 
 @requires_node
@@ -3275,7 +3292,16 @@ async def test_todo_panel_task_status_frame_refreshes(tmp_path: Path) -> None:
         ],
     )
     gets = [c for c in dom["calls"] if c["method"] == "GET"]
-    assert [c["path"] for c in gets] == ["/tasks/t1", "/tasks/t1"]
+    assert [c["path"] for c in gets if not c["path"].endswith("/messages")] == [
+        "/tasks/t1",
+        "/tasks/t1",
+    ]
+    # the main timeline fetched its base on the selection and refetched
+    # it on the status transition
+    assert [c["path"] for c in gets if c["path"].endswith("/messages")] == [
+        "/tasks/t1/messages",
+        "/tasks/t1/messages",
+    ]
     assert dom["todos"]["title"] == "todos 1/1"
     (row,) = todo_rows(dom)
     assert row["class"] == "todo done"
@@ -3367,6 +3393,384 @@ async def test_todo_panel_fetch_error_degrades_into_error_toast(
     assert toast["class"] == "toast error"
     assert toast["children"][0]["text"] == "todos failed"
     assert toast["children"][1]["text"] == "boom"
+
+
+# -- main timeline (the selected task's history view) ---------------------------------
+
+
+def timeline_blocks(dom: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rendered main-timeline articles (#timeline children)."""
+    return dom["timeline"]["children"]
+
+
+@requires_node
+async def test_select_task_shows_history_in_main_timeline(tmp_path: Path) -> None:
+    # THE BUG: clicking a task in the sidebar used to leave #timeline
+    # empty (or showing an unrelated run). Now the selection loads the
+    # task's persistent transcript over the EXISTING messages endpoint
+    # and renders it as settled blocks in the main window.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload("t1", serialized_transcript()),
+            )
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    assert dom["state"]["viewTask"] == "t1"
+    blocks = timeline_blocks(dom)
+    assert [b["class"] for b in blocks] == [
+        "block user begun finished",
+        "block reasoning begun finished",
+        "block assistant begun finished",
+        "block tool_call begun finished",
+    ]
+    heads = [b["children"][0]["text"] for b in blocks]
+    assert heads == [
+        "user · 10:00",
+        "thinking · 10:01",
+        "assistant · 10:01",
+        "tool call · 10:01",
+    ]
+    assert blocks[0]["children"][1]["text"] == "fix the bug"
+    assert blocks[2]["children"][1]["text"] == "Looking into it"
+    # the failed-fetch paths of other panels stay quiet on success
+    assert dom["toasts"] == []
+
+
+@requires_node
+async def test_select_task_without_history_shows_empty_state(tmp_path: Path) -> None:
+    # A task with no recorded history renders the explicit empty state,
+    # not a silent void (and a failed history fetch degrades silently —
+    # the timeline is a viewer, not a control op).
+    dom = run_webui(
+        tmp_path,
+        routes=[route("GET", r"^/tasks/t1/messages$", json_={"task": "t1", "messages": []})],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    (block,) = timeline_blocks(dom)
+    assert block["children"][0]["text"] == "history"
+    assert block["children"][1]["text"] == "(no recorded history)"
+
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route("GET", r"^/tasks/t1/messages$", status=500, json_={"error": "boom"}),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    # the failed fetch degrades silently — the view keeps the empty
+    # state the selection rendered (no error toast: the timeline is a
+    # viewer, not a control op)
+    (block,) = timeline_blocks(dom)
+    assert block["children"][0]["text"] == "history"
+    assert block["children"][1]["text"] == "(no recorded history)"
+    assert dom["toasts"] == []
+
+
+@requires_node
+async def test_viewed_task_live_frames_append_below_history(tmp_path: Path) -> None:
+    # While the task's view is open its run streams live: block frames
+    # render below the transcript (persist-at-node-boundary means the
+    # in-flight node is not in the fetched transcript — no overlap).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload("t1", serialized_transcript()),
+            )
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"frame": frame("block_new", task="t1", epoch=7, block="b1", kind="reasoning")},
+            {"frame": frame("block_append", task="t1", epoch=7, block="b1", text="stream")},
+            {"wait": 0},
+        ],
+    )
+    blocks = timeline_blocks(dom)
+    assert [b["class"] for b in blocks[:4]] == [
+        "block user begun finished",
+        "block reasoning begun finished",
+        "block assistant begun finished",
+        "block tool_call begun finished",
+    ]
+    live = blocks[4]
+    assert live["class"] == "block reasoning"
+    assert live["children"][1]["text"] == "stream"
+    assert dom["state"]["epoch"] == 7
+
+    # Frames of ANOTHER task (a parallel run) are dropped: the viewed
+    # timeline renders only the selected task's stream.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload("t1", serialized_transcript()),
+            )
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"frame": frame("block_new", task="t2", epoch=1, block="b9", kind="reasoning")},
+            {"frame": frame("block_append", task="t2", epoch=1, block="b9", text="foreign")},
+            {"wait": 0},
+        ],
+    )
+    assert len(timeline_blocks(dom)) == 4
+    assert dom["state"]["blocks"] == []
+
+
+@requires_node
+async def test_selection_switch_swaps_timeline_history(tmp_path: Path) -> None:
+    # Selecting another task replaces the history (and each task's
+    # transcript is fetched once per selection).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_={"task": "t1", "messages": []},
+            ),
+            route(
+                "GET",
+                r"^/tasks/t2/messages$",
+                json_=transcript_payload("t2", serialized_transcript()),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"op": {"op": "selectTask", "args": ["t2"]}},
+            {"wait": 0},
+        ],
+    )
+    assert dom["state"]["viewTask"] == "t2"
+    blocks = timeline_blocks(dom)
+    assert len(blocks) == 4
+    assert blocks[0]["children"][1]["text"] == "fix the bug"
+    messages = [
+        c["path"] for c in dom["calls"] if c["path"].endswith("/messages")
+    ]
+    assert messages == ["/tasks/t1/messages", "/tasks/t2/messages"]
+
+    # Re-selecting the task whose view is already open is a no-op (no
+    # refetch — the transcript + live tail is already complete).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_={"task": "t1", "messages": []},
+            )
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+        ],
+    )
+    messages = [
+        c["path"] for c in dom["calls"] if c["path"].endswith("/messages")
+    ]
+    assert messages == ["/tasks/t1/messages"]
+
+
+@requires_node
+async def test_viewed_task_status_transition_reloads_timeline(tmp_path: Path) -> None:
+    # A status transition of the viewed task (a run started or settled)
+    # rebuilds the view on a FRESH transcript: the nodes the live view
+    # showed as blocks are now persisted, so the blocks are dropped and
+    # the history refetched — no duplicated nodes.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                nth=1,
+                json_={"task": "t1", "messages": []},
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                nth=2,
+                json_=transcript_payload("t1", serialized_transcript()),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            # the run streams a node while the view is open...
+            {"frame": frame("block_new", task="t1", epoch=3, block="b1", kind="assistant")},
+            {"frame": frame("block_append", task="t1", epoch=3, block="b1", text="live")},
+            # ...then the run settles: fresh transcript replaces the block.
+            {"frame": frame("task_status", task="t1", status="completed", old="active")},
+            {"wait": 0},
+        ],
+    )
+    blocks = timeline_blocks(dom)
+    assert [b["class"] for b in blocks] == [
+        "block user begun finished",
+        "block reasoning begun finished",
+        "block assistant begun finished",
+        "block tool_call begun finished",
+    ]
+    assert dom["state"]["blocks"] == []
+    # a non-transition status frame (same status) does not reload
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_={"task": "t1", "messages": []},
+            )
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"frame": frame("task_status", task="t1", status="active", old="active")},
+            {"wait": 0},
+        ],
+    )
+    messages = [
+        c["path"] for c in dom["calls"] if c["path"].endswith("/messages")
+    ]
+    assert messages == ["/tasks/t1/messages"]
+
+
+@requires_node
+async def test_view_reset_of_viewed_task_rebuilds_history(tmp_path: Path) -> None:
+    # The viewed task's run switched generation (view_reset): the streamed
+    # blocks are wiped, the transcript base is restored and refreshed; a
+    # view_reset of ANOTHER task does not touch the open view.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                nth=1,
+                json_=transcript_payload("t1", serialized_transcript()),
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                nth=2,
+                json_=transcript_payload("t1", serialized_transcript()),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"frame": frame("view_reset", task="t2", epoch=9)},
+            {"wait": 0},
+        ],
+    )
+    # the foreign view_reset left the view untouched (one fetch so far)
+    messages = [
+        c["path"] for c in dom["calls"] if c["path"].endswith("/messages")
+    ]
+    assert messages == ["/tasks/t1/messages"]
+    assert len(timeline_blocks(dom)) == 4
+
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload("t1", serialized_transcript()),
+            )
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"frame": frame("view_reset", task="t1", epoch=9)},
+            {"frame": frame("block_new", task="t1", epoch=9, block="b2", kind="assistant")},
+            {"frame": frame("block_append", task="t1", epoch=9, block="b2", text="new run")},
+            {"wait": 0},
+        ],
+    )
+    blocks = timeline_blocks(dom)
+    assert [b["class"] for b in blocks[:4]] == [
+        "block user begun finished",
+        "block reasoning begun finished",
+        "block assistant begun finished",
+        "block tool_call begun finished",
+    ]
+    live = blocks[4]
+    assert live["children"][1]["text"] == "new run"
+    messages = [
+        c["path"] for c in dom["calls"] if c["path"].endswith("/messages")
+    ]
+    assert messages == ["/tasks/t1/messages", "/tasks/t1/messages"]
+
+
+@requires_node
+async def test_removed_viewed_task_clears_timeline(tmp_path: Path) -> None:
+    # Removing the viewed task drops its history view (the default
+    # current-run view resumes on the next frame).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route(
+                "GET",
+                r"^/tasks/t1/messages$",
+                json_=transcript_payload("t1", serialized_transcript()),
+            )
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"frame": frame("task_removed", task="t1")},
+        ],
+    )
+    assert dom["state"]["viewTask"] is None
+    assert timeline_blocks(dom) == []
 
 
 # -- merge screen (M3) ----------------------------------------------------------------

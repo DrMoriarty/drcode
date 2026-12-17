@@ -118,6 +118,7 @@ html, body {
 .block.reasoning > .block-head { color: var(--reasoning); }
 .block.assistant > .block-head { color: var(--assistant); }
 .block.tool_call > .block-head { color: var(--tool); }
+.block.user > .block-head { color: var(--accent); }
 
 .block-text {
   padding: 0.6rem 0.75rem;

@@ -77,6 +77,19 @@
  *     deduped refetch (opClaim + request ordinal), NO timer polling;
  *     the done/undone toggle is deliberately absent — the agent owns
  *     the list (same read-only discipline as the TUI sidebar panel);
+ *   loadViewedTranscript / reloadTimeline — the MAIN timeline as the
+ *     SELECTED task's history view (the fix for the click-a-task bug:
+ *     #timeline used to render only the current run's WS frames, so a
+ *     selection never showed anything). The persistent history comes
+ *     from the EXISTING GET /tasks/{id}/messages endpoint (rendered as
+ *     settled blocks); the live continuation is the WS frames the hub
+ *     already fans out to every client, filtered by the reducer to the
+ *     viewed task and appended below the transcript (no server-side
+ *     subscription, no duplication: the transcript persists at node
+ *     boundaries, so the in-flight node arrives live). The view
+ *     reloads on the viewed task's status transitions and run
+ *     generation switches (view_reset); switching the selection swaps
+ *     the whole view; a failed history fetch degrades silently;
  *   openMerge / closeMerge / applyMergeFrame — the routing seams to the
  *     MERGE SCREEN (M3), whose logic lives in merge.js (window.DRMerge
  *     in the browser, require("./merge.js") in the headless harness):
@@ -150,6 +163,14 @@
     return kind || "assistant";
   }
 
+  var TRANSCRIPT_KIND = {
+    /* extractActivity role → the block kind the timeline renders. */
+    user: "user",
+    reasoning: "reasoning",
+    assistant: "assistant",
+    "tool-call": "tool_call",
+  };
+
   function blockClass(block) {
     var cls = "block " + (block.kind || "assistant");
     if (block.begun) { cls += " begun"; }
@@ -187,6 +208,15 @@
       todosTask: null,
       todos: [],
       todosReq: 0,
+      // -- main timeline (the selected task's history view) --
+      // viewTask: the task whose history #timeline shows (null = the
+      // default current-run view). transcript: the persistent dev
+      // transcript of viewTask, fetched over GET /tasks/{id}/messages
+      // (extractActivity-shaped entries); live WS frames of viewTask
+      // append below it.
+      viewTask: null,
+      transcript: [],
+      transcriptReq: 0,
     };
     if (mergeMod) { mergeMod.initMergeState(state); }
     if (settingsMod) { settingsMod.initSettingsState(state); }
@@ -204,12 +234,38 @@
 
   function viewReset(state, frame) {
     resetView(state, frame.task, frame.epoch);
+    if (state.viewTask !== null) {
+      // The VIEWED task's run switched generation: the streamed blocks
+      // are gone — rebuild the timeline on the transcript base and
+      // refresh it (the fresh transcript covers every node persisted
+      // so far; the new generation's frames append below).
+      state.dom.renderTimeline(state);
+      loadViewedTranscript(state);
+    }
     return state;
   }
 
-  function mutate(state, blockId, fn, withText) {
-    var block = state.byId[blockId];
-    if (!block) { return state; } // frame for a block this view never saw
+  function mutate(state, frame, fn, withText) {
+    if (!frame.block) { return state; }
+    var block = state.byId[frame.block];
+    if (!block) {
+      // A block this view never saw a block_new for (a selection or a
+      // reconnect landed mid-node): synthesize it from the frame. The
+      // transcript base below covers every persisted node; the deltas
+      // rebuild the in-flight node's tail from where the view joined.
+      block = {
+        id: frame.block,
+        kind: frame.kind || "assistant",
+        at: null,
+        text: "",
+        begun: false,
+        finished: false,
+        thinking: false,
+      };
+      state.blocks.push(block);
+      state.byId[block.id] = block;
+      state.dom.addBlock(block);
+    }
     fn(block);
     state.dom.paint(block);
     if (withText) { state.dom.setText(block); }
@@ -237,7 +293,15 @@
   function applyFrame(state, frame) {
     if (!frame || typeof frame !== "object" || !frame.event) { return state; }
     var ev = frame.event;
-    if (ev === "view_reset") { return viewReset(state, frame); }
+    if (ev === "view_reset") {
+      // A run generation switch of a task whose history view is NOT
+      // open must not wipe the open view (each run start / compaction
+      // view switch broadcasts one).
+      if (state.viewTask !== null && frame.task !== state.viewTask) {
+        return state;
+      }
+      return viewReset(state, frame);
+    }
     if (ev === "notify") { state.dom.toast(frame); return state; }
     if (ev === "model_status") { state.dom.setModelStatus(frame); return state; }
     if (ev === "task_status" || ev === "task_created" || ev === "task_removed") {
@@ -267,6 +331,12 @@
     // superseded generation (a view_reset the client has not yet seen) are
     // dropped. The FIRST block frame of a connection adopts its view — the
     // server's replay arrives before anything else.
+    // While a task's history view is open, frames of any OTHER task are
+    // dropped too: the hub broadcasts every task's run to every client,
+    // the viewed timeline renders only the selected task's stream.
+    if (state.viewTask !== null && frame.task !== state.viewTask) {
+      return state;
+    }
     if (state.epoch === null) {
       state.epoch = frame.epoch;
       state.task = frame.task !== undefined ? frame.task : state.task;
@@ -279,15 +349,15 @@
         maybeRefreshTodos(state, frame);
         return fresh;
       case "block_begin":
-        return mutate(state, frame.block, function (b) { b.begun = true; });
+        return mutate(state, frame, function (b) { b.begun = true; });
       case "block_append":
-        return mutate(state, frame.block, function (b) { b.text += frame.text || ""; }, true);
+        return mutate(state, frame, function (b) { b.text += frame.text || ""; }, true);
       case "block_content":
-        return mutate(state, frame.block, function (b) { b.text = frame.text || ""; }, true);
+        return mutate(state, frame, function (b) { b.text = frame.text || ""; }, true);
       case "block_thinking":
-        return mutate(state, frame.block, function (b) { b.thinking = !!frame.on; });
+        return mutate(state, frame, function (b) { b.thinking = !!frame.on; });
       case "block_finish":
-        var finished = mutate(state, frame.block, function (b) { b.finished = true; });
+        var finished = mutate(state, frame, function (b) { b.finished = true; });
         maybeRefreshActivity(state, frame);
         maybeRefreshTodos(state, frame);
         return finished;
@@ -449,9 +519,23 @@
       }
     } else if (frame.event === "task_status") {
       var task = state.tasksById[frame.task];
+      var before = task ? task.status : null;
       if (task) {
         task.status = frame.status || task.status;
         task.hold = task.status === "hold";
+      }
+      // The viewed task changed state: rebuild its timeline on a fresh
+      // transcript (a run started or settled — the transcript now
+      // covers nodes the live view showed as blocks). The transition
+      // check falls back to the frame's `old` when the task is not in
+      // the loaded list yet.
+      var prevStatus = task ? before : frame.old;
+      if (
+        state.viewTask === frame.task &&
+        frame.status &&
+        frame.status !== prevStatus
+      ) {
+        reloadTimeline(state);
       }
     } else if (frame.event === "task_removed") {
       var gone = state.tasksById[frame.task];
@@ -461,6 +545,14 @@
         if (state.selected === frame.task) { state.selected = null; }
         if (state.activityTask === frame.task) { closeActivity(state); }
         if (state.todosTask === frame.task) { clearTodos(state, frame.task); }
+      }
+      if (state.viewTask === frame.task) {
+        // The viewed task is gone: back to the default current-run
+        // view (empty until the next frame adopts it).
+        state.viewTask = null;
+        state.transcript = [];
+        state.transcriptReq = (state.transcriptReq || 0) + 1;
+        resetView(state, null, null);
       }
     }
     state.dom.ticker(frame);
@@ -790,6 +882,65 @@
     return state;
   }
 
+  // -- main timeline (the selected task's history view) -----------------------------
+
+  /* #timeline used to render ONLY the WS frames of the current run, so
+   * clicking a task in the sidebar never showed its history. Now a
+   * selection switches the timeline to that task's own view:
+   *
+   *   - the persistent history comes from the EXISTING GET
+   *     /tasks/{id}/messages endpoint (the same payload the activity
+   *     panel consumes — extractActivity shapes it), rendered as
+   *     settled blocks;
+   *   - the live continuation is the WS stream the client ALREADY
+   *     receives: the hub fans every task's frames out to every
+     *     subscriber, so the reducer just filters them to viewTask and
+   *     appends the run blocks below the transcript. No server-side
+   *     subscription is needed — and no duplication either: the
+   *     transcript is persisted at node boundaries, so the node
+   *     streaming at selection time is not in it yet; its blocks (and
+   *     every later node's) arrive live.
+   *
+   * The view reloads (fresh transcript, blocks dropped — the fresh
+   * transcript covers every persisted node) when the selected task
+   * moves status or its run switches generation (view_reset).
+   * Re-selecting the task whose timeline is already shown is a no-op.
+   * A failed history fetch degrades SILENTLY (the timeline is a
+   * viewer, not a control op — the activity panel owns the error
+   * toast for the same payload). */
+
+  async function loadViewedTranscript(state) {
+    /* GET /tasks/{id}/messages → the transcript base of the viewed
+     * task's timeline. The request ordinal (transcriptReq) discards a
+     * superseded response (a selection that moved on mid-flight). */
+    var taskId = state.viewTask;
+    if (!taskId || !state.rest) { return null; }
+    var req = state.transcriptReq = (state.transcriptReq || 0) + 1;
+    try {
+      var payload = await state.rest("GET", "/tasks/" + taskId + "/messages", null);
+      if (state.transcriptReq !== req || state.viewTask !== taskId) { return null; }
+      state.transcript = extractActivity(payload && payload.messages);
+      state.dom.renderTimeline(state);
+      return state.transcript;
+    } catch (e) {
+      return null; // silent: leave whatever the view already shows
+    }
+  }
+
+  function reloadTimeline(state) {
+    /* Fresh base for the viewed task's timeline: drop the live blocks
+     * (the fresh transcript covers every node persisted so far) and
+     * refetch; frames arriving meanwhile render below and survive the
+     * rebuild only if the transcript has not outgrown them. */
+    if (state.viewTask === null) { return state; }
+    state.epoch = null;
+    state.blocks = [];
+    state.byId = {};
+    state.dom.renderTimeline(state);
+    loadViewedTranscript(state);
+    return state;
+  }
+
   function selectTask(state, taskId) {
     state.selected = taskId;
     state.dom.renderTasks(state);
@@ -808,6 +959,19 @@
     state.todos = [];
     state.dom.renderTodos(state);
     if (state.rest && taskId) { loadTodos(state, state.rest, taskId); }
+    // The main timeline follows the selection (a no-op when the task's
+    // view is already open — its transcript + live tail is complete).
+    if (taskId !== state.viewTask) {
+      state.viewTask = taskId || null;
+      state.transcript = [];
+      state.transcriptReq = (state.transcriptReq || 0) + 1;
+      state.task = taskId || state.task;
+      state.epoch = null; // the task's next frame re-adopts the epoch
+      state.blocks = [];
+      state.byId = {};
+      state.dom.renderTimeline(state);
+      if (state.rest && taskId) { loadViewedTranscript(state); }
+    }
     return state;
   }
 
@@ -1150,7 +1314,9 @@
       var hd = handles[block.id];
       if (!hd) {
         var root = el("article", blockClass(block));
-        root.appendChild(el("div", "block-head", kindLabel(block.kind)));
+        root.appendChild(
+          el("div", "block-head", block.head || kindLabel(block.kind))
+        );
         var body = el("div", "block-text");
         root.appendChild(body);
         timeline.appendChild(root);
@@ -1337,6 +1503,53 @@
           timeline.removeChild(timeline.children[timeline.children.length - 1]);
         }
       },
+      renderTimeline: function (state) {
+        /* Full rebuild of the main timeline: the selected task's
+         * persistent transcript entries first (as settled blocks, head
+         * = role label + clock time), then the live run blocks of the
+         * current view. Without a selection this is exactly the old
+         * blocks-only render; an open view with no (yet) fetched
+         * history shows the explicit empty state. */
+        handles = {};
+        while (timeline.children.length) {
+          timeline.removeChild(timeline.children[timeline.children.length - 1]);
+        }
+        if (state.viewTask) {
+          var entries = state.transcript || [];
+          if (!entries.length) {
+            var empty = {
+              id: "h:empty",
+              kind: "assistant",
+              head: "history",
+              text: "(no recorded history)",
+              begun: true,
+              finished: true,
+              thinking: false,
+            };
+            handle(empty).body.textContent = empty.text;
+          } else {
+            entries.forEach(function (entry, i) {
+              var pb = {
+                id: "h:" + i,
+                kind: TRANSCRIPT_KIND[entry.role] || "assistant",
+                head:
+                  (ACT_ROLE_LABEL[entry.role] || entry.role) +
+                  (entry.at ? " · " + entry.at : ""),
+                text: entry.text,
+                begun: true,
+                finished: true,
+                thinking: false,
+              };
+              handle(pb).body.textContent = pb.text;
+            });
+          }
+        }
+        state.blocks.forEach(function (b) {
+          var hd = handle(b);
+          hd.root.className = blockClass(b);
+          hd.body.textContent = b.text;
+        });
+      },
       addBlock: function (block) { handle(block); },
       paint: function (block) { handle(block).root.className = blockClass(block); },
       setText: function (block) { handle(block).body.textContent = block.text; },
@@ -1438,6 +1651,12 @@
       // (the server snapshots its block registry at handshake time), so
       // the client re-renders instead of trying to merge generations.
       resetView(state, null, null);
+      if (state.viewTask) {
+        // The selection survives the reconnect: rebuild its history
+        // view on a fresh transcript (the reducer filters the replay
+        // to the viewed task).
+        reloadTimeline(state);
+      }
       state.dom.setConn("live");
     };
     ws.onmessage = function (e) {
@@ -1756,6 +1975,9 @@
     loadTodos: loadTodos,
     extractTodos: extractTodos,
     maybeRefreshTodos: maybeRefreshTodos,
+    // main timeline (the selected task's history view)
+    loadViewedTranscript: loadViewedTranscript,
+    reloadTimeline: reloadTimeline,
     // merge screen (M3 — the logic lives in merge.js)
     openMerge: function (state, rest, taskId) {
       return openMergeVia(mergeMod, state, rest, taskId);

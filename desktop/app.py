@@ -690,7 +690,7 @@ def _main_serve(args: argparse.Namespace, payload: Path) -> int:
     _fix_cocoa_cmd_w()
 
     window = webview.create_window(
-        APP_TITLE,
+        pool.active_title() or APP_TITLE,
         url=first_url,
         js_api=api,
         width=WINDOW_DEFAULTS["width"],
@@ -700,11 +700,13 @@ def _main_serve(args: argparse.Namespace, payload: Path) -> int:
     )
     window_holder["window"] = window
     print("[desktop] window created, starting GUI loop", flush=True)
-    # The window title reflects the active project (tab switches and
-    # tab openings re-set it through the pool).
-    title = pool.active_title()
-    if title:
-        api.set_title(title)
+    # The initial title goes straight into webview.create_window:
+    # calling DesktopApi.set_title here (between create_window and
+    # webview.start) blocks in pywebview's @_shown_call wrapper until
+    # the `shown` event fires — which only happens inside the GUI loop
+    # — and crashes the launch after a ~20 s timeout. Later title
+    # changes (tab switches and openings) re-set it through the pool
+    # via the JS bridge, after the GUI loop is running.
     _enable_macos_titlebar_blend(window_holder)
 
     try:

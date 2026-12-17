@@ -529,7 +529,9 @@ def test_main_serve_boot_starts_tab_pool_with_first_tab(
 
     assert rc == 0
     assert created["started"] is True
-    assert created["title"] == app_mod.APP_TITLE
+    # The initial title is passed straight into webview.create_window:
+    # the active tab's project-derived title, not the bare app name.
+    assert created["title"] == "proj — " + app_mod.APP_TITLE
     url = created["url"]
     assert url == "http://127.0.0.1:8123/?token=smoke-token"
     api = created["kwargs"]["js_api"]

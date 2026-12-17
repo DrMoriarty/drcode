@@ -186,7 +186,14 @@
       <button id="task-create" type="submit">Create task</button>
     </form>
   </div>
-  <div id="settings-panel" hidden aria-label="settings screen">
+  <!-- The settings MODAL (the ctx-modal discipline: the fixed overlay
+       layer + backdrop + centered modal-box; a backdrop or × click
+       closes it and returns the run view). The whole six-tab content
+       lives inside the modal box; `hidden` stays the single show/hide
+       switch (state.view = "settings"). -->
+  <div id="settings-panel" hidden aria-label="settings">
+    <div class="modal-backdrop" id="settings-backdrop"></div>
+    <div class="modal-box settings-box" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div id="settings-head">
       <span id="settings-title">settings</span>
       <button id="settings-refresh" type="button">refresh</button>
@@ -363,6 +370,7 @@
       </div>
       <ul id="settings-principles" aria-label="principles"></ul>
     </form>
+    </div>
   </div>
   <div id="merge-panel" hidden aria-label="merge screen">
     <div id="merge-head">

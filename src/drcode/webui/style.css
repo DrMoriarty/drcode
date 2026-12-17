@@ -405,9 +405,9 @@ body.drc-tb-system #app {
 }
 
 /* The create panel: a full-area overlay over the timeline (the
- * merge-panel/settings-panel discipline: the `hidden` attribute wins
- * over any display rule). Submitting the form closes it and selects
- * the created task — the same area becomes that task's run view. */
+ * merge-panel discipline: the `hidden` attribute wins over any display
+ * rule). Submitting the form closes it and selects the created task —
+ * the same area becomes that task's run view. */
 #task-create-panel {
   position: absolute;
   inset: 0;
@@ -1290,9 +1290,12 @@ body.drc-tb-system #app {
 /* -- shared modal chrome (the context modal + the goal picker) -------------------- */
 
 /* The same fixed layer the confirm dialog uses; the `hidden` attribute
- * is the single show/hide switch (hence the explicit [hidden] rule). */
+ * is the single show/hide switch (hence the explicit [hidden] rule).
+ * The settings screen shares the layer too — it opens as a MODAL over
+ * the run view (the ctx-modal discipline), not a full-area panel. */
 #ctx-modal,
-#goal-picker {
+#goal-picker,
+#settings-panel {
   position: fixed;
   inset: 0;
   z-index: 20;
@@ -1302,7 +1305,8 @@ body.drc-tb-system #app {
 }
 
 #ctx-modal[hidden],
-#goal-picker[hidden] { display: none; }
+#goal-picker[hidden],
+#settings-panel[hidden] { display: none; }
 
 .modal-backdrop {
   position: absolute;
@@ -1744,19 +1748,15 @@ body.drc-tb-system #app {
 
 /* -- settings screen (S4) ---------------------------------------------------------- */
 
-/* A full-area overlay panel over the timeline (the merge-panel
- * discipline: the `hidden` attribute wins over any display rule). */
-#settings-panel {
-  position: absolute;
-  inset: 0;
-  z-index: 10;
-  grid-column: 2;
+/* A MODAL over the run view (the ctx-modal discipline: the shared fixed
+ * layer above + .modal-backdrop / .modal-box chrome; the `hidden`
+ * attribute is the single show/hide switch). The box is wider than the
+ * ctx modal — six tabs of forms live inside — and scrolls itself. */
+.settings-box {
+  width: min(46rem, 94vw);
+  max-height: 85vh;
   overflow-y: auto;
-  background: var(--bg);
-  padding: 0.8rem 1rem;
 }
-
-#settings-panel[hidden] { display: none; }
 
 #settings-head {
   display: flex;

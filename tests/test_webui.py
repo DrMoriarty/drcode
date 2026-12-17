@@ -128,9 +128,11 @@ Four layers are verified:
 
 - **Settings screen (S4, ``webui/settings.js``)** — the six-tab settings
   surface (project / agents / github / models / goals / principles) over
-  the S1–S3 REST API: the header "settings" button routes to the screen
+  the S1–S3 REST API: the header "settings" button opens the MODAL
+  (the ctx-modal discipline: backdrop + centered box over the run view;
   (``openSettings`` fetches all four reads — /settings, /settings/models,
-  /goals, /principles), the tabs are pure client-side switches. Every
+  /goals, /principles), a backdrop or × click closes it, the tabs are
+  pure client-side switches. Every
   edit lands in a DRAFT seeded from the loaded dump (one draft for the
   three ProjectSettings tabs, one for the models tab, one per
   goal/principle editor); a save diffs the draft against its seed and
@@ -1057,6 +1059,7 @@ const els = {
   // tab buttons + panes, the static fields per pane, the dynamic
   // containers and the goal/principle editors
   "settings-panel": Object.assign(new El("div"), { hidden: true }),
+  "settings-backdrop": new El("div"),
   "settings-title": new El("span"),
   "settings-open": new El("button"),
   // the header's deps-column toggle (the session-scoped hide of
@@ -6232,6 +6235,55 @@ async def test_settings_close_returns_to_the_run_view(tmp_path: Path) -> None:
     assert dom["state"]["view"] == "run"
 
 
+async def test_settings_open_click_shows_the_modal(tmp_path: Path) -> None:
+    """The header gear button opens the settings MODAL: the panel is
+    shown (hidden removed), the run view is routed away from and the
+    four reads land (the same open op the direct op exercises)."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"click": "settings-open"},
+        ],
+        routes=settings_routes(),
+    )
+    assert dom["settings"]["visible"] is True
+    assert dom["state"]["view"] == "settings"
+    assert dom["settings"]["tabs"]["project"]["paneVisible"] is True
+    for path in ("/settings", "/settings/models", "/goals", "/principles"):
+        assert calls_to(dom, "GET", f"^{re.escape(path)}$")
+
+
+async def test_settings_backdrop_and_close_clicks_hide_the_modal(
+    tmp_path: Path,
+) -> None:
+    """Both modal dismissals — the backdrop click and the × button —
+    hide the panel and return the run view (the ctx-modal discipline)."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"click": "settings-open"},
+            {"click": "settings-backdrop"},
+        ],
+        routes=settings_routes(),
+    )
+    assert dom["settings"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"click": "settings-open"},
+            {"click": "settings-close"},
+        ],
+        routes=settings_routes(),
+    )
+    assert dom["settings"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+
+
 async def test_opening_merge_collapses_the_settings_screen(tmp_path: Path) -> None:
     dom = run_webui(
         tmp_path,
@@ -6280,6 +6332,12 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
     body = await resp.text()
     for marker in (
         'id="settings-panel"',
+        # the modal chrome (the ctx-modal discipline): the backdrop
+        # layer + the centered dialog box inside the panel
+        'id="settings-backdrop"',
+        'class="modal-box settings-box"',
+        'aria-modal="true"',
+        'aria-labelledby="settings-title"',
         'id="settings-open"',
         'id="settings-refresh"',
         'id="settings-close"',

@@ -1188,6 +1188,15 @@
         staticBtn("tab-" + tab, function () { setSettingsTab(state, tab); });
       });
     staticBtn("settings-close", function () { closeSettings(state); });
+    // The modal backdrop click closes too (the ctx-modal discipline):
+    // the backdrop sits behind the modal box, so any click on it is a
+    // deliberate "dismiss" — no state changes, just the run view back.
+    var backdropEl = document.getElementById("settings-backdrop");
+    if (backdropEl) {
+      backdropEl.addEventListener("click", function () {
+        closeSettings(state);
+      });
+    }
     staticBtn("settings-refresh", function () {
       loadSettings(state, rest);
       loadModels(state, rest);

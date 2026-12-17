@@ -71,16 +71,15 @@
  *     an explicit confirm issues the deferred POST; Escape/cancel just
  *     closes it (wired in wireForms); hold/resume and input are
  *     reversible and skip the dialog;
- *   toggleActivity / closeActivity / loadActivity / extractActivity /
- *     feedFromPayload — the activity panel over the EXISTING GET
- *     /tasks/{id}/messages endpoint (no new server surface): the
- *     selected task's persistent dev transcript PLUS its recorded
- *     service/lifecycle events (Task.events, the payload's "events"
- *     array) merged into one chronological feed. Loaded ON DEMAND (panel
- *     open, explicit refresh, selection change while open) — never per
- *     tick; the open panel follows the live WS cheaply: a block_finish /
- *     task_status frame of the selected task triggers one deduped
- *     refetch (opClaim), NO timer polling;
+ *   extractActivity / feedFromPayload — the client-side shaper of the
+ *     GET /tasks/{id}/messages payload (the serialized transcript plus
+ *     the task's recorded service/lifecycle events — Task.events, the
+ *     payload's "events" array — merged into one chronological feed)
+ *     that feeds the MAIN TIMELINE's history view (loadViewedTranscript).
+ *     The old sidebar activity panel (#activity-panel / the
+ *     #task-activity toggle) is REMOVED — it duplicated the timeline's
+ *     history; the payload shapers stay because the timeline consumes
+ *     the same endpoint;
  *   loadTodos / extractTodos / maybeRefreshTodos — the todo panel of
  *     the selected task over the EXISTING GET /tasks/{id} endpoint
  *     (the full payload already carries "todos"): read-only rendering
@@ -274,11 +273,6 @@
       // -- hardening: in-flight op claims + task-list revision --
       inflight: {},
       taskRev: 0,
-      // -- activity panel (the selected task's dev-transcript feed) --
-      activityOpen: false,
-      activityTask: null,
-      activityEntries: [],
-      activityReq: 0,
       // -- todo panel (the selected task's checklist, read-only) --
       todosTask: null,
       todos: [],
@@ -499,7 +493,6 @@
         return mutate(state, frame, function (b) { b.thinking = !!frame.on; });
       case "block_finish":
         var finished = mutate(state, frame, function (b) { b.finished = true; });
-        maybeRefreshActivity(state, frame);
         maybeRefreshTodos(state, frame);
         return finished;
       default:
@@ -716,7 +709,6 @@
         state.tasks.splice(state.tasks.indexOf(gone), 1);
         delete state.tasksById[frame.task];
         if (state.selected === frame.task) { state.selected = null; }
-        if (state.activityTask === frame.task) { closeActivity(state); }
         if (state.todosTask === frame.task) { clearTodos(state, frame.task); }
         if (state.headerTask === frame.task) { clearHeader(state, frame.task); }
       }
@@ -731,7 +723,6 @@
     }
     state.dom.ticker(frame);
     state.dom.renderTasks(state);
-    maybeRefreshActivity(state, frame);
     maybeRefreshTodos(state, frame);
     maybeRefreshHeader(state, frame);
     return state;
@@ -873,26 +864,17 @@
     return closeTaskSearch(state, rest);
   }
 
-  // -- activity panel (wave W3): the dev-transcript feed ---------------------------
+  // -- the transcript feed shapers (the main timeline's history base) --------------
 
-  /* The persistent history of the selected task, over the EXISTING
-   * GET /tasks/{id}/messages endpoint (the WS stream covers only the
-   * current run; this is the recorded transcript of past runs). No new
-   * server surface, no polling: the feed is fetched
-   *
-   *   - when the panel OPENS for a task (toggleActivity),
-   *   - on the explicit refresh button,
-   *   - on a selection change while the panel is open (the wiring
-   *     fires loadActivity for the newly selected task),
-   *   - and — while the panel is open — on a block_finish / task_status
-   *     WS frame of the selected task (maybeRefreshActivity): the run
-   *     has settled a block / moved state, so the transcript may have
-   *     grown. The opClaim dedupes overlapping fetches into one, so a
-   *     burst of frames costs at most one in-flight request; there is
-   *     NO timer polling.
-   *
-   * A failed fetch degrades into an error toast (the same discipline as
-   * every other control op) — the panel stays open and usable. */
+  /* The serialized transcript of GET /tasks/{id}/messages shaped into
+   * flat feed entries (the client-side mirror of
+   * transcript.extract_display): user prompts, thinking, assistant text
+   * and tool calls — the roles the main timeline renders as settled
+   * blocks (loadViewedTranscript). The task's recorded
+   * service/lifecycle events (the payload's "events" array) merge in
+   * chronologically. These helpers used to feed the sidebar activity
+   * panel too; the panel is gone (it duplicated the timeline's
+   * history), the shapers stay. */
 
   var ACT_TEXT_CAP = 4000;
 
@@ -1007,68 +989,6 @@
      * the transcript-only feed. */
     if (!payload || typeof payload !== "object") { return []; }
     return mergeFeed(extractActivity(payload.messages), payload.events);
-  }
-
-  async function loadActivity(state, rest, taskId) {
-    /* GET /tasks/{id}/messages → the feed entries. The request ordinal
-     * (activityReq) discards a superseded response; opClaim collapses
-     * overlapping refreshes (a WS burst, a double click) into ONE
-     * in-flight request — the next settled frame refetches if needed. */
-    if (!taskId || !rest) { return null; }
-    if (!opClaim(state, "activity:" + taskId)) { return null; }
-    var req = state.activityReq = (state.activityReq || 0) + 1;
-    try {
-      var payload = await rest("GET", "/tasks/" + taskId + "/messages", null);
-      if (state.activityReq !== req) { return null; } // superseded by a newer fetch
-      if (state.activityOpen && state.activityTask === taskId) {
-        state.activityEntries = feedFromPayload(payload);
-        state.dom.renderActivity(state);
-      }
-      return state.activityEntries;
-    } catch (e) {
-      state.dom.toast({
-        severity: "error",
-        title: "activity failed",
-        message: e.message || String(e),
-      });
-      return null;
-    } finally {
-      opRelease(state, "activity:" + taskId);
-    }
-  }
-
-  function toggleActivity(state, rest, taskId) {
-    /* The panel button: open for the task (and fetch its history) or —
-     * when it is already open for THIS task — collapse. A task switch
-     * with the panel open is NOT a toggle: it re-targets (selectTask). */
-    if (state.activityOpen && state.activityTask === taskId) {
-      closeActivity(state);
-      return Promise.resolve(null);
-    }
-    if (!taskId) { return Promise.resolve(null); }
-    state.activityOpen = true;
-    state.activityTask = taskId;
-    state.activityEntries = [];
-    state.dom.renderActivity(state);
-    return loadActivity(state, rest, taskId);
-  }
-
-  function closeActivity(state) {
-    state.activityOpen = false;
-    state.activityTask = null;
-    state.activityEntries = [];
-    state.dom.renderActivity(state);
-    return state;
-  }
-
-  function maybeRefreshActivity(state, frame) {
-    /* The cheap live update: while the panel is open, a settled block
-     * or a status transition of the selected task refetches its feed
-     * (deduped by opClaim; a no-op without the wiring's rest seam). */
-    if (!state.activityOpen || !state.rest) { return state; }
-    if (frame.task !== state.selected) { return state; }
-    loadActivity(state, state.rest, state.selected);
-    return state;
   }
 
   // -- todo panel (the selected task's checklist, read-only) ------------------------
@@ -1494,9 +1414,8 @@
    * selection switches the timeline to that task's own view:
    *
    *   - the persistent history comes from the EXISTING GET
-   *     /tasks/{id}/messages endpoint (the same payload the activity
-   *     panel consumes — extractActivity shapes it), rendered as
-   *     settled blocks;
+   *     /tasks/{id}/messages endpoint (extractActivity shapes it),
+   *     rendered as settled blocks;
    *   - the live continuation is the WS stream the client ALREADY
    *     receives: the hub fans every task's frames out to every
      *     subscriber, so the reducer just filters them to viewTask and
@@ -1511,8 +1430,8 @@
    * moves status or its run switches generation (view_reset).
    * Re-selecting the task whose timeline is already shown is a no-op.
    * A failed history fetch degrades SILENTLY (the timeline is a
-   * viewer, not a control op — the activity panel owns the error
-   * toast for the same payload). */
+   * viewer, not a control op — nothing to confirm, nothing to retry
+   * from here). */
 
   async function loadViewedTranscript(state) {
     /* GET /tasks/{id}/messages → the transcript base of the viewed
@@ -1552,14 +1471,6 @@
     // the task's run view (the selection IS the intent to watch it).
     if (state.view === "create") { closeCreate(state); }
     state.dom.renderTasks(state);
-    if (state.activityOpen) {
-      // The open panel follows the selection: clear + render the empty
-      // state NOW (the new task's history may take a moment), the wiring
-      // that called selectTask fires the fetch for the new selection.
-      state.activityTask = taskId;
-      state.activityEntries = [];
-      state.dom.renderActivity(state);
-    }
     // The todo panel is ALWAYS on for a selection: clear + render the
     // empty state now, then (with the wiring's rest seam in place)
     // fetch the new task's checklist.
@@ -2011,9 +1922,6 @@
     var confirmTextEl = document.getElementById("confirm-text");
     var confirmOkEl = document.getElementById("confirm-ok");
     var confirmCancelEl = document.getElementById("confirm-cancel");
-    var activityPanelEl = document.getElementById("activity-panel");
-    var activityTitleEl = document.getElementById("activity-title");
-    var activityListEl = document.getElementById("activity-list");
     var todoPanelEl = document.getElementById("todo-panel");
     var todoTitleEl = document.getElementById("todo-title");
     var todoListEl = document.getElementById("todo-list");
@@ -2445,38 +2353,6 @@
       "tool-call": "tool call",
       system: "event",
     };
-
-    function renderActivity(state) {
-      /* The activity panel: visibility, the task-titled header and one
-       * row per feed entry (role label + clock time + text), or the
-       * empty state for a task with no recorded history. Same minimal
-       * element surface as every other renderer here. */
-      if (!activityPanelEl) { return; }
-      activityPanelEl.hidden = !state.activityOpen;
-      if (activityTitleEl) {
-        activityTitleEl.textContent = state.activityOpen && state.activityTask
-          ? "activity #" + state.activityTask
-          : "activity";
-      }
-      if (!activityListEl) { return; }
-      while (activityListEl.children.length) {
-        activityListEl.removeChild(activityListEl.children[activityListEl.children.length - 1]);
-      }
-      if (!state.activityOpen) { return; }
-      var entries = state.activityEntries || [];
-      if (!entries.length) {
-        activityListEl.appendChild(el("li", "act act-empty", "(no activity)"));
-        return;
-      }
-      entries.forEach(function (entry) {
-        var row = el("li", "act act-" + entry.role);
-        var head = ACT_ROLE_LABEL[entry.role] || entry.role;
-        if (entry.at) { head += " · " + entry.at; }
-        row.appendChild(el("div", "act-head", head));
-        row.appendChild(el("div", "act-text", entry.text));
-        activityListEl.appendChild(row);
-      });
-    }
 
     function renderTodos(state) {
       /* The selected task's checklist: visibility (hidden without a
@@ -3003,7 +2879,6 @@
           statusbarEl.appendChild(el("span", p.cls, p.text));
         });
       },
-      renderActivity: renderActivity,
       renderTodos: renderTodos,
       renderHeader: renderHeader,
       renderCtxModal: renderCtxModal,
@@ -3106,8 +2981,8 @@
   }
 
   function wireForms(state, rest) {
-    // The rest seam for the frame-driven paths (applyFrame's cheap
-    // activity refresh has no rest argument of its own).
+    // The rest seam for the frame-driven paths (the cheap todo/header
+    // refreshes have no rest argument of their own).
     state.rest = rest;
     var createForm = document.getElementById("task-form");
     if (createForm) {
@@ -3177,9 +3052,6 @@
           state.dom.renderTasks(state);
         } else if (a.op === "select") {
           selectTask(state, a.task);
-          if (state.activityOpen) {
-            loadActivity(state, rest, a.task);
-          }
         }
       });
     }
@@ -3414,33 +3286,6 @@
         }
       });
     }
-    // The activity panel: toggle for the selected task (opens → fetches
-    // the dev transcript once), the explicit refresh button (a fresh
-    // GET) and the × close. Errors degrade into error toasts like every
-    // other REST op.
-    var activityBtn = document.getElementById("task-activity");
-    if (activityBtn) {
-      activityBtn.addEventListener("click", function (e) {
-        e.preventDefault();
-        if (state.selected) { toggleActivity(state, rest, state.selected); }
-      });
-    }
-    var activityRefreshBtn = document.getElementById("activity-refresh");
-    if (activityRefreshBtn) {
-      activityRefreshBtn.addEventListener("click", function (e) {
-        e.preventDefault();
-        if (state.activityOpen && state.activityTask) {
-          loadActivity(state, rest, state.activityTask);
-        }
-      });
-    }
-    var activityCloseBtn = document.getElementById("activity-close");
-    if (activityCloseBtn) {
-      activityCloseBtn.addEventListener("click", function (e) {
-        e.preventDefault();
-        closeActivity(state);
-      });
-    }
     // The confirm dialog itself: confirm issues the deferred destructive
     // request, cancel/Escape just close it (confirmResolve with ok=false).
     var confirmOkBtn = document.getElementById("confirm-ok");
@@ -3643,10 +3488,8 @@
     // confirm dialog over the destructive lifecycle ops
     askConfirm: askConfirm,
     confirmResolve: confirmResolve,
-    // activity panel (the selected task's dev-transcript feed)
-    toggleActivity: toggleActivity,
-    closeActivity: closeActivity,
-    loadActivity: loadActivity,
+    // the transcript feed shapers of GET /tasks/{id}/messages (the main
+    // timeline's history base)
     extractActivity: extractActivity,
     feedFromPayload: feedFromPayload,
     // todo panel (the selected task's checklist, read-only)

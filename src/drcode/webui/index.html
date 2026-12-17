@@ -62,14 +62,6 @@
       <div id="principles-head" class="side-sec-head cat-head"><span class="cat-chevron">▾</span><span class="cat-title">Principles</span></div>
       <ul id="principles" class="cat-list" aria-label="principles list"></ul>
     </section>
-    <div id="activity-panel" hidden aria-label="selected task activity">
-      <div id="activity-head">
-        <span id="activity-title">activity</span>
-        <button id="activity-refresh" type="button">refresh</button>
-        <button id="activity-close" type="button" aria-label="close activity panel">×</button>
-      </div>
-      <ul id="activity-list"></ul>
-    </div>
   </aside>
   <div id="main-col">
     <!-- The selected task's header strip (above the history band): one
@@ -108,7 +100,7 @@
       </span>
       <!-- The selected task's ACTION TOOLBAR: the context-dependent ops
            that used to live as per-row buttons in the sidebar (.task-ops)
-           and in the bottom ops panel (#task-selected-ops), gathered in
+           and in the bottom ops panel, gathered in
            the header strip instead. Each button hides itself when the
            action is not applicable to the task's CURRENT status (the
            server's transition semantics of task_manager.py — the
@@ -175,12 +167,6 @@
         <input id="task-input-text" placeholder="send input to the selected task…"
                aria-label="task input text">
         <button id="task-input-send" type="submit">Send</button>
-      </div>
-      <div id="task-selected-ops">
-        <!-- Only the activity toggle remains here: the lifecycle ops
-             (mark done / re-type) moved into the header strip's
-             #task-toolbar (the context-dependent action toolbar). -->
-        <button id="task-activity" type="button">activity</button>
       </div>
     </form>
   </div>

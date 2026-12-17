@@ -815,16 +815,6 @@ body.drc-strip-live #app {
 
 #task-input-form { display: flex; gap: 0.4rem; }
 
-/* The selected-task ops row under the input form: only the activity
- * toggle remains here — the lifecycle ops (mark done / re-type) moved
- * into the header strip's #task-toolbar. */
-#task-selected-ops {
-  display: flex;
-  gap: 0.4rem;
-  margin-top: 0.4rem;
-  align-items: center;
-}
-
 #task-input-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -1119,7 +1109,7 @@ body.drc-strip-live #app {
 
 /* The panel is a horizontal block inside #main-col BETWEEN the
  * scrolling #timeline and the input row, not a sidebar block and not
- * a side column. Same show/hide discipline as #activity-panel: the
+ * a side column. Same show/hide discipline as the other panels: the
  * `hidden` attribute is the single switch, driven by renderTodos (on
  * while a task is selected; an empty checklist shows the empty
  * state, not a hide). A max-height keeps a long checklist from
@@ -1195,96 +1185,6 @@ body.drc-strip-live #app {
 .todo.done .todo-text {
   color: var(--muted);
   text-decoration: line-through;
-}
-
-/* -- activity panel: the selected task's dev-transcript feed --------------------- */
-
-/* Hidden by default; the `hidden` attribute is the single show/hide
-   switch, driven by renderActivity (the #task-activity button in the
-   selected-task ops toggles it for the selected task). */
-#activity-panel[hidden] { display: none; }
-
-#activity-panel {
-  border-top: 1px solid var(--border);
-  padding: 0.6rem;
-}
-
-#activity-head {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  margin-bottom: 0.4rem;
-}
-
-#activity-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-#activity-refresh,
-#activity-close {
-  flex: 0 0 auto;
-  background: transparent;
-  color: var(--muted);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  font: inherit;
-  font-size: 0.72rem;
-  padding: 0.1rem 0.45rem;
-  cursor: pointer;
-}
-
-#activity-refresh:hover { color: var(--text); border-color: var(--accent); }
-#activity-close:hover { color: var(--text); border-color: var(--error); }
-
-#activity-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  font-size: 0.78rem;
-}
-
-.act {
-  border-left: 2px solid var(--border);
-  padding: 0.15rem 0 0.15rem 0.5rem;
-  margin-bottom: 0.45rem;
-}
-
-.act-user { border-left-color: var(--accent); }
-.act-assistant { border-left-color: var(--assistant); }
-.act-reasoning { border-left-color: var(--reasoning); }
-.act-tool-call { border-left-color: var(--tool); }
-
-.act-head {
-  font-size: 0.68rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-  margin-bottom: 0.1rem;
-}
-
-.act-reasoning .act-text,
-.act-tool-call .act-text {
-  color: var(--muted);
-}
-
-.act-text {
-  white-space: pre-wrap;
-  word-break: break-word;
-  line-height: 1.4;
-}
-
-.act-empty {
-  border-left-color: transparent;
-  color: var(--muted);
-  font-style: italic;
 }
 
 /* -- confirm dialog (destructive lifecycle ops) --------------------------------- */

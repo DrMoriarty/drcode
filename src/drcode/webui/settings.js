@@ -16,9 +16,11 @@
  *   GET/POST /goals, PATCH /goals/{id}      — the goals registry
  *   GET /principles, PATCH /principles/{id} — the principles registry
  *
- * The screen is organized as SIX tabs (project / agents / github /
- * models / goals / principles); every tab saves through exactly one
- * endpoint call above. Live updates follow the server's WS frames —
+ * The screen is organized as FIVE tabs (project / agents / github /
+ * models / goals); every tab saves through exactly one endpoint call
+ * above. The principles registry has NO tab here — editing lives in
+ * the standalone principles window (the sidebar's «→ all principles…»
+ * entry, below); loadPrinciples serves that window and its WS frames. Live updates follow the server's WS frames —
  * settings_changed (its payload carries the fresh masked settings and,
  * for a models PUT, the models projection), goals_changed (the display
  * tree) and principles_changed (the listing) patch the screen in place,
@@ -59,7 +61,8 @@
  *   openSettings / closeSettings     — the routing (state.view = "settings")
  *   setSettingsTab(state, tab)       — the tab switch (pure client-side)
  *   loadSettings / loadModels /      — the read surface (one ordinal per
- *   loadGoals / loadPrinciples         resource)
+ *   loadGoals / loadPrinciples         resource; loadPrinciples serves
+ *                                      the principles window, not a tab)
  *   saveSettingsTab(state, rest, tab)— the PATCH (diffed draft → 400s
  *                                      degrade into toasts)
  *   saveModels(state, rest)          — the PUT (validated draft)
@@ -67,13 +70,13 @@
  *   startGoalEdit / saveGoalEdit /   — the goal editor + create +
  *   reparentGoal / archiveGoal /       reparent / archive (PATCHes)
  *   createGoal / cancelGoalEdit
- *   startPrincipleEdit /             — the principle editor (body/status)
- *   savePrincipleEdit / cancelPrincipleEdit
+ *   startPrincipleEdit /             — the principle editor (body/status;
+ *   savePrincipleEdit / cancelPrincipleEdit   the principles window's)
  *   openPrinciplesModal /            — the standalone principles window
  *   closePrinciplesModal               (the sidebar's «→ all principles…»
- *                                      entry; the settings tab and the
- *                                      window SHARE the editing state +
- *                                      the render path)
+ *                                      entry; the ONLY principles surface
+ *                                      — it owns the editing state + the
+ *                                      render path)
  *   applySettingsFrame /             — the three WS frame reducers
  *   applyGoalsFrame /
  *   applyPrinciplesFrame
@@ -301,8 +304,7 @@
     var chain = Promise.resolve(null);
     chain = chain.then(function () { return loadSettings(state, rest); });
     chain = chain.then(function () { return loadModels(state, rest); });
-    chain = chain.then(function () { return loadGoals(state, rest); });
-    return chain.then(function () { return loadPrinciples(state, rest); });
+    return chain.then(function () { return loadGoals(state, rest); });
   }
 
   function closeSettings(state) {
@@ -738,10 +740,11 @@
   function openPrinciplesModal(state, rest) {
     /* The standalone principles window (the sidebar's «→ all
      * principles…» entry): the full registry list + the editor, over
-     * the run view. The window renders from the SAME state slice the
-     * settings tab uses (state.settings.principles +
-     * editingPrinciple/prinDraft — both surfaces stay in sync), so
-     * opening just flips state.prinModal.open and re-renders; a fresh
+     * the run view — the ONLY principles editing surface since the
+     * settings modal's principles tab was removed. The window renders
+     * from the shared state slice (state.settings.principles +
+     * editingPrinciple/prinDraft), so opening just flips
+     * state.prinModal.open and re-renders; a fresh
      * GET /principles follows (the sidebar's boot seed may be stale —
      * the loadPrinciples ordinal governs the race). A leftover edit of
      * a previous session starts cancelled. */
@@ -755,9 +758,8 @@
 
   function closePrinciplesModal(state) {
     /* The window's own cancel (×/backdrop/Escape): closes WITHOUT
-     * saving — an in-progress edit is discarded like the settings
-     * modal's Escape close (a re-open re-seeds from the fresh GET
-     * dump). Pure client-side. */
+     * saving — an in-progress edit is discarded (a re-open re-seeds
+     * from the fresh GET dump). Pure client-side. */
     state.prinModal = { open: false };
     if (state.settings) {
       state.settings.editingPrinciple = null;
@@ -870,21 +872,16 @@
   function settingsDom() {
     var panelEl = document.getElementById("settings-panel");
     var titleEl = document.getElementById("settings-title");
-    var tabIds = ["project", "agents", "github", "models", "goals", "principles"];
+    var tabIds = ["project", "agents", "github", "models", "goals"];
     var skillsEl = document.getElementById("settings-skills");
     var modelRolesEl = document.getElementById("settings-model-roles");
     var roleMapsEl = document.getElementById("settings-role-maps");
     var goalsEl = document.getElementById("settings-goals");
-    var principlesEl = document.getElementById("settings-principles");
     var goalEditorEl = document.getElementById("goal-editor");
     var goalTitleEl = document.getElementById("goal-edit-title");
     var goalDescEl = document.getElementById("goal-edit-desc");
     var goalNotesEl = document.getElementById("goal-edit-notes");
     var goalParentEl = document.getElementById("goal-edit-parent");
-    var prinEditorEl = document.getElementById("prin-editor");
-    var prinTitleEl = document.getElementById("prin-edit-title");
-    var prinBodyEl = document.getElementById("prin-edit-body");
-    var prinStatusEl = document.getElementById("prin-edit-status");
     var prinModalEl = document.getElementById("principles-modal");
     var prinModalListEl = document.getElementById("principles-modal-list");
     var prinModalEditorEl = document.getElementById("prin-modal-editor");
@@ -1063,23 +1060,13 @@
     }
 
     function fillPrinEditor(state) {
-      /* The principle editor fills BOTH surfaces (the settings tab's
-       * block and the standalone window's — one shared editing state,
-       * one draft): the seed row comes from the registry copy, the
-       * fields from the draft. */
+      /* The principles window's editor: the seed row comes from the
+       * registry copy, the fields from the draft. */
       var s = state.settings;
       var p = null;
       (s.principles || []).forEach(function (cand) {
         if (cand.id === s.editingPrinciple) { p = cand; }
       });
-      if (prinEditorEl) {
-        prinEditorEl.hidden = !p;
-        if (p) {
-          if (prinTitleEl) { prinTitleEl.textContent = p.id + " " + p.title; }
-          if (prinBodyEl && s.prinDraft) { prinBodyEl.value = s.prinDraft.body; }
-          if (prinStatusEl && s.prinDraft) { prinStatusEl.value = s.prinDraft.status; }
-        }
-      }
       if (prinModalEditorEl) {
         prinModalEditorEl.hidden = !p;
         if (p) {
@@ -1127,10 +1114,9 @@
     }
 
     function renderPrinRows(listEl, state) {
-      /* One editable registry row per principle, into EITHER surface
-       * list (the settings tab's #settings-principles or the
-       * standalone window's #principles-modal-list) — identical rows,
-       * one shared `prin-edit` op the delegated dispatch routes to
+      /* One editable registry row per principle, into the standalone
+       * principles window's list (#principles-modal-list) — one
+       * `prin-edit` op the delegated dispatch routes to
        * startPrincipleEdit. */
       if (!listEl) { return; }
       while (listEl.children.length) {
@@ -1154,11 +1140,9 @@
     }
 
     function renderPrinciples(state) {
-      /* Both registry surfaces: the settings tab's list AND the
-       * standalone principles window (visible only while
-       * state.prinModal.open — the window's own show/hide flag; the
-       * settings tab's visibility stays governed by the tab pane). */
-      renderPrinRows(principlesEl, state);
+      /* The registry's only surface: the standalone principles window
+       * (visible only while state.prinModal.open — the window's own
+       * show/hide flag). */
       if (prinModalEl) {
         prinModalEl.hidden = !(state.prinModal && state.prinModal.open);
       }
@@ -1251,21 +1235,6 @@
         if (s.goalDraft) { s.goalDraft.notes = goalNotesEl.value; }
       });
     }
-    var prinBodyEl = document.getElementById("prin-edit-body");
-    if (prinBodyEl) {
-      prinBodyEl.addEventListener("input", function () {
-        if (s.prinDraft) { s.prinDraft.body = prinBodyEl.value; }
-      });
-    }
-    var prinStatusEl = document.getElementById("prin-edit-status");
-    if (prinStatusEl) {
-      prinStatusEl.addEventListener("change", function () {
-        if (s.prinDraft) { s.prinDraft.status = prinStatusEl.value; }
-      });
-    }
-    // The standalone principles window's editor binds into the SAME
-    // draft (one editing state, both surfaces — the settings tab's
-    // fields above and this window's mirror each other).
     var prinModalBodyEl = document.getElementById("prin-modal-body");
     if (prinModalBodyEl) {
       prinModalBodyEl.addEventListener("input", function () {
@@ -1280,7 +1249,7 @@
     }
 
     // Tab buttons + the panel head.
-    ["project", "agents", "github", "models", "goals", "principles"]
+    ["project", "agents", "github", "models", "goals"]
       .forEach(function (tab) {
         staticBtn("tab-" + tab, function () { setSettingsTab(state, tab); });
       });
@@ -1298,7 +1267,6 @@
       loadSettings(state, rest);
       loadModels(state, rest);
       loadGoals(state, rest);
-      loadPrinciples(state, rest);
     });
 
     // The three settings tabs' save buttons.
@@ -1356,10 +1324,8 @@
       if (s.editingGoal) { archiveGoal(state, rest, s.editingGoal); }
     });
 
-    // The principles editor buttons (both surfaces — the settings tab
-    // and the standalone window share the save/cancel ops).
-    staticBtn("prin-save", function () { savePrincipleEdit(state, rest); });
-    staticBtn("prin-edit-cancel", function () { cancelPrincipleEdit(state); });
+    // The principles window's editor buttons (the only principles
+    // editing surface — the settings modal has no principles tab).
     staticBtn("prin-modal-save", function () { savePrincipleEdit(state, rest); });
     staticBtn("prin-modal-cancel", function () { cancelPrincipleEdit(state); });
     // The window's own dismissers (the ctx-modal discipline): × and
@@ -1393,7 +1359,6 @@
     }
     delegated("settings-skills");
     delegated("settings-goals");
-    delegated("settings-principles");
     delegated("principles-modal-list");
   }
 

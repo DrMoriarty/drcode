@@ -161,12 +161,12 @@ Four layers are verified:
   gained the additive header fields (``status_changed_at``, ``cost_usd``,
   ``fix_rounds``, ``model_request_count``, ``isolation_pinned``).
 
-- **Settings screen (S4, ``webui/settings.js``)** — the six-tab settings
-  surface (project / agents / github / models / goals / principles) over
+- **Settings screen (S4, ``webui/settings.js``)** — the five-tab settings
+  surface (project / agents / github / models / goals) over
   the S1–S3 REST API: the header "settings" button opens the MODAL
   (the ctx-modal discipline: backdrop + centered box over the run view;
-  (``openSettings`` fetches all four reads — /settings, /settings/models,
-  /goals, /principles), a backdrop or × click closes it, the tabs are
+  (``openSettings`` fetches the three reads — /settings, /settings/models,
+  /goals), a backdrop or × click closes it, the tabs are
   pure client-side switches. Every
   edit lands in a DRAFT seeded from the loaded dump (one draft for the
   three ProjectSettings tabs, one for the models tab, one per
@@ -180,8 +180,10 @@ Four layers are verified:
   flat "provider/model", custom entries on demand with the masked key
   kept server-side; a custom slot without model+base_url is refused
   client-side). Goals: create (POST), edit description/notes, reparent,
-  archive (the registry's only lifecycle exit — no delete); principles:
-  edit body/status, closing without changes sends nothing. Live updates
+  archive (the registry's only lifecycle exit — no delete). Principles
+  have NO tab here — editing lives in the standalone principles window
+  (the sidebar's «→ all principles…» entry): edit body/status, closing
+  without changes sends nothing. Live updates
   follow the WS frames — settings_changed re-seeds an UNTOUCHED screen
   (in-progress edits win), goals_changed / principles_changed patch the
   open lists. Failures degrade into error toasts everywhere.
@@ -1352,7 +1354,8 @@ const els = {
   "merge-close": new El("button"),
   // the settings screen (S4): the panel, the header entry button, the
   // tab buttons + panes, the static fields per pane, the dynamic
-  // containers and the goal/principle editors
+  // containers and the goal editor (the principles registry renders
+  // into the standalone window's list, not a settings tab)
   "settings-panel": Object.assign(new El("div"), { hidden: true }),
   "settings-backdrop": new El("div"),
   "settings-title": new El("span"),
@@ -1367,13 +1370,11 @@ const els = {
   "tab-github": new El("button"),
   "tab-models": new El("button"),
   "tab-goals": new El("button"),
-  "tab-principles": new El("button"),
   "settings-tab-project": Object.assign(new El("form"), { hidden: true }),
   "settings-tab-agents": Object.assign(new El("form"), { hidden: true }),
   "settings-tab-github": Object.assign(new El("form"), { hidden: true }),
   "settings-tab-models": Object.assign(new El("form"), { hidden: true }),
   "settings-tab-goals": Object.assign(new El("form"), { hidden: true }),
-  "settings-tab-principles": Object.assign(new El("form"), { hidden: true }),
   "set-completed_retention": Object.assign(new El("select"), { value: "" }),
   "set-verification": Object.assign(new El("select"), { value: "" }),
   "set-gp-tester": Object.assign(new El("select"), { value: "" }),
@@ -1423,13 +1424,6 @@ const els = {
   "goal-archive": new El("button"),
   "goal-save": new El("button"),
   "goal-edit-cancel": new El("button"),
-  "settings-principles": new El("ul"),
-  "prin-editor": Object.assign(new El("div"), { hidden: true }),
-  "prin-edit-title": new El("span"),
-  "prin-edit-body": Object.assign(new El("textarea"), { value: "" }),
-  "prin-edit-status": Object.assign(new El("select"), { value: "" }),
-  "prin-save": new El("button"),
-  "prin-edit-cancel": new El("button"),
 };
 
 const docListeners = {};
@@ -1451,7 +1445,14 @@ const MERGE_ACTION_IDS = [
 
 // The settings screen's tab ids + the static field ids the dump reports.
 const SETTINGS_TABS = [
-  "project", "agents", "github", "models", "goals", "principles",
+  "project", "agents", "github", "models", "goals",
+];
+// The removed principles tab: the dump reports whether its elements
+// are gone from the DOM entirely (the removal task's regression probe).
+const SETTINGS_REMOVED_IDS = [
+  "tab-principles", "settings-tab-principles", "settings-principles",
+  "prin-editor", "prin-edit-body", "prin-edit-status", "prin-save",
+  "prin-edit-cancel",
 ];
 const SETTINGS_FIELD_IDS = [
   "set-completed_retention", "set-verification", "set-gp-tester",
@@ -1473,7 +1474,7 @@ const calls = [];
 // found over the dynamic containers (the static ones live in `els`).
 const DYNAMIC_ROOTS = [
   "settings-model-roles", "settings-role-maps",
-  "settings-skills", "settings-goals", "settings-principles",
+  "settings-skills", "settings-goals",
 ];
 function findById(id) {
   if (els[id]) { return els[id]; }
@@ -1874,13 +1875,9 @@ process.stdout.write(JSON.stringify({
       parent: els["goal-edit-parent"].value,
       parentOptions: dump(els["goal-edit-parent"]).children.map((o) => o.value),
     },
-    principles: dump(els["settings-principles"]),
-    prinEditor: {
-      visible: !els["prin-editor"].hidden,
-      title: els["prin-edit-title"].textContent,
-      body: els["prin-edit-body"].value,
-      status: els["prin-edit-status"].value,
-    },
+    // the removed principles tab's elements are gone from the DOM
+    // entirely (the removal regression probe)
+    removedTabGone: SETTINGS_REMOVED_IDS.every((id) => !els[id]),
   },
   state: {
     task: st.task,
@@ -6830,7 +6827,8 @@ def settings_routes(
     goals: list[dict[str, Any]] | None = None,
     principles: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """The four read routes the open op fetches."""
+    """The settings modal's three read routes + GET /principles (the
+    standalone principles window's and the sidebar's fetch)."""
     return [
         route("GET", r"^/settings/models$", json_=models or models_payload()),
         route("GET", r"^/goals$", json_={"goals": goals or [goal_payload()]}),
@@ -6857,15 +6855,17 @@ def calls_to(dom: dict[str, Any], method: str, path_re: str) -> list[dict[str, A
     ]
 
 
-async def test_settings_screen_opens_and_renders_all_six_tabs(tmp_path: Path) -> None:
+async def test_settings_screen_opens_and_renders_all_five_tabs(tmp_path: Path) -> None:
     dom = run_webui(tmp_path, sequence=OPEN_SEQ, routes=settings_routes())
     s = dom["settings"]
     assert s["visible"] is True
-    # The four reads happened, the six tabs exist and only the first
-    # pane is visible.
-    for path in ("/settings", "/settings/models", "/goals", "/principles"):
+    # The three reads happened (principles are NOT fetched here — the
+    # registry lives in the standalone window), the five tabs exist and
+    # only the first pane is visible.
+    for path in ("/settings", "/settings/models", "/goals"):
         assert calls_to(dom, "GET", f"^{re.escape(path)}$")
-    for tab in ("project", "agents", "github", "models", "goals", "principles"):
+    assert not calls_to(dom, "GET", r"^/principles$")
+    for tab in ("project", "agents", "github", "models", "goals"):
         if tab == "project":
             assert s["tabs"][tab]["btn"] == "active"
         else:
@@ -6873,14 +6873,17 @@ async def test_settings_screen_opens_and_renders_all_six_tabs(tmp_path: Path) ->
         if tab != "project":
             assert s["tabs"][tab]["paneVisible"] is False
     assert s["tabs"]["project"]["paneVisible"] is True
+    # The removed principles tab left NO markup behind (the button, the
+    # pane, the registry list and the editor block are gone).
+    assert s["removedTabGone"] is True
     # The project fields render the loaded dump, the token is masked.
     assert s["fields"]["set-completed_retention"]["value"] == "7"
     assert s["fields"]["set-verification"]["value"] == "tester"
     assert s["fields"]["set-max_dev_rounds"]["value"] == "3"
     assert s["fields"]["set-gp-tester"]["value"] == "local"
-    # The goals tree and the principles list rendered from the reads.
+    # The goals tree rendered from the read (the principles registry
+    # has NO settings-tab list — it lives in the standalone window).
     assert "Road" in s["goals"]["children"][0]["children"][0]["text"]
-    assert "Principle" in s["principles"]["children"][0]["children"][0]["text"]
 
 
 async def test_settings_tab_switch(tmp_path: Path) -> None:
@@ -7579,12 +7582,13 @@ async def test_goals_changed_frame_updates_the_open_screen(tmp_path: Path) -> No
     assert rows[1]["class"] == "set-goal-row depth-1"
 
 
-async def test_principles_changed_frame_updates_the_open_screen(tmp_path: Path) -> None:
+async def test_principles_changed_frame_updates_the_open_window(tmp_path: Path) -> None:
     dom = run_webui(
         tmp_path,
         sequence=[
             {"op": {"op": "wireForms"}},
-            {"op": {"op": "openSettings"}},
+            {"op": {"op": "loadSidebarPrinciples"}},
+            {"op": {"op": "openPrinciplesModal"}},
             {
                 "frame": {
                     "event": "principles_changed",
@@ -7598,7 +7602,7 @@ async def test_principles_changed_frame_updates_the_open_screen(tmp_path: Path) 
         ],
         routes=settings_routes(),
     )
-    rows = dom["settings"]["principles"]["children"]
+    rows = dom["prinModal"]["list"]["children"]
     assert len(rows) == 2
     assert "deprecated" in rows[1]["children"][1]["text"]
 
@@ -7715,50 +7719,13 @@ async def test_goal_reparent_and_archive_patch(tmp_path: Path) -> None:
     assert patches[1]["body"] == {"status": "archived"}
 
 
-async def test_principle_edit_saves_body_and_status(tmp_path: Path) -> None:
-    dom = run_webui(
-        tmp_path,
-        sequence=[
-            {"op": {"op": "wireForms"}},
-            {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["principles"]}},
-            {"clickIn": {"id": "settings-principles", "op": "prin-edit"}},
-            {"set": {"id": "prin-edit-body", "value": "new body"}},
-            {"set": {"id": "prin-edit-status", "value": "deprecated"}},
-            {"click": "prin-save"},
-        ],
-        routes=settings_routes()
-        + [route("PATCH", r"^/principles/0c5910b6$", json_=principle_payload())],
-    )
-    patch = calls_to(dom, "PATCH", r"^/principles/0c5910b6$")[0]["body"]
-    # Only the changed fields travel.
-    assert patch == {"body": "new body", "status": "deprecated"}
-    assert dom["settings"]["prinEditor"]["visible"] is False
-
-
-async def test_principle_save_without_changes_sends_no_patch(tmp_path: Path) -> None:
-    dom = run_webui(
-        tmp_path,
-        sequence=[
-            {"op": {"op": "wireForms"}},
-            {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["principles"]}},
-            {"clickIn": {"id": "settings-principles", "op": "prin-edit"}},
-            {"click": "prin-save"},
-        ],
-        routes=settings_routes(),
-    )
-    assert not calls_to(dom, "PATCH", r"^/principles/")
-    assert dom["settings"]["prinEditor"]["visible"] is False
-
-
 @requires_node
 async def test_principles_window_opens_from_sidebar_utility_row(
     tmp_path: Path,
 ) -> None:
     """The sidebar's «→ all principles…» opens the STANDALONE principles
-    window over the run view: one editable row per principle (the same
-    `prin-edit` op the settings tab's rows carry), a row click seeds the
+    window over the run view: one editable row per principle (each row
+    carries a `prin-edit` op), a row click seeds the
     window's editor (body + lifecycle status — the title line is the
     row's display, the server PATCHes body/status only). The settings
     modal itself stays closed and a fresh GET /principles reseed follows
@@ -7923,7 +7890,7 @@ async def test_settings_close_returns_to_the_run_view(tmp_path: Path) -> None:
 async def test_settings_open_click_shows_the_modal(tmp_path: Path) -> None:
     """The header gear button opens the settings MODAL: the panel is
     shown (hidden removed), the run view is routed away from and the
-    four reads land (the same open op the direct op exercises)."""
+    three reads land (the same open op the direct op exercises)."""
     dom = run_webui(
         tmp_path,
         sequence=[
@@ -7935,8 +7902,9 @@ async def test_settings_open_click_shows_the_modal(tmp_path: Path) -> None:
     assert dom["settings"]["visible"] is True
     assert dom["state"]["view"] == "settings"
     assert dom["settings"]["tabs"]["project"]["paneVisible"] is True
-    for path in ("/settings", "/settings/models", "/goals", "/principles"):
+    for path in ("/settings", "/settings/models", "/goals"):
         assert calls_to(dom, "GET", f"^{re.escape(path)}$")
+    assert not calls_to(dom, "GET", r"^/principles$")
 
 
 async def test_settings_backdrop_and_close_clicks_hide_the_modal(
@@ -8031,13 +7999,11 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'id="tab-github"',
         'id="tab-models"',
         'id="tab-goals"',
-        'id="tab-principles"',
         'id="settings-tab-project"',
         'id="settings-tab-agents"',
         'id="settings-tab-github"',
         'id="settings-tab-models"',
         'id="settings-tab-goals"',
-        'id="settings-tab-principles"',
         # the project tab's fields
         'id="set-completed_retention"',
         'id="set-verification"',
@@ -8058,12 +8024,11 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'id="settings-model-roles"',
         'id="settings-role-maps"',
         'id="set-split_giant_prompt"',
-        # goals + principles
+        # goals (the principles registry lives in the standalone
+        # window — no settings-tab markup for it)
         'id="settings-goals"',
         'id="goal-new-title"',
         'id="goal-editor"',
-        'id="settings-principles"',
-        'id="prin-editor"',
         # the standalone principles window (the sidebar's «→ all
         # principles…» modal — the shared chrome + list + editor)
         'id="principles-modal"',

@@ -242,7 +242,6 @@
       <button id="tab-github" type="button">github / notify</button>
       <button id="tab-models" type="button">models</button>
       <button id="tab-goals" type="button">goals</button>
-      <button id="tab-principles" type="button">principles</button>
     </div>
     <form id="settings-tab-project" class="settings-pane" hidden>
       <label class="set-row"><span>completed retention</span>
@@ -388,38 +387,16 @@
       </div>
       <ul id="settings-goals" aria-label="goals tree"></ul>
     </form>
-    <form id="settings-tab-principles" class="settings-pane" hidden>
-      <div id="prin-editor" class="set-editor" hidden>
-        <span id="prin-edit-title"></span>
-        <label class="set-row"><span>body</span>
-          <textarea id="prin-edit-body" rows="6"></textarea></label>
-        <label class="set-row"><span>status</span>
-          <select id="prin-edit-status">
-            <option value="proposed">proposed</option>
-            <option value="accepted">accepted</option>
-            <option value="under_review">under review</option>
-            <option value="deprecated">deprecated</option>
-          </select></label>
-        <div class="dep-add-row">
-          <button id="prin-save" type="button">save</button>
-          <button id="prin-edit-cancel" type="button">cancel</button>
-        </div>
-      </div>
-      <ul id="settings-principles" aria-label="principles"></ul>
-    </form>
     </div>
   </div>
   <!-- The principles window (the sidebar's «→ all principles…» entry):
-       a standalone modal over the run view — the full principles
-       registry list (one editable row per principle) with the
-       principle editor (body + lifecycle status; the title is the
-       row's display line — the server's PATCH /principles/{id}
-       accepts body/status only). The SAME .modal-backdrop/.modal-box
-       pattern as #goal-picker; the list/editor markup mirrors the
-       settings modal's principles tab (which keeps living until its
-       own removal task): both surfaces render from the shared
-       state.settings.principles + editingPrinciple/prinDraft slice,
-       so an edit started in one place shows up in the other. -->
+       a standalone modal over the run view — the ONLY principles
+       editing surface (the settings modal has no principles tab):
+       the full principles registry list (one editable row per
+       principle) with the principle editor (body + lifecycle status;
+       the title is the row's display line — the server's
+       PATCH /principles/{id} accepts body/status only). The SAME
+       .modal-backdrop/.modal-box pattern as #goal-picker. -->
   <div id="principles-modal" hidden aria-label="architecture principles">
     <div class="modal-backdrop" id="principles-backdrop"></div>
     <div class="modal-box principles-box" role="dialog" aria-modal="true" aria-labelledby="principles-modal-title">

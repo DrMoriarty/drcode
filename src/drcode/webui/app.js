@@ -622,11 +622,11 @@
 
   // -- the create-task panel (the MAIN area) --------------------------------------
 
-  /* The sidebar's "+ new task" button opens a full-area overlay over
-   * the timeline (the same overlay family as the merge/settings
-   * screens — state.view = "create" collapses the others through their
-   * renderers). Submitting the form closes the panel and SELECTS the
-   * created task, so the same main area turns into that task's run
+  /* The sidebar's "+ new task" button opens an in-main overlay over
+   * the timeline (pinned to #main-col — NOT the fixed modal family of
+   * merge/settings; state.view = "create" collapses the others through
+   * their renderers). Submitting the form closes the panel and SELECTS
+   * the created task, so the same main area turns into that task's run
    * view (history + live stream + the bottom input row). Clicking a
    * task in the sidebar while the panel is open also collapses it. */
 

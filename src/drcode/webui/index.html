@@ -168,6 +168,43 @@
            content inherits the same wiring. -->
       <div id="task-deps" aria-label="selected task info"></div>
     </div>
+    <!-- The create-task panel: an overlay pinned to the MAIN column
+         (#main-col is its positioning context), over the timeline —
+         the in-main overlay pattern of #todo-panel / #task-deps, NOT a
+         full-window modal (the settings family). -->
+    <div id="task-create-panel" hidden aria-label="new task creation screen">
+      <div id="task-create-head">
+        <span id="task-create-title">new task</span>
+        <button id="task-create-close" type="button" aria-label="close new task panel">×</button>
+      </div>
+      <form id="task-form">
+        <textarea id="task-text" rows="5" placeholder="Describe a task…" aria-label="new task text"></textarea>
+        <div class="form-row">
+          <input id="task-title" placeholder="title (optional)" aria-label="new task title">
+          <select id="task-kind" aria-label="new task kind">
+            <option value="feature">feature</option>
+            <option value="bug">bug</option>
+            <option value="research">research</option>
+            <option value="idea">idea</option>
+            <option value="goal">goal</option>
+            <option value="milestone">milestone</option>
+          </select>
+        </div>
+        <!-- The dependency picker of the NOT-YET-CREATED task: the
+             selected ids ride the POST /tasks payload (`depends_on` at
+             creation is the overlap-prevention contract of the
+             endpoint). -->
+        <div id="task-create-deps" aria-label="new task dependencies">
+          <div id="task-create-deps-head">dependencies</div>
+          <ul id="task-create-deps-list"></ul>
+          <div class="dep-add-row">
+            <select id="task-create-dep-add" aria-label="new task dependency"></select>
+            <button id="task-create-dep-add-btn" type="button">add</button>
+          </div>
+        </div>
+        <button id="task-create" type="submit">Create task</button>
+      </form>
+    </div>
     <div id="todo-panel" hidden aria-label="selected task todos">
       <div id="todo-head">
         <span id="todo-title">todos</span>
@@ -190,39 +227,6 @@
        adapter's renderStatusbar (the chips + the " · " separators are
        built in app.js, so the empty bar is just an empty footer). -->
   <footer id="statusbar" aria-label="settings status"></footer>
-  <div id="task-create-panel" hidden aria-label="new task creation screen">
-    <div id="task-create-head">
-      <span id="task-create-title">new task</span>
-      <button id="task-create-close" type="button" aria-label="close new task panel">×</button>
-    </div>
-    <form id="task-form">
-      <textarea id="task-text" rows="5" placeholder="Describe a task…" aria-label="new task text"></textarea>
-      <div class="form-row">
-        <input id="task-title" placeholder="title (optional)" aria-label="new task title">
-        <select id="task-kind" aria-label="new task kind">
-          <option value="feature">feature</option>
-          <option value="bug">bug</option>
-          <option value="research">research</option>
-          <option value="idea">idea</option>
-          <option value="goal">goal</option>
-          <option value="milestone">milestone</option>
-        </select>
-      </div>
-      <!-- The dependency picker of the NOT-YET-CREATED task: the
-           selected ids ride the POST /tasks payload (`depends_on` at
-           creation is the overlap-prevention contract of the
-           endpoint). -->
-      <div id="task-create-deps" aria-label="new task dependencies">
-        <div id="task-create-deps-head">dependencies</div>
-        <ul id="task-create-deps-list"></ul>
-        <div class="dep-add-row">
-          <select id="task-create-dep-add" aria-label="new task dependency"></select>
-          <button id="task-create-dep-add-btn" type="button">add</button>
-        </div>
-      </div>
-      <button id="task-create" type="submit">Create task</button>
-    </form>
-  </div>
   <!-- The settings MODAL (the ctx-modal discipline: the fixed overlay
        layer + backdrop + centered modal-box; a backdrop or × click
        closes it and returns the run view). The whole six-tab content

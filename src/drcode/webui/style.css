@@ -67,6 +67,8 @@ html, body {
  * #timeline, so it stays fixed at the bottom of the main area while
  * the history scrolls above it). */
 #main-col {
+  position: relative; /* the containing block for the in-main
+                       * overlay (#task-create-panel) */
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -523,15 +525,17 @@ body.drc-strip-live #app {
   border-color: var(--accent);
 }
 
-/* The create panel: a full-area overlay over the timeline (the
- * merge-panel discipline: the `hidden` attribute wins over any display
- * rule). Submitting the form closes it and selects the created task —
- * the same area becomes that task's run view. */
+/* The create panel: an in-main overlay over the timeline — `absolute`
+ * within #main-col (its position:relative containing block), so it
+ * covers only the main area, never the header/sidebar/statusbar (the
+ * settings family, by contrast, is fixed full-window modals). The
+ * `hidden` attribute wins over any display rule. Submitting the form
+ * closes it and selects the created task — the same area becomes that
+ * task's run view. */
 #task-create-panel {
   position: absolute;
   inset: 0;
   z-index: 10;
-  grid-column: 2;
   overflow-y: auto;
   background: var(--bg);
   padding: 0.8rem 1rem;

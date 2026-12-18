@@ -536,10 +536,16 @@ async def test_index_carries_the_create_panel_in_the_main_area(
     ):
         assert marker in body, marker
     # The form is no longer inside the sidebar aside: the panel's
-    # markup must come after the aside closes.
+    # markup must come after the aside closes — and it must live
+    # INSIDE #main-col (its absolute-positioning containing block), not
+    # as a direct child of #app (which would cover the whole window:
+    # header, sidebar and statusbar).
     aside_end = body.index("</aside>")
+    main_col_start = body.index('id="main-col"')
+    main_col_end = body.index('id="statusbar"')
     panel_start = body.index('id="task-create-panel"')
     assert panel_start > aside_end
+    assert main_col_start < panel_start < main_col_end
 
 
 async def test_index_deps_editor_lives_in_the_main_area(client: TestClient) -> None:

@@ -202,6 +202,16 @@
             <button id="task-create-dep-add-btn" type="button">add</button>
           </div>
         </div>
+        <!-- The goal binding of the NOT-YET-CREATED task: the selected
+             id rides the POST /tasks payload (`goal_id` at creation is
+             the fresh-creation-only contract — the TUI's Ctrl+L parity;
+             an EXISTING task keeps its #th-goal-btn → #goal-picker
+             flow, out of this panel's scope). "(no goal)" is the
+             default: an empty selection sends no goal_id at all. -->
+        <div id="task-create-goal" aria-label="new task goal">
+          <div id="task-create-goal-head">goal</div>
+          <select id="task-create-goal-select" aria-label="new task goal"></select>
+        </div>
         <button id="task-create" type="submit">Create task</button>
       </form>
     </div>

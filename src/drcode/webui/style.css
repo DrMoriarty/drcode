@@ -1167,6 +1167,38 @@ body.drc-strip-live #app {
 
 #task-create-dep-add-btn:hover { color: var(--text); border-color: var(--accent); }
 
+/* -- goal binding of the CREATE panel -------------------------------------------- */
+
+/* The goal select of the fresh new-task form (the TUI Ctrl+L parity):
+ * one plain block after the deps picker, the selected id rides the
+ * POST /tasks payload as `goal_id`. The option list is filled by
+ * renderCreateGoal over the sidebar's loaded goal tree. */
+#task-create-goal {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+#task-create-goal-head {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 0.3rem;
+}
+
+#task-create-goal-select {
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.25rem 0.4rem;
+  font: inherit;
+  font-size: 0.75rem;
+}
+
 /* -- todo panel: the selected task's read-only checklist ------------------------- */
 
 /* The panel is a horizontal block inside #main-col BETWEEN the

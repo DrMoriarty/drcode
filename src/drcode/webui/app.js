@@ -69,7 +69,9 @@
  *     candidates); the
  *     CREATE panel carries its own client-side picker (renderCreateDeps
  *     over state.createDeps) whose selection rides the POST /tasks
- *     payload as `depends_on`;
+ *     payload as `depends_on`, plus the goal binding select
+ *     (renderCreateGoal over state.createGoalId — the TUI Ctrl+L
+ *     fresh-creation parity) riding it as `goal_id`;
  *   browserDom() — the real-DOM adapter (including the confirm-dialog
  *     layer of index.html, with the modal's focus discipline);
  *   askConfirm / confirmResolve — the client-side confirm gate over the
@@ -355,8 +357,12 @@
       // one collapses the others. createDeps: the dependency ids
       // picked BEFORE the POST /tasks (the form's local selection,
       // sent as the `depends_on` field and cleared on success/open).
+      // createGoalId: the goal binding picked before the POST (the
+      // TUI Ctrl+L parity — fresh creation only), sent as `goal_id`
+      // and cleared on success/open.
       view: "run",
       createDeps: [],
+      createGoalId: "",
     };
     if (mergeMod) { mergeMod.initMergeState(state); }
     if (settingsMod) { settingsMod.initSettingsState(state); }
@@ -640,9 +646,10 @@
   }
 
   function openCreate(state) {
-    // Every open starts the dependency selection from scratch: the
-    // panel is a fresh task, not a resumable draft.
+    // Every open starts the dependency selection and the goal binding
+    // from scratch: the panel is a fresh task, not a resumable draft.
     state.createDeps = [];
+    state.createGoalId = "";
     state.view = "create";
     return renderOverlays(state);
   }
@@ -2026,6 +2033,9 @@
     var depPickerSelectEl = document.getElementById("dep-picker-select");
     var createDepsListEl = document.getElementById("task-create-deps-list");
     var createDepAddEl = document.getElementById("task-create-dep-add");
+    // The create panel's goal binding select (the fresh new-task form's
+    // Ctrl+L parity — the id rides the POST /tasks payload).
+    var createGoalSelectEl = document.getElementById("task-create-goal-select");
     var confirmLayerEl = document.getElementById("confirm-layer");
     var confirmTextEl = document.getElementById("confirm-text");
     var confirmOkEl = document.getElementById("confirm-ok");
@@ -2282,6 +2292,42 @@
       }
     }
 
+    function renderCreateGoal(state) {
+      /* The create panel's goal binding (the TUI Ctrl+L parity — a
+       * goal can be picked only on the FRESH new-task form, never
+       * re-linked on an existing task): one select over the loaded
+       * sidebar goal tree, "(no goal)" first. Candidates mirror the
+       * TUI's GoalAssignPicker: every goal except ARCHIVED (a done
+       * goal stays pickable — creating a task under it re-opens the
+       * goal). The selection lives in state.createGoalId (set by the
+       * select's change listener, cleared on open/success); a re-render
+       * clamps it when the goal has disappeared from the tree. A
+       * missing select (the DOM shim of a scenario that does not
+       * exercise the panel) degrades to a no-op. */
+      if (!createGoalSelectEl) { return; }
+      while (createGoalSelectEl.children.length) {
+        createGoalSelectEl.removeChild(
+          createGoalSelectEl.children[createGoalSelectEl.children.length - 1]
+        );
+      }
+      var none = el("option", "", "(no goal)");
+      none.value = "";
+      createGoalSelectEl.appendChild(none);
+      flattenGoals(state.goals, []).forEach(function (g) {
+        if (g.status === "archived") { return; }
+        var opt = el("option", "", "#" + g.id + " " + (g.title || "(untitled)"));
+        opt.value = g.id;
+        createGoalSelectEl.appendChild(opt);
+      });
+      var chosen = state.createGoalId || "";
+      var ids = Array.prototype.map.call(createGoalSelectEl.children, function (o) {
+        return o.value;
+      });
+      if (chosen && ids.indexOf(chosen) < 0) { chosen = ""; }
+      createGoalSelectEl.value = chosen;
+      state.createGoalId = chosen;
+    }
+
     function goalRows(nodes, depth, out) {
       /* The display tree → flat rows with their nesting depth (the
        * same walk settings.js's flattenGoals does for the editable
@@ -2366,6 +2412,10 @@
       }
       goalsEl.appendChild(
         sideUtilRow("goal-util goal-add-row", "+ add goal", "goal-add"));
+      // The create panel's goal select mirrors the fresh tree too (a
+      // goals_changed frame must not leave a stale option list in the
+      // open form).
+      renderCreateGoal(state);
     }
 
     function renderPrinciples(state) {
@@ -2774,7 +2824,7 @@
 
     function flattenGoals(nodes, out) {
       (nodes || []).forEach(function (g) {
-        out.push({ id: g.id, title: g.title, type: g.type });
+        out.push({ id: g.id, title: g.title, type: g.type, status: g.status });
         flattenGoals(g.children, out);
       });
       return out;
@@ -3119,17 +3169,20 @@
       renderDepPicker: renderDepPicker,
       renderTaskSearch: renderTaskSearch,
       renderCreateDeps: renderCreateDeps,
+      renderCreateGoal: renderCreateGoal,
       renderCreate: function (state) {
         /* The create-task overlay: shown only while state.view is
          * "create" (the merge/settings renderers own the other views).
          * The sidebar entry button carries the .active state. The
          * panel's dependency picker re-renders with the overlay (the
-         * fresh open has cleared the selection). */
+         * fresh open has cleared the selection), the goal select with
+         * it (the fresh open has reset state.createGoalId). */
         if (createPanelEl) { createPanelEl.hidden = state.view !== "create"; }
         if (newOpenBtnEl) {
           newOpenBtnEl.className = state.view === "create" ? "active" : "";
         }
         renderCreateDeps(state);
+        renderCreateGoal(state);
       },
       renderMerge: function (state) {
         if (mergeAdapter) { mergeAdapter.renderMerge(state); }
@@ -3237,6 +3290,12 @@
         if (state.createDeps && state.createDeps.length) {
           fields.depends_on = state.createDeps.slice();
         }
+        // The pre-submit goal binding rides the POST too (the TUI's
+        // Ctrl+L parity: fresh creation only). "(no goal)" — the empty
+        // selection — sends nothing (the server defaults to no goal).
+        if (state.createGoalId) {
+          fields.goal_id = state.createGoalId;
+        }
         // The success path turns the main area into the created task's
         // run view: close the panel, select the task (the reducer
         // switches the timeline to its history + live stream and the
@@ -3250,6 +3309,7 @@
             if (textEl) { textEl.value = ""; }
             if (titleEl) { titleEl.value = ""; }
             state.createDeps = [];
+            state.createGoalId = "";
           }
         });
       });
@@ -3444,6 +3504,18 @@
           return d !== node.action.dep;
         });
         state.dom.renderCreateDeps(state);
+      });
+    }
+    // The create panel's goal binding: the select's current value is
+    // the pre-submit goal_id (the TUI Ctrl+L parity). The selection
+    // lives in state.createGoalId — the change listener mirrors it so
+    // the re-renders (goals_changed frames, panel re-opens) can clamp
+    // or reset it; the submit reads the state, "(no goal)" sends
+    // nothing.
+    var createGoalSel = document.getElementById("task-create-goal-select");
+    if (createGoalSel) {
+      createGoalSel.addEventListener("change", function () {
+        state.createGoalId = createGoalSel.value;
       });
     }
     // The sidebar's «Goals» section: read-only rows — a click routes

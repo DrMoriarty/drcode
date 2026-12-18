@@ -532,6 +532,8 @@ async def test_index_carries_the_create_panel_in_the_main_area(
         'id="task-text"',
         'id="task-title"',
         'id="task-kind"',
+        'id="task-create-goal"',
+        'id="task-create-goal-select"',
         'id="task-create"',
     ):
         assert marker in body, marker
@@ -1325,6 +1327,10 @@ const els = {
   "task-create-deps-list": new El("ul"),
   "task-create-dep-add": Object.assign(new El("select"), { value: "" }),
   "task-create-dep-add-btn": new El("button"),
+  // the create panel's goal binding (the TUI Ctrl+L parity — the
+  // pre-submit goal binding; rides the POST /tasks payload as goal_id)
+  "task-create-goal": new El("div"),
+  "task-create-goal-select": Object.assign(new El("select"), { value: "" }),
   // the task-search dialog (the magnifier button's modal over the
   // task list): the shell + close/backdrop, the results list, and the
   // filter controls the dialog hosts (the old inline filter ids)
@@ -1793,6 +1799,10 @@ process.stdout.write(JSON.stringify({
   deps: dump(els["task-deps-list"]),
   createDeps: dump(els["task-create-deps-list"]),
   createDepAddOptions: dump(els["task-create-dep-add"]).children,
+  createGoal: {
+    options: dump(els["task-create-goal-select"]).children.map((o) => o.value),
+    selected: els["task-create-goal-select"].value,
+  },
   todos: {
     visible: !els["todo-panel"].hidden,
     title: els["todo-title"].textContent,
@@ -1985,6 +1995,7 @@ process.stdout.write(JSON.stringify({
     todosTask: st.todosTask || null,
     todos: st.todos || [],
     createDeps: st.createDeps || [],
+    createGoalId: st.createGoalId || "",
     goals: st.goals || [],
     principles: st.principles || [],
     catsCollapsed: st.catsCollapsed || {},
@@ -4438,6 +4449,102 @@ async def test_create_panel_deps_ride_the_post_payload(tmp_path: Path) -> None:
     ]
     # The picker cleared on success (fresh open starts from scratch).
     assert dom["state"]["createDeps"] == []
+
+
+@requires_node
+async def test_create_panel_goal_rides_the_post_payload(tmp_path: Path) -> None:
+    # The create panel's goal binding (the TUI Ctrl+L parity — the goal
+    # is pickable only on the FRESH new-task form): the select mirrors
+    # the loaded sidebar goal tree minus the ARCHIVED goals (a done
+    # goal stays pickable — creating a task under it re-opens the goal),
+    # "(no goal)" first; the picked id rides the POST /tasks body as
+    # `goal_id` and the selection clears on success (and on re-open).
+    goals = [
+        goal_payload("g1", "Road"),
+        goal_payload("g2", "Done", status="done"),
+        goal_payload("g3", "Old", status="archived"),
+    ]
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/goals$", json_={"goals": goals}),
+            route(
+                "POST",
+                r"^/tasks$",
+                status=201,
+                json_={"task": task_summary_payload("t9", "With goal", goal_id="g2")},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"click": "task-new-open"},
+            {"filter": {"id": "task-create-goal-select", "value": "g2"}},
+            {"set": {"id": "task-text", "value": "do a thing"}},
+            {"submit": "task-form"},
+        ],
+    )
+    # The option list: "(no goal)" + the non-archived goals only.
+    assert dom["createGoal"]["options"] == ["", "g1", "g2"]
+    assert dom["createGoal"]["selected"] == "g2"
+    create_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert create_calls == [
+        {
+            "method": "POST",
+            "path": "/tasks",
+            "body": {"text": "do a thing", "kind": "feature", "goal_id": "g2"},
+        }
+    ]
+    # The binding cleared on success (fresh open starts from scratch).
+    assert dom["state"]["createGoalId"] == ""
+    # A re-open of the panel keeps the "(no goal)" default selected.
+    dom = run_webui(
+        tmp_path,
+        routes=[route("GET", r"^/goals$", json_={"goals": goals})],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"click": "task-new-open"},
+            {"filter": {"id": "task-create-goal-select", "value": "g1"}},
+            {"click": "task-create-close"},
+            {"click": "task-new-open"},
+        ],
+    )
+    assert dom["state"]["createGoalId"] == ""
+    assert dom["createGoal"]["selected"] == ""
+
+
+@requires_node
+async def test_create_submit_without_goal_sends_no_goal_id(tmp_path: Path) -> None:
+    # "(no goal)" — the default empty selection — sends NO goal_id field
+    # at all (the server defaults to an unbound task), same discipline
+    # as the empty depends_on selection.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks$",
+                status=201,
+                json_={"task": task_summary_payload("t9", title="New")},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"click": "task-new-open"},
+            {"set": {"id": "task-text", "value": "do a thing"}},
+            {"submit": "task-form"},
+        ],
+    )
+    create_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert create_calls == [
+        {
+            "method": "POST",
+            "path": "/tasks",
+            "body": {"text": "do a thing", "kind": "feature"},
+        }
+    ]
+    assert "goal_id" not in create_calls[0]["body"]
 
 
 @requires_node

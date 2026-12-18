@@ -159,13 +159,15 @@
 
   /* The three ProjectSettings tabs: id → draft key (dotted for the
    * nested git_policy), kind → the value codec. Two-valued enum fields
-   * (task_isolation off/worktree, code_index_mode off/on) use kind
-   * "boolenum" with def.on — the on-side enum string — rendering as a
-   * CHECKBOX: checked ⇔ def.on, unchecked ⇔ the server's "off"; the
-   * draft keeps the server's string shape, so the PATCH body is the
-   * plain enum either way. The models tab, the skills editor and the
-   * goal/principle editors render dynamically (see the renderers) —
-   * they are not part of this table. */
+   * (task_isolation off/worktree, code_index_mode off/on, task_sizer
+   * off/on) use kind "boolenum" with def.on — the on-side enum string —
+   * rendering as a CHECKBOX: checked ⇔ def.on, unchecked ⇔ the server's
+   * "off"; the draft keeps the server's string shape, so the PATCH body
+   * is the plain enum either way. The project tab mirrors the TUI's
+   * Project-environment dialog, the agents tab the Agent-runtime one
+   * (tui/task_settings_dialog.py). The models tab, the skills editor
+   * and the goal/principle editors render dynamically (see the
+   * renderers) — they are not part of this table. */
   var TAB_FIELDS = {
     project: [
       { id: "set-completed_retention", key: "completed_retention", kind: "text" },
@@ -173,10 +175,18 @@
       { id: "set-gp-tester", key: "git_policy.tester", kind: "text" },
       { id: "set-gp-research", key: "git_policy.research", kind: "text" },
       { id: "set-task_isolation", key: "task_isolation", kind: "boolenum", on: "worktree" },
+      { id: "set-isolation_start_branch", key: "isolation_start_branch", kind: "text" },
+      { id: "set-parallel_tasks", key: "parallel_tasks", kind: "num" },
+      { id: "set-parallel_testers", key: "parallel_testers", kind: "num" },
+      { id: "set-worktree_removal", key: "worktree_removal", kind: "text" },
+      { id: "set-worktree_snapshot", key: "worktree_snapshot", kind: "text" },
+      { id: "set-keep_awake", key: "keep_awake", kind: "bool" },
+      { id: "set-mcp_enabled", key: "mcp_enabled", kind: "bool" },
+      { id: "set-hard_sandbox", key: "hard_sandbox", kind: "bool" },
+      { id: "set-principles_mode", key: "principles_mode", kind: "text" },
       { id: "set-agent_creates_drafts", key: "agent_creates_drafts", kind: "bool" },
       { id: "set-generate_task_titles", key: "generate_task_titles", kind: "bool" },
       { id: "set-max_dev_rounds", key: "max_dev_rounds", kind: "num" },
-      { id: "set-parallel_tasks", key: "parallel_tasks", kind: "num" },
       { id: "set-esc_abort", key: "esc_abort", kind: "text" },
     ],
     agents: [
@@ -185,8 +195,18 @@
       { id: "set-web_fetch_mode", key: "web_fetch_mode", kind: "text" },
       { id: "set-web_fetch_allow_hosts", key: "web_fetch_allow_hosts", kind: "hosts" },
       { id: "set-web_fetch_block_hosts", key: "web_fetch_block_hosts", kind: "hosts" },
+      { id: "set-local_network_allow", key: "local_network_allow", kind: "hosts" },
       { id: "set-code_index_mode", key: "code_index_mode", kind: "boolenum", on: "on" },
-      { id: "set-principles_mode", key: "principles_mode", kind: "text" },
+      { id: "set-eviction_hint", key: "eviction_hint", kind: "bool" },
+      { id: "set-auto_context_unloading", key: "auto_context_unloading", kind: "bool" },
+      { id: "set-todo_tail", key: "todo_tail", kind: "bool" },
+      { id: "set-background_compaction", key: "background_compaction", kind: "bool" },
+      { id: "set-thinking_keep_recent_turns", key: "thinking_keep_recent_turns", kind: "num" },
+      { id: "set-compaction_resume_min_tokens", key: "compaction_resume_min_tokens", kind: "num" },
+      { id: "set-stall_nudge", key: "stall_nudge", kind: "text" },
+      { id: "set-tool_batch_limit", key: "tool_batch_limit", kind: "num" },
+      { id: "set-task_sizer", key: "task_sizer", kind: "boolenum", on: "on" },
+      { id: "set-redact_secrets_on_completion", key: "redact_secrets_on_completion", kind: "bool" },
     ],
     github: [
       { id: "set-github_enabled", key: "github_enabled", kind: "bool" },
@@ -246,6 +266,18 @@
         .filter(function (s) { return !!s; });
     }
     return String(v == null ? "" : v);
+  }
+
+  /* The int fields' codec: the numeric value when the input parses
+   * (the strict before-validators — tool_batch_limit's offered-options
+   * guard, the compaction/thinking coercion — reject strings, so a
+   * select/number field must travel as a NUMBER, not "16"), the raw
+   * string otherwise (an empty/cleared input stays "" — canon maps it
+   * to null, the unchanged marker). */
+  function numDraft(raw) {
+    if (raw === "" || raw == null) { return ""; }
+    var n = Number(raw);
+    return isNaN(n) ? raw : n;
   }
 
   function eq(a, b) {
@@ -1101,6 +1133,7 @@
       draftSet(s.draft, def,
         def.kind === "bool" ? !!elNode.checked
           : def.kind === "boolenum" ? (elNode.checked ? def.on : "off")
+          : def.kind === "num" ? numDraft(elNode.value)
           : elNode.value);
       // The immediate highlight: toggled right here, so returning a
       // field to its original value clears the class without waiting

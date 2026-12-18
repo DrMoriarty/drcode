@@ -343,14 +343,46 @@
         </select></label>
       <label class="set-row"><span>task isolation · worktree</span>
         <input id="set-task_isolation" type="checkbox"></label>
+      <label class="set-row"><span>isolation start branch</span>
+        <input id="set-isolation_start_branch" placeholder="(auto — HEAD)"></label>
+      <label class="set-row"><span>parallel tasks</span>
+        <input id="set-parallel_tasks" type="number" min="1"></label>
+      <label class="set-row"><span>parallel testers</span>
+        <select id="set-parallel_testers">
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+        </select></label>
+      <label class="set-row"><span>worktree removal</span>
+        <select id="set-worktree_removal">
+          <option value="on_delete">on task deletion</option>
+          <option value="on_completion">on task completion</option>
+          <option value="never">never</option>
+        </select></label>
+      <label class="set-row"><span>worktree snapshot</span>
+        <select id="set-worktree_snapshot">
+          <option value="always">always</option>
+          <option value="only-if-no-commits">only if no commits</option>
+          <option value="never">never</option>
+        </select></label>
+      <label class="set-row"><span>keep computer awake</span>
+        <input id="set-keep_awake" type="checkbox"></label>
+      <label class="set-row"><span>MCP server</span>
+        <input id="set-mcp_enabled" type="checkbox"></label>
+      <label class="set-row"><span>hard sandbox</span>
+        <input id="set-hard_sandbox" type="checkbox"></label>
+      <label class="set-row"><span>principles digest</span>
+        <select id="set-principles_mode">
+          <option value="auto">auto</option>
+          <option value="on">on</option>
+          <option value="off">off</option>
+        </select></label>
       <label class="set-row"><span>agent creates drafts</span>
         <input id="set-agent_creates_drafts" type="checkbox"></label>
       <label class="set-row"><span>generate task titles</span>
         <input id="set-generate_task_titles" type="checkbox"></label>
       <label class="set-row"><span>max dev rounds</span>
         <input id="set-max_dev_rounds" type="number" min="1"></label>
-      <label class="set-row"><span>parallel tasks</span>
-        <input id="set-parallel_tasks" type="number" min="1"></label>
       <label class="set-row"><span>esc abort</span>
         <select id="set-esc_abort">
           <option value="double_press">double press</option>
@@ -373,14 +405,40 @@
         <input id="set-web_fetch_allow_hosts" placeholder="host1, host2"></label>
       <label class="set-row"><span>web fetch · block hosts</span>
         <input id="set-web_fetch_block_hosts" placeholder="host1, host2"></label>
+      <label class="set-row"><span>local networks allow</span>
+        <input id="set-local_network_allow" placeholder="orb.local, 192.168.97.0/24"></label>
       <label class="set-row"><span>code index</span>
         <input id="set-code_index_mode" type="checkbox"></label>
-      <label class="set-row"><span>principles mode</span>
-        <select id="set-principles_mode">
-          <option value="auto">auto</option>
-          <option value="on">on</option>
-          <option value="off">off</option>
+      <label class="set-row"><span>context eviction hint</span>
+        <input id="set-eviction_hint" type="checkbox"></label>
+      <label class="set-row"><span>auto context unloading</span>
+        <input id="set-auto_context_unloading" type="checkbox"></label>
+      <label class="set-row"><span>live todo tail</span>
+        <input id="set-todo_tail" type="checkbox"></label>
+      <label class="set-row"><span>background compaction</span>
+        <input id="set-background_compaction" type="checkbox"></label>
+      <label class="set-row"><span>thinking window (turns)</span>
+        <input id="set-thinking_keep_recent_turns" type="number" min="0" placeholder="0 = off"></label>
+      <label class="set-row"><span>pre-run compaction threshold</span>
+        <input id="set-compaction_resume_min_tokens" type="number" min="0" placeholder="0 = off"></label>
+      <label class="set-row"><span>nudge stalled agent after</span>
+        <select id="set-stall_nudge">
+          <option value="15">15 min</option>
+          <option value="30">30 min</option>
+          <option value="60">1 hour</option>
+          <option value="120">2 hours</option>
+          <option value="never">never</option>
         </select></label>
+      <label class="set-row"><span>tool calls per response</span>
+        <select id="set-tool_batch_limit">
+          <option value="8">8</option>
+          <option value="16">16</option>
+          <option value="32">32</option>
+        </select></label>
+      <label class="set-row"><span>task sizer</span>
+        <input id="set-task_sizer" type="checkbox"></label>
+      <label class="set-row"><span>redact secrets on completion</span>
+        <input id="set-redact_secrets_on_completion" type="checkbox"></label>
       <div class="set-row set-block"><span>skills (enabled per role)</span>
         <ul id="settings-skills" aria-label="enabled skills"></ul>
         <div class="dep-add-row">

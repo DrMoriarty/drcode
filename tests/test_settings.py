@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from drcode.server.settings_api import apply_settings_patch, mask_settings
 from drcode.settings import (
     RETENTION_OPTIONS,
     STALL_NUDGE_OPTIONS,
@@ -890,3 +891,135 @@ def test_local_network_allow_non_list_becomes_empty(project_root: Path) -> None:
     loaded = ProjectSettingsStore(project_root).load()
     assert loaded.stall_nudge is StallNudge.HOUR_2
     assert loaded.local_network_allow == []
+
+
+# -- the web settings surface (GET/PATCH /settings round-trips) --------------
+#
+# The REST handlers of server/settings_api.py are thin over these two
+# functions: GET is `mask_settings(live)`, PATCH is
+# `apply_settings_patch(live, patch)` + a save. A round-trip here is
+# therefore the exact GET→PATCH→GET semantics the web client exercises.
+
+#: Every field the settings web surface gained with the TUI-parity wave
+#: (environment cluster + agent-runtime cluster): (field, PATCH value,
+#: the value the next GET must carry).
+WEB_SURFACE_FIELDS: list[tuple[str, object, object]] = [
+    # -- environment (the TUI Project-environment dialog) -------------------
+    ("parallel_testers", 3, 3),
+    ("worktree_removal", "on_completion", WorktreeRemoval.ON_COMPLETION),
+    ("worktree_snapshot", "never", WorktreeSnapshot.NEVER),
+    ("isolation_start_branch", "main", "main"),
+    ("keep_awake", False, False),
+    ("mcp_enabled", True, True),
+    ("hard_sandbox", True, True),
+    ("principles_mode", "on", "on"),
+    # -- agent runtime (the TUI Agent-runtime dialog) -----------------------
+    ("local_network_allow", ["orb.local", "192.168.97.0/24"],
+     ["orb.local", "192.168.97.0/24"]),
+    ("eviction_hint", True, True),
+    ("auto_context_unloading", True, True),
+    ("todo_tail", True, True),
+    ("background_compaction", True, True),
+    ("thinking_keep_recent_turns", 12, 12),
+    ("compaction_resume_min_tokens", 25000, 25000),
+    ("stall_nudge", "60", "60"),
+    ("tool_batch_limit", 16, 16),
+    ("task_sizer", "on", "on"),
+    ("redact_secrets_on_completion", False, False),
+]
+
+
+@pytest.mark.parametrize(("field", "value", "expected"), WEB_SURFACE_FIELDS)
+def test_web_patch_get_round_trip_preserves_value(
+    field: str, value: object, expected: object
+) -> None:
+    """PATCH → GET → PATCH → GET: every newly surfaced field survives the
+    masked-dump round-trip the web client performs (its save echoes the
+    fresh GET dump as the next seed)."""
+    live = ProjectSettings()
+    apply_settings_patch(live, {field: value})
+    first = mask_settings(live)
+    assert first[field] == expected
+    # The echo path: a client PATCHes the value it just read back.
+    live2 = ProjectSettings()
+    apply_settings_patch(live2, {field: first[field]})
+    assert mask_settings(live2)[field] == expected
+
+
+def test_web_patch_degrades_junk_field_not_the_rest() -> None:
+    """The degrade-validators fire per field on a PATCH: junk in one
+    field lands on that field's default (the same rule a hand-edited
+    settings.json follows) and never resets the OTHER fields — the
+    0c5910b6 discipline over the REST surface."""
+    live = ProjectSettings()
+    apply_settings_patch(live, {"stall_nudge": "120", "keep_awake": False})
+    apply_settings_patch(live, {"tool_batch_limit": "banana"})
+    assert live.tool_batch_limit == 8  # the default, not a crash
+    assert live.stall_nudge is StallNudge.HOUR_2  # neighbours untouched
+    assert live.keep_awake is False
+    apply_settings_patch(live, {"thinking_keep_recent_turns": "x"})
+    assert live.thinking_keep_recent_turns == 0
+    assert live.stall_nudge is StallNudge.HOUR_2
+
+
+def test_web_patch_unknown_field_is_refused_nothing_written() -> None:
+    """A typo'd field name is a 400-shaped ValueError and the live
+    settings stay byte-identical (the patch validates as a whole before
+    anything is assigned)."""
+    live = ProjectSettings()
+    before = live.model_dump()
+    with pytest.raises(ValueError, match="unknown settings field"):
+        apply_settings_patch(live, {"paralel_tasks": 3})
+    assert live.model_dump() == before
+
+
+def test_web_patch_junk_enum_is_refused_nothing_written() -> None:
+    """A value no validator accepts (a junk enum string) raises — and the
+    live object keeps its previous state (the PATCH validates before it
+    assigns)."""
+    live = ProjectSettings()
+    apply_settings_patch(live, {"keep_awake": False})
+    with pytest.raises(ValueError, match="invalid settings update"):
+        apply_settings_patch(live, {"stall_nudge": "banana"})
+    assert live.keep_awake is False
+
+
+def test_store_web_surface_fields_roundtrip(project_root: Path) -> None:
+    """The whole newly surfaced cluster survives the atomic store write
+    (the PATCH handler's save path)."""
+    settings = ProjectSettings(
+        parallel_testers=2,
+        worktree_removal=WorktreeRemoval.ON_COMPLETION,
+        worktree_snapshot=WorktreeSnapshot.NEVER,
+        isolation_start_branch="main",
+        keep_awake=False,
+        mcp_enabled=True,
+        hard_sandbox=True,
+        local_network_allow=["192.168.97.0/24", "orb.local"],
+        eviction_hint=True,
+        auto_context_unloading=True,
+        todo_tail=True,
+        background_compaction=True,
+        thinking_keep_recent_turns=6,
+        compaction_resume_min_tokens=30000,
+        stall_nudge=StallNudge.NEVER,
+        tool_batch_limit=32,
+    )
+    ProjectSettingsStore(project_root).save(settings)
+    loaded = ProjectSettingsStore(project_root).load()
+    assert loaded.parallel_testers == 2
+    assert loaded.worktree_removal is WorktreeRemoval.ON_COMPLETION
+    assert loaded.worktree_snapshot is WorktreeSnapshot.NEVER
+    assert loaded.isolation_start_branch == "main"
+    assert loaded.keep_awake is False
+    assert loaded.mcp_enabled is True
+    assert loaded.hard_sandbox is True
+    assert loaded.local_network_allow == ["192.168.97.0/24", "orb.local"]
+    assert loaded.eviction_hint is True
+    assert loaded.auto_context_unloading is True
+    assert loaded.todo_tail is True
+    assert loaded.background_compaction is True
+    assert loaded.thinking_keep_recent_turns == 6
+    assert loaded.compaction_resume_min_tokens == 30000
+    assert loaded.stall_nudge is StallNudge.NEVER
+    assert loaded.tool_batch_limit == 32

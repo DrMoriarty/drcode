@@ -1509,6 +1509,15 @@ const els = {
   "set-max_dev_rounds": Object.assign(new El("input"), { value: "" }),
   "set-parallel_tasks": Object.assign(new El("input"), { value: "" }),
   "set-esc_abort": Object.assign(new El("select"), { value: "" }),
+  // the environment cluster (the TUI Project-environment parity)
+  "set-isolation_start_branch": Object.assign(new El("input"), { value: "" }),
+  "set-parallel_testers": Object.assign(new El("select"), { value: "" }),
+  "set-worktree_removal": Object.assign(new El("select"), { value: "" }),
+  "set-worktree_snapshot": Object.assign(new El("select"), { value: "" }),
+  "set-keep_awake": Object.assign(new El("input"), { checked: false }),
+  "set-mcp_enabled": Object.assign(new El("input"), { checked: false }),
+  "set-hard_sandbox": Object.assign(new El("input"), { checked: false }),
+  "set-principles_mode": Object.assign(new El("select"), { value: "" }),
   "settings-save": new El("button"),
   "settings-apply": new El("button"),
   "set-subagents_coder": Object.assign(new El("input"), { value: "" }),
@@ -1517,7 +1526,18 @@ const els = {
   "set-web_fetch_allow_hosts": Object.assign(new El("input"), { value: "" }),
   "set-web_fetch_block_hosts": Object.assign(new El("input"), { value: "" }),
   "set-code_index_mode": Object.assign(new El("input"), { checked: false }),
-  "set-principles_mode": Object.assign(new El("select"), { value: "" }),
+  // the runtime cluster (the TUI Agent-runtime parity)
+  "set-local_network_allow": Object.assign(new El("input"), { value: "" }),
+  "set-eviction_hint": Object.assign(new El("input"), { checked: false }),
+  "set-auto_context_unloading": Object.assign(new El("input"), { checked: false }),
+  "set-todo_tail": Object.assign(new El("input"), { checked: false }),
+  "set-background_compaction": Object.assign(new El("input"), { checked: false }),
+  "set-thinking_keep_recent_turns": Object.assign(new El("input"), { value: "" }),
+  "set-compaction_resume_min_tokens": Object.assign(new El("input"), { value: "" }),
+  "set-stall_nudge": Object.assign(new El("select"), { value: "" }),
+  "set-tool_batch_limit": Object.assign(new El("select"), { value: "" }),
+  "set-task_sizer": Object.assign(new El("input"), { checked: false }),
+  "set-redact_secrets_on_completion": Object.assign(new El("input"), { checked: false }),
   "settings-skills": new El("ul"),
   // the skills editor's .set-block wrapper (the served markup's parent
   // of #settings-skills — renderSkills toggles the block's dirty class
@@ -1603,9 +1623,19 @@ const SETTINGS_FIELD_IDS = [
   "set-generate_task_titles", "set-max_dev_rounds", "set-parallel_tasks",
   "set-esc_abort", "set-subagents_coder", "set-subagents_researcher",
   "set-web_fetch_mode", "set-web_fetch_allow_hosts",
-  "set-web_fetch_block_hosts", "set-code_index_mode", "set-principles_mode",
+  "set-web_fetch_block_hosts", "set-code_index_mode",
   "set-github_enabled", "set-github_token", "set-github_repo",
   "set-github_sync_interval", "set-notifications_enabled", "set-ntfy_topic",
+  // the environment cluster (the TUI Project-environment parity)
+  "set-isolation_start_branch", "set-parallel_testers",
+  "set-worktree_removal", "set-worktree_snapshot", "set-keep_awake",
+  "set-mcp_enabled", "set-hard_sandbox", "set-principles_mode",
+  // the runtime cluster (the TUI Agent-runtime parity)
+  "set-local_network_allow", "set-eviction_hint",
+  "set-auto_context_unloading", "set-todo_tail", "set-background_compaction",
+  "set-thinking_keep_recent_turns", "set-compaction_resume_min_tokens",
+  "set-stall_nudge", "set-tool_batch_limit", "set-task_sizer",
+  "set-redact_secrets_on_completion",
 ];
 
 const app = require(process.argv[2]);
@@ -7550,6 +7580,24 @@ def settings_payload(**over: Any) -> dict[str, Any]:
         "web_fetch_block_hosts": [],
         "code_index_mode": "off",
         "principles_mode": "auto",
+        "isolation_start_branch": "",
+        "parallel_testers": 1,
+        "worktree_removal": "on_delete",
+        "worktree_snapshot": "only-if-no-commits",
+        "keep_awake": True,
+        "mcp_enabled": False,
+        "hard_sandbox": False,
+        "local_network_allow": [],
+        "eviction_hint": False,
+        "auto_context_unloading": False,
+        "todo_tail": False,
+        "background_compaction": False,
+        "thinking_keep_recent_turns": 0,
+        "compaction_resume_min_tokens": 0,
+        "stall_nudge": "30",
+        "tool_batch_limit": 8,
+        "task_sizer": "off",
+        "redact_secrets_on_completion": True,
         "skills_enabled": {"coder": ["review"]},
         "github_enabled": False,
         "github_token": "secret-token",
@@ -8254,6 +8302,115 @@ async def test_settings_boolenum_checkboxes_patch_enum_strings(tmp_path: Path) -
         + [route("PATCH", r"^/settings$", json_=settings_payload())],
     )
     assert calls_to(dom, "PATCH", r"^/settings$") == []
+
+
+async def test_settings_environment_fields_patch(tmp_path: Path) -> None:
+    """The environment cluster (the TUI Project-environment parity) in
+    the project tab: the new selects/checkboxes patch the server's exact
+    vocabulary — the int field travels as a NUMBER (the strict
+    before-validators refuse strings), the enums as their stored
+    strings, the toggles as booleans."""
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"set": {"id": "set-parallel_testers", "value": "3"}},
+            {"set": {"id": "set-worktree_removal", "value": "on_completion"}},
+            {"set": {"id": "set-worktree_snapshot", "value": "never"}},
+            {"set": {"id": "set-isolation_start_branch", "value": "main"}},
+            {"check": {"id": "set-keep_awake", "on": False}},
+            {"check": {"id": "set-mcp_enabled", "on": True}},
+            {"check": {"id": "set-hard_sandbox", "on": True}},
+            {"set": {"id": "set-principles_mode", "value": "on"}},
+            {"click": "settings-save"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    patches = calls_to(dom, "PATCH", r"^/settings$")
+    assert len(patches) == 1
+    assert patches[0]["body"] == {
+        "parallel_testers": 3,
+        "worktree_removal": "on_completion",
+        "worktree_snapshot": "never",
+        "isolation_start_branch": "main",
+        "keep_awake": False,
+        "mcp_enabled": True,
+        "hard_sandbox": True,
+        "principles_mode": "on",
+    }
+
+
+async def test_settings_runtime_fields_patch(tmp_path: Path) -> None:
+    """The runtime cluster (the TUI Agent-runtime parity) in the agents
+    tab: nudge/batch selects, the local-network allow list (comma text →
+    array), the context-management toggles, the two numeric thresholds
+    and the sizer/redact pair — one PATCH with every changed field."""
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"set": {"id": "set-stall_nudge", "value": "60"}},
+            {"set": {"id": "set-tool_batch_limit", "value": "16"}},
+            {"set": {
+                "id": "set-local_network_allow",
+                "value": "orb.local, 192.168.97.0/24",
+            }},
+            {"check": {"id": "set-task_sizer", "on": True}},
+            {"check": {"id": "set-eviction_hint", "on": True}},
+            {"check": {"id": "set-auto_context_unloading", "on": True}},
+            {"check": {"id": "set-todo_tail", "on": True}},
+            {"check": {"id": "set-background_compaction", "on": True}},
+            {"set": {"id": "set-thinking_keep_recent_turns", "value": "12"}},
+            {"set": {"id": "set-compaction_resume_min_tokens", "value": "25000"}},
+            {"check": {"id": "set-redact_secrets_on_completion", "on": False}},
+            {"click": "settings-save"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    patch = calls_to(dom, "PATCH", r"^/settings$")[0]["body"]
+    assert patch == {
+        "stall_nudge": "60",
+        # a NUMBER: tool_batch_limit's before-validator degrades a string
+        # to the default — the select value must never travel as "16"
+        "tool_batch_limit": 16,
+        # the hosts codec keeps the raw comma text (the same shape the
+        # web-fetch lists travel in; the server's before-validator
+        # normalizes it)
+        "local_network_allow": "orb.local, 192.168.97.0/24",
+        "task_sizer": "on",
+        "eviction_hint": True,
+        "auto_context_unloading": True,
+        "todo_tail": True,
+        "background_compaction": True,
+        "thinking_keep_recent_turns": 12,
+        "compaction_resume_min_tokens": 25000,
+        "redact_secrets_on_completion": False,
+    }
+
+
+async def test_settings_new_fields_render_the_dump(tmp_path: Path) -> None:
+    """The new environment/runtime controls are filled FROM the GET dump
+    (the same seed path as the older fields) — defaults included."""
+    dom = run_webui(tmp_path, sequence=OPEN_SEQ, routes=settings_routes())
+    f = dom["settings"]["fields"]
+    assert f["set-parallel_testers"]["value"] == "1"
+    assert f["set-worktree_removal"]["value"] == "on_delete"
+    assert f["set-worktree_snapshot"]["value"] == "only-if-no-commits"
+    assert f["set-isolation_start_branch"]["value"] == ""
+    assert f["set-keep_awake"]["checked"] is True
+    assert f["set-mcp_enabled"]["checked"] is False
+    assert f["set-hard_sandbox"]["checked"] is False
+    assert f["set-principles_mode"]["value"] == "auto"
+    assert f["set-stall_nudge"]["value"] == "30"
+    assert f["set-tool_batch_limit"]["value"] == "8"
+    assert f["set-task_sizer"]["checked"] is False
+    assert f["set-eviction_hint"]["checked"] is False
+    assert f["set-thinking_keep_recent_turns"]["value"] == "0"
+    assert f["set-compaction_resume_min_tokens"]["value"] == "0"
+    assert f["set-redact_secrets_on_completion"]["checked"] is True
 
 
 async def test_settings_masked_secret_is_never_sent_back(tmp_path: Path) -> None:
@@ -9472,6 +9629,15 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'id="set-completed_retention"',
         'id="set-verification"',
         'id="set-gp-tester"',
+        # the environment cluster (the TUI Project-environment parity)
+        'id="set-isolation_start_branch"',
+        '<select id="set-parallel_testers">',
+        '<select id="set-worktree_removal">',
+        '<select id="set-worktree_snapshot">',
+        'id="set-keep_awake"',
+        'id="set-mcp_enabled"',
+        'id="set-hard_sandbox"',
+        '<select id="set-principles_mode">',
         # the two-valued enums render as checkboxes (checked = the
         # on-value: worktree / on)
         'id="set-task_isolation" type="checkbox"',
@@ -9481,7 +9647,18 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         # the multi-valued enums STAY selects
         '<select id="set-web_fetch_mode">',
         'id="set-code_index_mode" type="checkbox"',
-        '<select id="set-principles_mode">',
+        # the runtime cluster (the TUI Agent-runtime parity)
+        'id="set-local_network_allow"',
+        'id="set-eviction_hint"',
+        'id="set-auto_context_unloading"',
+        'id="set-todo_tail"',
+        'id="set-background_compaction"',
+        'id="set-thinking_keep_recent_turns"',
+        'id="set-compaction_resume_min_tokens"',
+        '<select id="set-stall_nudge">',
+        '<select id="set-tool_batch_limit">',
+        'id="set-task_sizer"',
+        'id="set-redact_secrets_on_completion"',
         'id="settings-skills"',
         # github / notifications
         'id="set-github_enabled"',

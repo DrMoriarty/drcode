@@ -67,7 +67,9 @@
          TOOLBAR (#task-toolbar: input / hold / merge / cancel / mark
          done / re-type — each hidden unless the task's current status
          allows it) rides right of the chips; the context counter is a
-         BUTTON pinned to the RIGHT edge of the strip — the click opens
+         BUTTON pinned to the RIGHT edge of the strip (its own
+         margin-left:auto — independent of the toolbar and of every
+         chip, visible or hidden) — the click opens
          the per-agent context modal (#ctx-modal); the goal chip carries
          the assign/change button (#th-goal-btn → #goal-picker). The
          strip also hosts the selected task's dependency editor
@@ -102,6 +104,11 @@
         <button id="th-dep-add-btn" class="th-btn" type="button"
                 title="add a dependency">dep+</button>
       </span>
+      <!-- The USD cost indicator is part of the MAIN info-chip run:
+           it follows the goals and the dependencies, before the action
+           toolbar (it is a datum, not an action and not the right-edge
+           overlay). -->
+      <span id="th-cost" class="th-chip th-dim"></span>
       <!-- The selected task's ACTION TOOLBAR: the context-dependent ops
            that used to live as per-row buttons in the sidebar (.task-ops)
            and in the bottom ops panel, gathered in
@@ -119,8 +126,8 @@
            mark done — every status except completed/cancelled;
            retype    — queued / hold / draft (the statuses set_kind
                        accepts).
-           The cost chip (#th-cost) closes the strip as the last
-           visible element. -->
+           The context counter (#th-ctx) stays OUTSIDE the chip run:
+           right-pinned, always the last visible element. -->
       <span id="task-toolbar" class="th-toolbar" aria-label="selected task actions">
         <button id="tb-hold" class="th-btn tb-btn" type="button"
                 title="hold / resume">hold</button>
@@ -143,7 +150,6 @@
       </span>
       <button id="th-ctx" class="th-chip th-btn" type="button"
               title="context breakdown (≈ per-agent)">ctx</button>
-      <span id="th-cost" class="th-chip th-dim"></span>
     </div>
     <!-- The selected task's todo checklist lives in the MAIN area, as a
          horizontal block BETWEEN the history timeline (#main-row) and

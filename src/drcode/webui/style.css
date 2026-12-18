@@ -1031,14 +1031,14 @@ body.drc-strip-live #app {
   cursor: pointer;
 }
 
-/* The ACTION TOOLBAR rides the strip's right end (the auto margin the
- * context counter used to carry): info chips fill left→right, then the
- * context-dependent ops, then #th-ctx at the far edge. Every button
- * hides itself (the [hidden] rule) when the task's current status does
- * not allow the action; the whole group collapses to zero width when
- * nothing is applicable. */
+/* The ACTION TOOLBAR rides at the strip's right end, just LEFT of the
+ * right-pinned #th-ctx: info chips fill left→right (the USD cost chip
+ * closes the run, right after the goals and the dependencies), then
+ * the context-dependent ops, then #th-ctx at the far edge. Every
+ * button hides itself (the [hidden] rule) when the task's current
+ * status does not allow the action; the whole group collapses to zero
+ * width when nothing is applicable. */
 #task-toolbar {
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
@@ -1074,14 +1074,19 @@ body.drc-strip-live #app {
   border-color: var(--error);
 }
 
-/* The context counter follows the toolbar at the far edge. It must
- * NEVER compress: flex-shrink 0 keeps the chip out of the flex
- * shrink-off and min-width: max-content forbids rendering the button
- * narrower than its label ("🧠 123k"), so the fill number stays fully
- * visible at any window width. When the strip overflows, the flexible
- * .th-title absorbs the pressure first (flex-shrink 1 + ellipsis),
- * never this chip. */
+/* The context counter is pinned to the RIGHT edge of the strip by its
+ * OWN margin-left:auto — independent of every other header element:
+ * when the toolbar is visible it sits flush right next to the counter
+ * (the toolbar's auto margin is gone, so no free space is split), and
+ * when the toolbar (or anything else) hides, the counter alone keeps
+ * the right corner. It must NEVER compress: flex-shrink 0 keeps the
+ * chip out of the flex shrink-off and min-width: max-content forbids
+ * rendering the button narrower than its label ("🧠 123k"), so the
+ * fill number stays fully visible at any window width. When the strip
+ * overflows, the flexible .th-title absorbs the pressure first
+ * (flex-shrink 1 + ellipsis), never this chip. */
 #th-ctx {
+  margin-left: auto;
   flex: 0 0 auto;
   flex-shrink: 0;
   min-width: max-content;

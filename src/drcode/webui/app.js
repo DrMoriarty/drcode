@@ -53,7 +53,9 @@
  *     [status/kind], markers, date, first-prompt snippet), a row click
  *     selects the task and closes the dialog; closing ALSO clears the
  *     active filters — a closed dialog never leaves the sidebar
- *     silently filtered (the old inline filter block is gone);
+ *     silently filtered (the old inline filter block is gone). The
+ *     dialog sits in the document-level Escape ladder (wireForms):
+ *     Escape closes it exactly like the × button;
  *   restClient(transport) + loadTasks / createTask / sendInput /
  *     setHold / cancelTask / markDone / setKind / setDeps (+ the
  *     addDep / removeDep wrappers computing the FULL depends_on array
@@ -3537,22 +3539,42 @@
     }
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
-        // The Escape ladder: the topmost modal wins (context modal →
-        // goal picker → dep picker → the confirm dialog).
-        if (state.ctxModal && state.ctxModal.open) {
-          closeCtxModal(state);
+        // The Escape ladder: the topmost modal wins — the rungs follow
+        // the served markup's stacking order (all .modal layers share
+        // one z-index, so the later #confirm-layer sits above the
+        // #task-search-modal, which sits above the dep/goal/ctx pickers,
+        // which sit above the settings panel). Every rung is the
+        // modal's own cancel semantics (the ×/Cancel button): the
+        // search dialog closes AND resets its filters (closeTaskSearch),
+        // the settings modal closes WITHOUT saving (closeSettings —
+        // the drafts are discarded, a re-open re-seeds them from the
+        // fresh GET dump).
+        if (state.confirm) {
+          confirmResolve(state, rest, false);
           return;
         }
-        if (state.goalPicker && state.goalPicker.open) {
-          closeGoalPicker(state);
+        if (state.taskSearch && state.taskSearch.open) {
+          closeTaskSearch(state, rest);
           return;
         }
         if (state.depPicker && state.depPicker.open) {
           closeDepPicker(state);
           return;
         }
-        if (!state.confirm) { return; }
-        confirmResolve(state, rest, false);
+        if (state.goalPicker && state.goalPicker.open) {
+          closeGoalPicker(state);
+          return;
+        }
+        if (state.ctxModal && state.ctxModal.open) {
+          closeCtxModal(state);
+          return;
+        }
+        // The settings modal is the bottommost overlay layer (the first
+        // .modal-box of the served markup), so it sits last in the
+        // ladder: with any other modal open Escape closes THAT one.
+        if (state.view === "settings" && settingsMod) {
+          settingsMod.closeSettings(state);
+        }
       } else if (e.key === "Tab" && state.confirm) {
         // Focus trap: while the modal is open, Tab/Shift+Tab cycle
         // within the dialog's buttons instead of leaking into the page

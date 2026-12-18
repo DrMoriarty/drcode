@@ -8753,6 +8753,123 @@ async def test_context_modal_failure_degrades_to_error_toast(
 
 
 @requires_node
+async def test_escape_closes_settings_modal_without_saving(tmp_path: Path) -> None:
+    # The settings modal joins the Escape ladder: Escape is the modal's
+    # own cancel (the × button) — it closes WITHOUT saving, the typed
+    # edit is discarded and a re-open re-seeds the drafts from the
+    # fresh GET dump.
+    edit = [
+        {"wait": 0},
+        {"set": {"id": "set-max_dev_rounds", "value": "9"}},
+        {"key": "Escape"},
+    ]
+    dom = run_webui(tmp_path, routes=settings_routes(), sequence=OPEN_SEQ + edit)
+    assert dom["settings"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+    # closed without saving: only the four open reads travelled, no
+    # PATCH/PUT/POST was issued by the Escape close
+    assert [c for c in dom["calls"] if c["method"] != "GET"] == []
+    # a re-open seeds the drafts from the dump again (the "9" is gone)
+    dom = run_webui(
+        tmp_path,
+        routes=settings_routes(),
+        sequence=OPEN_SEQ + edit + [{"op": {"op": "openSettings"}}, {"wait": 0}],
+    )
+    assert dom["settings"]["visible"] is True
+    assert dom["settings"]["fields"]["set-max_dev_rounds"]["value"] == "3"
+    # Escape with NOTHING open below is a no-op on the run view
+    dom = run_webui(tmp_path, routes=settings_routes(), sequence=[{"key": "Escape"}])
+    assert dom["state"]["view"] == "run"
+    assert dom["calls"] == []
+
+
+@requires_node
+async def test_escape_closes_task_search_modal(tmp_path: Path) -> None:
+    # The task-search dialog joins the Escape ladder: Escape closes it
+    # exactly like the × button — including the close's filter reset
+    # (a closed dialog never leaves the sidebar silently filtered).
+    tasks = {
+        "tasks": [
+            task_summary_payload("t1", title="Alpha cache"),
+            task_summary_payload("t2", title="Beta router"),
+        ]
+    }
+    routes = [route("GET", r"^/tasks$", json_=tasks)]
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-text", "value": "ALP"}},
+            {"key": "Escape"},
+        ],
+    )
+    assert dom["taskSearch"]["visible"] is False
+    assert dom["state"]["filters"] == {"text": "", "status": "", "kind": ""}
+    # the sidebar is back to the full list
+    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
+    # the client-side close issued no extra requests
+    assert [c["path"] for c in dom["calls"]] == ["/tasks"]
+
+
+@requires_node
+async def test_escape_ladder_closes_only_the_topmost_modal(tmp_path: Path) -> None:
+    # Two modals open at once: Escape goes to the TOPMOST one only —
+    # the search dialog over the settings modal (the served markup's
+    # stacking order), then the next Escape closes the one beneath.
+    tasks = {
+        "tasks": [
+            task_summary_payload("t1", title="Alpha cache"),
+            task_summary_payload("t2", title="Beta router"),
+        ]
+    }
+    routes = [route("GET", r"^/tasks$", json_=tasks), *settings_routes()]
+    both_open = [
+        {"op": {"op": "wireForms"}},
+        {"op": {"op": "loadTasks"}},
+        {"op": {"op": "openSettings"}},
+        {"wait": 0},
+        {"op": {"op": "openTaskSearch"}},
+    ]
+    # one Escape: the search dialog closes, the settings modal stays
+    dom = run_webui(tmp_path, routes=routes, sequence=both_open + [{"key": "Escape"}])
+    assert dom["taskSearch"]["visible"] is False
+    assert dom["settings"]["visible"] is True
+    assert dom["state"]["view"] == "settings"
+    # the second Escape reaches the settings modal
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=both_open + [{"key": "Escape"}, {"key": "Escape"}],
+    )
+    assert dom["taskSearch"]["visible"] is False
+    assert dom["settings"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+    # the search dialog also sits ABOVE the dep picker (the same
+    # stacking order): Escape closes the search first, the picker
+    # stays open for the next Escape.
+    base = [
+        {"op": {"op": "wireForms"}},
+        {"op": {"op": "loadTasks"}},
+        {"op": {"op": "selectTask", "args": ["t1"]}},
+        {"op": {"op": "openTaskSearch"}},
+        {"click": "th-dep-add-btn"},
+    ]
+    dom = run_webui(tmp_path, routes=routes, sequence=base + [{"key": "Escape"}])
+    assert dom["taskSearch"]["visible"] is False
+    assert dom["depPicker"]["visible"] is True
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=base + [{"key": "Escape"}, {"key": "Escape"}],
+    )
+    assert dom["taskSearch"]["visible"] is False
+    assert dom["depPicker"]["visible"] is False
+
+
+@requires_node
 async def test_goal_picker_patches_goal_id(tmp_path: Path) -> None:
     # The header's goal button opens the picker over the loaded goal
     # tree (the current assignment preselected); "assign" PATCHes

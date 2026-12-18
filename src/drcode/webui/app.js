@@ -1229,6 +1229,10 @@
      *   `branch` chip survives completion only while the task's
      *   drcode/<id> branch holds unmerged commits (worktree removal
      *   keeps it on purpose), so its presence IS the mergedness signal;
+     * - stop / nudge: active / testing ONLY — the run controls (the
+     *   TUI's ESC stop and Ctrl+R nudge): a soft stop aborts the run
+     *   while the task keeps its status, a nudge restarts a hung or
+     *   stalled run in place; no other status has a run to stop;
      * - cancel / mark done: every status except a finished one
      *   (completed, or cancelled — a completed status with the
      *   cancelled marker);
@@ -1240,11 +1244,14 @@
     var status = header ? header.status || "?" : null;
     var cancelled = !!(header && header.cancelled);
     var finished = status === "completed" || cancelled;
+    var running = status === "active" || status === "testing";
     return {
       hold: status === "queued" || status === "clarification"
         ? "hold"
         : status === "hold" ? "resume" : null,
       merge: status === "completed" && !cancelled && !!(header && header.branch),
+      stop: running,
+      nudge: running,
       cancel: !!status && !finished,
       done: !!status && !finished,
       retype: status === "queued" || status === "hold" || status === "draft",
@@ -1931,6 +1938,61 @@
     }
   }
 
+  async function stopRun(state, rest, taskId) {
+    /* POST /tasks/{id}/stop — the soft ESC stop: the run is aborted,
+     * the task KEEPS its active/testing status (not a cancel) and the
+     * "press Ctrl+R to resume" service event lands in its chat. The
+     * server response carries the refreshed summary (unfinished: true). */
+    if (!opClaim(state, "stop:" + taskId)) { return null; }
+    try {
+      var payload = await rest("POST", "/tasks/" + taskId + "/stop", null);
+      mergeTask(state, payload.task);
+      state.dom.toast({
+        title: "run stopped",
+        message: "#" + taskId + " — nudge to resume",
+        severity: "warning",
+      });
+      return payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "stop failed",
+        message: e.message || String(e),
+      });
+      return null;
+    } finally {
+      opRelease(state, "stop:" + taskId);
+    }
+  }
+
+  async function nudgeRun(state, rest, taskId) {
+    /* POST /tasks/{id}/nudge — the Ctrl+R semantics: the hung or
+     * stalled run is aborted and restarted in place (the server's
+     * `_nudge_run`, the stall-watchdog move); the task's status does
+     * not change. A 409 ("nothing to restart") degrades into an error
+     * toast like every other control op. */
+    if (!opClaim(state, "nudge:" + taskId)) { return null; }
+    try {
+      var payload = await rest("POST", "/tasks/" + taskId + "/nudge", null);
+      mergeTask(state, payload.task);
+      state.dom.toast({
+        title: "run restarted",
+        message: "#" + taskId + " — resuming from where it stopped",
+        severity: "information",
+      });
+      return payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "nudge failed",
+        message: e.message || String(e),
+      });
+      return null;
+    } finally {
+      opRelease(state, "nudge:" + taskId);
+    }
+  }
+
   async function setDeps(state, rest, taskId, deps) {
     /* PATCH /tasks/{id} {"depends_on": […]} — the FULL replacement
      * array (the endpoint's contract, shared with the MCP edit_task):
@@ -2192,6 +2254,8 @@
     // replaced the sidebar's per-row buttons + the bottom ops panel).
     var tbHoldEl = document.getElementById("tb-hold");
     var tbMergeEl = document.getElementById("tb-merge");
+    var tbStopEl = document.getElementById("tb-stop");
+    var tbNudgeEl = document.getElementById("tb-nudge");
     var tbCancelEl = document.getElementById("tb-cancel");
     var tbDoneEl = document.getElementById("task-done");
     var tbRetypeEl = document.getElementById("task-retype");
@@ -2729,6 +2793,16 @@
         tbMergeEl.hidden = !plan.merge;
         tbMergeEl.action = plan.merge
           ? { op: "tb-merge", task: header.task } : null;
+      }
+      if (tbStopEl) {
+        tbStopEl.hidden = !plan.stop;
+        tbStopEl.action = plan.stop
+          ? { op: "tb-stop", task: header.task } : null;
+      }
+      if (tbNudgeEl) {
+        tbNudgeEl.hidden = !plan.nudge;
+        tbNudgeEl.action = plan.nudge
+          ? { op: "tb-nudge", task: header.task } : null;
       }
       if (tbCancelEl) {
         tbCancelEl.hidden = !plan.cancel;
@@ -3541,6 +3615,24 @@
         if (state.selected) { askConfirm(state, "cancel", state.selected); }
       });
     }
+    // The run controls (active / testing only, per the toolbarPlan
+    // matrix): neither is destructive — the stop keeps the task's
+    // status (no confirm dialog, like the TUI's armed-ESC flow minus
+    // the double-press), the nudge is the Ctrl+R restart.
+    var tbStopBtn = document.getElementById("tb-stop");
+    if (tbStopBtn) {
+      tbStopBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (state.selected) { stopRun(state, rest, state.selected); }
+      });
+    }
+    var tbNudgeBtn = document.getElementById("tb-nudge");
+    if (tbNudgeBtn) {
+      tbNudgeBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (state.selected) { nudgeRun(state, rest, state.selected); }
+      });
+    }
     // Mark done is destructive (aborts the active run) → confirm
     // dialog; re-type reads the picker's current value.
     var doneBtn = document.getElementById("task-done");
@@ -4053,6 +4145,8 @@
     cancelTask: cancelTask,
     markDone: markDone,
     setKind: setKind,
+    stopRun: stopRun,
+    nudgeRun: nudgeRun,
     setDeps: setDeps,
     setCondition: setCondition,
     addDep: addDep,

@@ -152,6 +152,7 @@ class WebHooks:
     advance: Callable[[], None] | None = None
     restart_run: Callable[[str], None] | None = None
     abort_runs: Callable[[str], None] | None = None
+    nudge: Callable[[str], bool] | None = None
 
     def schedule_advance(self) -> None:
         """Plan the pipeline re-advance after a successful mutation.
@@ -180,6 +181,22 @@ class WebHooks:
                 self.abort_runs(task_id)
             except Exception as e:  # noqa: BLE001 - post-step, never fatal
                 _hook_failed("abort_runs", e)
+
+    def nudge_task_run(self, task_id: str) -> bool:
+        """Abort and restart the task's hung/stalled run (the Ctrl+R
+        semantics: the agent resumes as a continuation turn, the tester
+        gets a fresh round). Returns whether a restart was scheduled —
+        ``False`` (no hook, or the shell cannot restart it) lets the
+        route answer 409 instead of pretending. The hook runs on the
+        loop (the handlers already do), so the bool comes back
+        synchronously. Never raises."""
+        if self.nudge is None:
+            return False
+        try:
+            return bool(self.nudge(task_id))
+        except Exception as e:  # noqa: BLE001 - post-step, never fatal
+            _hook_failed("nudge", e)
+            return False
 
 
 def _hook_failed(name: str, e: Exception) -> None:
@@ -964,6 +981,68 @@ async def cancel_task(request: web.Request) -> web.Response:
     return web.json_response({"task": task_summary(task, ctx.manager)})
 
 
+#: The service event the soft stop leaves in the task's chat — the same
+#: wording the TUI's ESC stop shows (`action_abort_run`), so the stop is
+#: never silent and the resume path (nudge / input) is discoverable.
+_STOP_EVENT_TEXT = "Run aborted by user (ESC) — press Ctrl+R to resume."
+
+
+@_json_errors
+async def stop_task(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/stop — the soft ESC stop: abort every in-flight
+    run of the task (agent and tester groups), mark the interrupted
+    attempt (`unfinished` — the resume marker) and leave the "press
+    Ctrl+R to resume" service event. The status is NOT touched: a stop
+    is not a cancel, the task keeps its active/testing state and its
+    place in the pipeline (the TUI's `_abort_active_runs` minus the
+    viewed-task scope — a REST call always names its one task)."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    if task.status not in (TaskStatus.ACTIVE, TaskStatus.TESTING):
+        raise _Denied(
+            task, "nothing is running — a stop applies to an active or testing task"
+        )
+    # The worker half first (the TUI's order: the run must not persist
+    # over the bookkeeping), then the manager-level markers.
+    ctx.hooks.abort_task_runs(task_id)
+    if not task.unfinished:
+        # Idempotent with the run's own CancelledError marking (the
+        # worker may be cancelled before its first step — see the TUI's
+        # nudge comment for why the marker is set HERE too).
+        task.unfinished = True
+        task.touch()
+        ctx.manager.storage.save(task)
+    task.events.append(TaskEvent(kind="system", text=_STOP_EVENT_TEXT))
+    task.touch()
+    ctx.manager.storage.save(task)
+    # No re-advance: like the TUI's ESC stop, the task stays where it is
+    # (active, nothing running) until the user resumes it.
+    fresh = ctx.manager.get(task_id)
+    return web.json_response({"task": task_summary(fresh, ctx.manager)})
+
+
+@_json_errors
+async def nudge_task(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/nudge — the Ctrl+R semantics: abort the hung or
+    stalled run and restart it in place (the agent resumes from where it
+    stopped via a continuation turn, the tester gets a fresh round). The
+    restart itself lives on the pipeline state (`_nudge_run`, the same
+    move the stall watchdog makes) — the route only gates the status and
+    refuses honestly when no restart could be scheduled."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    if task.status not in (TaskStatus.ACTIVE, TaskStatus.TESTING):
+        raise _Denied(
+            task, "a nudge restarts a running task — this one is not active/testing"
+        )
+    if not ctx.hooks.nudge_task_run(task_id):
+        raise _Denied(task, "its run cannot be restarted right now")
+    fresh = ctx.manager.get(task_id)
+    return web.json_response({"task": task_summary(fresh, ctx.manager)})
+
+
 # -- the bundled web client (static webui assets, wave W1) -----------------------
 
 
@@ -1133,6 +1212,8 @@ def make_app(ctx: WebContext) -> web.Application:
     app.router.add_post("/tasks/{task_id}/hold", set_hold)
     app.router.add_post("/tasks/{task_id}/done", mark_done)
     app.router.add_post("/tasks/{task_id}/cancel", cancel_task)
+    app.router.add_post("/tasks/{task_id}/stop", stop_task)
+    app.router.add_post("/tasks/{task_id}/nudge", nudge_task)
     # The merge surface (wave W7 reads + M2 mutations) — handlers live
     # in merge_api.py; the lazy import keeps the merge_api → web import
     # of the guards/context away from the module-load cycle.

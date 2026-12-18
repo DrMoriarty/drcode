@@ -40,6 +40,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -56,6 +57,7 @@ from ..models import (
     Task,
     TaskEvent,
     TaskKind,
+    TaskStatus,
 )
 from ..notifications import Notifier
 from ..providers import (
@@ -532,10 +534,83 @@ class ServerAppState(PipelineLayer):
         self._tester_compaction_resumed.discard(task_id)
         self._tester_compaction_verdict.discard(task_id)
 
+    #: The delay between the nudge's abort and the restart (the TUI's
+    #: `_NUDGE_RESTART_DELAY`: the cancelled worker must unwind first).
+    _NUDGE_RESTART_DELAY = 1.0
+
     def _nudge_run(self, task: Task, *, source: str = "watchdog") -> bool:
-        """The watchdog nudge (a stalled run restarted in place): no
-        watchdog ticks exist on the server yet, so a nudge is a no-op."""
-        return False
+        """The Ctrl+R / stall-watchdog move, the TUI's `activity_view.
+        _nudge_run` counterpart: abort the hung or stalled run for
+        `task` (if one is in flight) and schedule its restart — the agent
+        resumes via a continuation turn (no text is re-sent; the
+        `unfinished` marker set HERE survives a worker cancelled before
+        its first step), the tester gets a fresh round via the pipeline
+        gate. Only this task's run is touched — parallel slots keep the
+        other tasks' runs alive. `source` only picks the service event's
+        wording. Returns whether a restart was scheduled."""
+        scheduled = False
+        if task.status is TaskStatus.ACTIVE:
+            if task.id in self._agent_runs:
+                self.server_host.workers.cancel_group(f"agent-{task.id}")
+                self._agent_runs.pop(task.id, None)
+                self._current_tool[task.id] = None
+                self._clear_stream_label()
+            if not task.unfinished:
+                # Mark the interrupted attempt HERE, not only in the run's
+                # CancelledError handler: the worker may be cancelled
+                # before its first step or inside its setup window — the
+                # handler then never runs and the restarted run finds no
+                # resume marker. Idempotent with the handler's own marking.
+                task.unfinished = True
+                task.touch()
+                self.manager.storage.save(task)
+            # A nudge restart is an explicit RESTART of the run: the
+            # delegate_research budget starts over (a nudged task stays
+            # ACTIVE, so the promote_next reset never fires for it).
+            task.subagent_slots_used = 0
+            task.subagent_slot_refunds = 0
+            task.web_fetch_used = 0
+            # A fresh start drops the previous run's network-retry state
+            # AND defuses an already-armed retry timer (incident
+            # #46c6314d: the stale timer killed the fresh run mid-tool).
+            self._agent_net_retry_at.pop(task.id, None)
+            self._agent_net_count.pop(task.id, None)
+            self._agent_retry_resumes.discard(task.id)
+            self._agent_filter_retries.pop(task.id, None)
+            task.touch()
+            self.manager.storage.save(task)
+            self._schedule_pipeline_timer(
+                self._NUDGE_RESTART_DELAY,
+                partial(self.run_agent, task.id),
+            )
+            scheduled = True
+        elif task.status is TaskStatus.TESTING:
+            if task.id in self._tester_runs:
+                self.server_host.workers.cancel_group(f"tester-{task.id}")
+                self._tester_runs.pop(task.id, None)
+                self._current_tool[task.id] = None
+            self._schedule_pipeline_timer(self._NUDGE_RESTART_DELAY, self._advance)
+            scheduled = True
+        elif task.id in self._tester_runs:
+            # The run hung AFTER its useful work: set_verification already
+            # flipped the task to COMPLETED mid-run. Nothing to restart —
+            # but the hung worker keeps its tester registration, which
+            # blocks the whole pipeline (_advance is a no-op while testing
+            # runs), so it must be aborted and the pipeline re-advanced.
+            self.server_host.workers.cancel_group(f"tester-{task.id}")
+            self._tester_runs.pop(task.id, None)
+            self._current_tool[task.id] = None
+            self._schedule_pipeline_timer(self._NUDGE_RESTART_DELAY, self._advance)
+            scheduled = True
+        if scheduled:
+            self._show_event(
+                task,
+                "run aborted after stall — restarting (it resumes from where it "
+                "stopped)"
+                if source == "watchdog"
+                else "run restarted by Ctrl+R (it resumes from where it stopped)",
+            )
+        return scheduled
 
     def _poll_stall(self) -> None:
         """No periodic watchdog on the server shell yet (the TUI's 1 s
@@ -711,6 +786,13 @@ async def run_serve(project_root: Path) -> None:
             advance=lambda: on_loop(state._advance),
             restart_run=lambda task_id: on_loop_task(state.run_agent, task_id),
             abort_runs=lambda task_id: on_loop_task(state._abort_task_runs, task_id),
+            # The nudge hook runs INLINE (not call_soon): the route needs
+            # the bool answer, and the handlers already run on this loop —
+            # `_nudge_run` only cancels worker groups and schedules the
+            # restart via host_set_timer, nothing blocks.
+            nudge=lambda task_id: state._nudge_run(
+                state.manager.get(task_id), source="manual"
+            ),
         ),
     )
 

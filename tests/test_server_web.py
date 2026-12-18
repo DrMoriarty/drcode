@@ -70,7 +70,9 @@ def auth_headers(token: str = "test-token") -> dict[str, str]:
 
 def recorded_calls(hooks: WebHooks) -> list[str]:
     """The hook activity as a compact list: `advance` / `restart:<id>` /
-    `abort:<id>`, in firing order."""
+    `abort:<id>` / `nudge:<id>`, in firing order. The nudge stub always
+    reports a scheduled restart (a test that needs the refusal path
+    overrides ``hooks.nudge`` itself)."""
     calls: list[str] = []
     base = WebHooks()
 
@@ -83,10 +85,15 @@ def recorded_calls(hooks: WebHooks) -> list[str]:
     def abort(task_id: str) -> None:
         calls.append(f"abort:{task_id}")
 
+    def nudge(task_id: str) -> bool:
+        calls.append(f"nudge:{task_id}")
+        return True
+
     hooks.advance = advance  # type: ignore[method-assign]
     base.advance = advance
     hooks.restart_run = restart  # type: ignore[method-assign]
     hooks.abort_runs = abort  # type: ignore[method-assign]
+    hooks.nudge = nudge  # type: ignore[method-assign]
     return calls
 
 
@@ -414,6 +421,119 @@ async def test_cancel_aborts_runs_and_completes(
     # The power-action order: abort the in-flight run FIRST, then the
     # transition, then the re-advance (the MCP cancel's exact sequence).
     assert calls == [f"abort:{task.id}", "advance"]
+
+
+# -- the soft stop and the nudge (the TUI's ESC / Ctrl+R) -------------------------
+
+
+async def test_stop_keeps_the_active_task_state(
+    client: TestClient, manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The ESC semantics: the run is aborted, the task KEEPS its status
+    (not a cancel, no re-advance) and the resume hint lands in its chat."""
+    calls = recorded_calls(hooks)
+    task = manager.create("Stop me", "stop body")
+    task.status = TaskStatus.ACTIVE
+    manager.storage.save(task)
+    resp = await client.post(f"/tasks/{task.id}/stop", headers=auth_headers())
+    assert resp.status == 200
+    stopped = manager.get(task.id)
+    # The state survives: active, not completed, not cancelled — the
+    # whole point of the soft stop (vs /cancel).
+    assert stopped.status is TaskStatus.ACTIVE
+    assert stopped.cancelled is False
+    assert stopped.unfinished is True  # the interrupted-attempt marker
+    # The worker half fired, and — unlike done/cancel — the pipeline is
+    # NOT re-advanced (the task waits for its resume, as in the TUI).
+    assert calls == [f"abort:{task.id}"]
+    # The stop is never silent: the "press Ctrl+R to resume" service
+    # event is in the task's chat.
+    assert any("Ctrl+R" in e.text for e in stopped.events)
+    body: dict[str, Any] = await resp.json()
+    assert body["task"]["unfinished"] is True
+
+
+async def test_stop_works_for_testing_and_keeps_its_status(
+    client: TestClient, manager: TaskManager, hooks: WebHooks
+) -> None:
+    calls = recorded_calls(hooks)
+    task = manager.create("Stop testing", "body")
+    task.status = TaskStatus.TESTING
+    manager.storage.save(task)
+    resp = await client.post(f"/tasks/{task.id}/stop", headers=auth_headers())
+    assert resp.status == 200
+    stopped = manager.get(task.id)
+    assert stopped.status is TaskStatus.TESTING
+    assert stopped.unfinished is True
+    assert calls == [f"abort:{task.id}"]
+
+
+async def test_stop_a_non_running_task_is_409(
+    client: TestClient, manager: TaskManager
+) -> None:
+    queued = manager.create("Queued", "body")
+    resp = await client.post(f"/tasks/{queued.id}/stop", headers=auth_headers())
+    assert resp.status == 409
+    completed = manager.create("Done", "body")
+    completed.status = TaskStatus.COMPLETED
+    manager.storage.save(completed)
+    resp = await client.post(f"/tasks/{completed.id}/stop", headers=auth_headers())
+    assert resp.status == 409
+
+
+async def test_nudge_restarts_a_stalled_active_run(
+    client: TestClient, manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The Ctrl+R semantics: the restart is scheduled through the nudge
+    hook (the pipeline state's `_nudge_run`), the status does not move."""
+    calls = recorded_calls(hooks)
+    task = manager.create("Stalled", "body")
+    task.status = TaskStatus.ACTIVE
+    manager.storage.save(task)
+    resp = await client.post(f"/tasks/{task.id}/nudge", headers=auth_headers())
+    assert resp.status == 200
+    assert manager.get(task.id).status is TaskStatus.ACTIVE
+    # The nudge hook only — no abort/advance on top (the restart order
+    # is the hook's own business).
+    assert calls == [f"nudge:{task.id}"]
+
+
+async def test_nudge_restarts_a_testing_round(
+    client: TestClient, manager: TaskManager, hooks: WebHooks
+) -> None:
+    calls = recorded_calls(hooks)
+    task = manager.create("Hung tester", "body")
+    task.status = TaskStatus.TESTING
+    manager.storage.save(task)
+    resp = await client.post(f"/tasks/{task.id}/nudge", headers=auth_headers())
+    assert resp.status == 200
+    assert manager.get(task.id).status is TaskStatus.TESTING
+    assert calls == [f"nudge:{task.id}"]
+
+
+async def test_nudge_a_non_running_task_is_409(
+    client: TestClient, manager: TaskManager
+) -> None:
+    queued = manager.create("Queued", "body")
+    resp = await client.post(f"/tasks/{queued.id}/nudge", headers=auth_headers())
+    assert resp.status == 409
+
+
+async def test_nudge_refused_when_no_restart_is_scheduled(
+    client: TestClient, manager: TaskManager, hooks: WebHooks
+) -> None:
+    """A False from the hook (nothing the shell could restart) is an
+    honest 409 — never a fake 200."""
+
+    def refuse(task_id: str) -> bool:
+        return False
+
+    hooks.nudge = refuse  # type: ignore[method-assign]
+    task = manager.create("Stalled", "body")
+    task.status = TaskStatus.ACTIVE
+    manager.storage.save(task)
+    resp = await client.post(f"/tasks/{task.id}/nudge", headers=auth_headers())
+    assert resp.status == 409
 
 
 async def test_malformed_json_is_400(client: TestClient) -> None:

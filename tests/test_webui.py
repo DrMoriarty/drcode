@@ -651,6 +651,8 @@ async def test_index_toolbar_lives_in_the_header_strip(client: TestClient) -> No
     for marker in (
         'id="tb-hold"',
         'id="tb-merge"',
+        'id="tb-stop"',
+        'id="tb-nudge"',
         'id="tb-cancel"',
         'id="task-done"',
         'id="task-retype-kind"',
@@ -686,6 +688,8 @@ async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None
         "cancelTask",
         "markDone",
         "setKind",
+        "stopRun",
+        "nudgeRun",
         "setDeps",
         "addDep",
         "removeDep",
@@ -1352,6 +1356,8 @@ const els = {
   "task-toolbar": Object.assign(new El("span"), { hidden: true }),
   "tb-hold": new El("button"),
   "tb-merge": new El("button"),
+  "tb-stop": new El("button"),
+  "tb-nudge": new El("button"),
   "tb-cancel": new El("button"),
   "task-retype-kind": Object.assign(new El("select"), { value: "feature" }),
   "task-retype": new El("button"),
@@ -1898,6 +1904,8 @@ process.stdout.write(JSON.stringify({
       action: els["tb-hold"].action || null,
     },
     merge: { hidden: els["tb-merge"].hidden, action: els["tb-merge"].action || null },
+    stop: { hidden: els["tb-stop"].hidden, action: els["tb-stop"].action || null },
+    nudge: { hidden: els["tb-nudge"].hidden, action: els["tb-nudge"].action || null },
     cancel: { hidden: els["tb-cancel"].hidden, action: els["tb-cancel"].action || null },
     done: { hidden: els["task-done"].hidden, action: els["task-done"].action || null },
     retype: {
@@ -4141,7 +4149,7 @@ def toolbar_scenario(
 
 
 def assert_visible(tb: dict[str, Any], *ops: str) -> None:
-    for op in ("hold", "merge", "cancel", "done", "retype", "edit"):
+    for op in ("hold", "merge", "stop", "nudge", "cancel", "done", "retype", "edit"):
         assert tb[op]["hidden"] == (op not in ops), op
         if op not in ops:
             assert tb[op]["action"] is None, op
@@ -4152,23 +4160,28 @@ async def test_toolbar_matrix_queued_and_testing(tmp_path: Path) -> None:
     # queued: everything but merge and the condition editor applies
     # (hold, cancel, mark done, retype + the kind picker) — a queued
     # task's condition still grows through the input row, so Edit is
-    # hidden (the TUI Ctrl+E gate: hold/draft only). testing: only
-    # cancel / mark done — a testing task can neither be held (set_hold's
-    # holdable statuses are queued/clarification) nor re-typed, and the
-    # tester owns its completion (mark done is still the user's
-    # skip-the-wait exit).
+    # hidden (the TUI Ctrl+E gate: hold/draft only), and the run
+    # controls (stop / nudge) have no run to act on. testing: the run
+    # controls appear (the TUI's ESC stop and Ctrl+R nudge) next to
+    # cancel / mark done — a testing task can neither be held
+    # (set_hold's holdable statuses are queued/clarification) nor
+    # re-typed, and the tester owns its completion (mark done is still
+    # the user's skip-the-wait exit).
     tb = toolbar_scenario(tmp_path, "queued")
     assert_visible(tb, "hold", "cancel", "done", "retype")
     assert tb["hold"]["label"] == "hold"
     assert tb["retype"]["kindHidden"] is False
 
     tb = toolbar_scenario(tmp_path, "testing")
-    assert_visible(tb, "cancel", "done")
+    assert_visible(tb, "stop", "nudge", "cancel", "done")
+    assert tb["stop"]["action"] == {"op": "tb-stop", "task": "t1"}
+    assert tb["nudge"]["action"] == {"op": "tb-nudge", "task": "t1"}
 
-    # active: the same shape as testing — the Edit button (the TUI
-    # Ctrl+E analog) never renders for a started task either.
+    # active: the same shape as testing — the run controls + the
+    # destructive exits, the Edit button (the TUI Ctrl+E analog) never
+    # renders for a started task either.
     tb = toolbar_scenario(tmp_path, "active")
-    assert_visible(tb, "cancel", "done")
+    assert_visible(tb, "stop", "nudge", "cancel", "done")
 
 
 @requires_node
@@ -4274,6 +4287,58 @@ async def test_toolbar_hold_button_resumes_via_selected(tmp_path: Path) -> None:
     assert hold_calls == [
         {"method": "POST", "path": "/tasks/t1/hold", "body": {"on": False}}
     ]
+
+
+@requires_node
+async def test_toolbar_stop_and_nudge_click_post_to_their_endpoints(
+    tmp_path: Path,
+) -> None:
+    # The run controls (active/testing only) act on the SELECTED task:
+    # stop POSTs /tasks/{id}/stop (the soft ESC stop — no confirm
+    # dialog, the task keeps its status), nudge POSTs /tasks/{id}/nudge
+    # (the Ctrl+R restart). Neither fires anything outside its own
+    # endpoint.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", status="active")]},
+            ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+            route(
+                "GET",
+                r"^/tasks/t1/header$",
+                json_=task_header_payload("t1", status="active"),
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/stop$",
+                json_={"task": task_summary_payload("t1", status="active")},
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/nudge$",
+                json_={"task": task_summary_payload("t1", status="active")},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "tb-stop"},
+            {"click": "tb-nudge"},
+        ],
+    )
+    posts = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert posts == [
+        {"method": "POST", "path": "/tasks/t1/stop", "body": None},
+        {"method": "POST", "path": "/tasks/t1/nudge", "body": None},
+    ]
+    # Neither op opens the confirm dialog (the stop is NOT a cancel).
+    assert dom["confirm"]["visible"] is False
 
 
 @requires_node

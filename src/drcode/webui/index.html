@@ -124,6 +124,10 @@
            merge     — completed AND an unmerged branch (the header
                        payload's branch chip: the branch survives
                        completion only while it holds unmerged commits);
+           stop      — active / testing ONLY (the soft ESC stop: the run
+                       is aborted, the task keeps its status);
+           nudge     — active / testing ONLY (the Ctrl+R restart of a
+                       hung or stalled run);
            cancel    — every status except completed/cancelled;
            mark done — every status except completed/cancelled;
            retype    — queued / hold / draft (the statuses set_kind
@@ -138,6 +142,10 @@
                 title="hold / resume">hold</button>
         <button id="tb-merge" class="th-btn tb-btn" type="button"
                 title="open the merge screen">merge</button>
+        <button id="tb-stop" class="th-btn tb-btn" type="button"
+                title="stop the run — the task keeps its state (resume with nudge)">stop</button>
+        <button id="tb-nudge" class="th-btn tb-btn" type="button"
+                title="restart a hung or stalled run (resumes where it stopped)">nudge</button>
         <button id="tb-cancel" class="th-btn tb-btn tb-danger" type="button"
                 title="cancel the task">cancel</button>
         <button id="task-done" class="th-btn tb-btn" type="button"

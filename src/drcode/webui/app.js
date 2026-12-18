@@ -111,8 +111,10 @@
  *     read-only «Principles» section over the EXISTING GET /principles
  *     surface (titles + lifecycle status badges, no op buttons).
  *     Loaded once at boot and kept live by the principles_changed WS
- *     frames (no polling); editing lives on the settings screen's
- *     principles tab;
+ *     frames (no polling); editing lives in the standalone principles
+ *     window (openPrinciplesModal / closePrinciplesModal — the «→ all
+ *     principles…» utility row opens it; the logic lives in
+ *     settings.js, shared with that screen's principles tab);
  *   the sidebar CATEGORY COLLAPSE — the task list is grouped into
  *     collapsible status categories (renderTasks) and the goals /
  *     principles sections are collapsible too: every visible header
@@ -331,6 +333,9 @@
       // -- dependency picker (the header's add-dependency dialog, the
       // goal-picker pattern) --
       depPicker: { open: false, task: null },
+      // -- principles window (the sidebar's «→ all principles…» modal;
+      // the registry + editing state live in state.settings) --
+      prinModal: { open: false },
       // -- main timeline (the selected task's history view) --
       // viewTask: the task whose history #timeline shows (null = the
       // default current-run view). transcript: the persistent dev
@@ -2287,11 +2292,11 @@
       if (ch) { ch.textContent = collapsed ? "▸" : "▾"; }
     }
 
-    function goalUtilRow(cls, text, op) {
-      /* A TUI-parity utility row of the «Goals» section («→ all
-       * goals…», «+ add goal»): a dim action line, no badges — the
-       * click dispatches through the shared .action walk in the
-       * #goals wiring. */
+    function sideUtilRow(cls, text, op) {
+      /* A TUI-parity utility row of a sidebar registry section («→ all
+       * goals…» / «+ add goal» / «→ all principles…»): a dim action
+       * line, no badges — the click dispatches through the shared
+       * .action walk in the section's wiring. */
       var li = el("li", cls);
       li.action = { op: op };
       li.appendChild(el("span", "goal-util-label", text));
@@ -2345,20 +2350,23 @@
       // unreachable with an empty registry).
       if (rows.length) {
         goalsEl.appendChild(
-          goalUtilRow("goal-util goal-open-row", "→ all goals…", "goal-open"));
+          sideUtilRow("goal-util goal-open-row", "→ all goals…", "goal-open"));
       }
       goalsEl.appendChild(
-        goalUtilRow("goal-util goal-add-row", "+ add goal", "goal-add"));
+        sideUtilRow("goal-util goal-add-row", "+ add goal", "goal-add"));
     }
 
     function renderPrinciples(state) {
       /* The sidebar's «Principles» section: one read-only row per
        * principle of the registry (title + lifecycle status badge, no
-       * op buttons — editing lives on the settings screen's
-       * principles tab). Seeded by loadSidebarPrinciples (GET
+       * op buttons — editing lives in the principles window, opened
+       * by the «→ all principles…» utility row under the listing).
+       * Seeded by loadSidebarPrinciples (GET
        * /principles at boot) and kept live by the principles_changed
-       * WS frames. An EMPTY listing hides the whole section; the
-       * collapsed state comes from state.catsCollapsed. */
+       * WS frames. An EMPTY listing hides the whole section (the
+       * utility row is gated on the registry, exactly like the goals'
+       * «→ all goals…»); the collapsed state comes from
+       * state.catsCollapsed. */
       if (!principlesEl) { return; }
       while (principlesEl.children.length) {
         principlesEl.removeChild(
@@ -2378,6 +2386,11 @@
         li.appendChild(el("span", "badge prin-status", p.status || "proposed"));
         principlesEl.appendChild(li);
       });
+      if (list.length) {
+        principlesEl.appendChild(
+          sideUtilRow("principle-util prin-open-row",
+            "→ all principles…", "principles-open"));
+      }
     }
 
     // The status categories of the sidebar task list, in display order
@@ -3446,6 +3459,26 @@
         }
       });
     }
+    // The sidebar's «Principles» section: the read-only rows carry no
+    // action (stays that way), the «→ all principles…» utility row
+    // opens the STANDALONE principles window (the full registry list +
+    // the editor) — the same walk-up-the-.action dispatch, and the
+    // same fresh GET /principles reseed the settings screen's open
+    // performs.
+    var principlesListEl = document.getElementById("principles");
+    if (principlesListEl) {
+      principlesListEl.addEventListener("click", function (e) {
+        var node = e.target;
+        while (node && node !== principlesListEl && !node.action) {
+          node = node.parentNode;
+        }
+        if (!node || !node.action || node.action.op !== "principles-open") {
+          return;
+        }
+        if (!settingsMod) { return; }
+        settingsMod.openPrinciplesModal(state, rest);
+      });
+    }
     // The sidebar's «Goals» / «Principles» section heads: a click
     // toggles the SESSION-scoped collapse (state.catsCollapsed, the
     // same map the task status categories use); the re-render syncs
@@ -3567,6 +3600,14 @@
         }
         if (state.ctxModal && state.ctxModal.open) {
           closeCtxModal(state);
+          return;
+        }
+        // The principles window sits above the settings modal (the
+        // served markup's stacking order — though the two cannot be
+        // open at once: the sidebar entry is reachable only over the
+        // run view), so its rung comes before the settings one.
+        if (state.prinModal && state.prinModal.open && settingsMod) {
+          settingsMod.closePrinciplesModal(state);
           return;
         }
         // The settings modal is the bottommost overlay layer (the first
@@ -3910,6 +3951,17 @@
       return settingsMod
         ? settingsMod.savePrincipleEdit(state, rest)
         : Promise.resolve(null);
+    },
+    // the standalone principles window (the sidebar's «→ all
+    // principles…» entry — the logic lives in settings.js)
+    openPrinciplesModal: function (state, rest) {
+      return settingsMod
+        ? settingsMod.openPrinciplesModal(state, rest)
+        : Promise.resolve(null);
+    },
+    closePrinciplesModal: function (state) {
+      if (settingsMod) { return settingsMod.closePrinciplesModal(state); }
+      return state;
     },
     applySettingsFrame: function (state, frame) {
       return settingsMod ? settingsMod.applySettingsFrame(state, frame) : state;

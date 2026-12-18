@@ -1221,6 +1221,19 @@ const els = {
   "dep-picker-select": Object.assign(new El("select"), { value: "" }),
   "dep-picker-cancel": new El("button"),
   "dep-picker-save": new El("button"),
+  // the principles window (the sidebar's «→ all principles…» modal):
+  // the shared modal chrome + the registry list + the editor block
+  // (the settings tab's editor mirror — one shared draft)
+  "principles-modal": Object.assign(new El("div"), { hidden: true }),
+  "principles-backdrop": new El("div"),
+  "principles-modal-close": new El("button"),
+  "principles-modal-list": new El("ul"),
+  "prin-modal-editor": Object.assign(new El("div"), { hidden: true }),
+  "prin-modal-title": new El("span"),
+  "prin-modal-body": new El("textarea"),
+  "prin-modal-status": Object.assign(new El("select"), { value: "proposed" }),
+  "prin-modal-save": new El("button"),
+  "prin-modal-cancel": new El("button"),
   "task-done": new El("button"),
   // the header strip's action toolbar (the context-dependent ops that
   // replaced the per-row buttons + the bottom ops panel; the done /
@@ -1522,7 +1535,7 @@ const STATE_OPS = {
   startGoalEdit: true, cancelGoalEdit: true,
   startPrincipleEdit: true, cancelPrincipleEdit: true,
   closeSettings: true, openCreate: true, closeCreate: true,
-  openTaskSearch: true,
+  openTaskSearch: true, closePrinciplesModal: true,
 };
 // The scenario: either frames-then-ops (the common shape) or one
 // interleaved `sequence` of {frame: …} / {op: …} steps.
@@ -1769,6 +1782,19 @@ process.stdout.write(JSON.stringify({
     text: els["task-filter-text"].value,
     kind: els["task-filter-kind"].value,
     results: dump(els["task-search-results"]),
+  },
+  prinModal: {
+    // the standalone principles window: the visibility flag, the
+    // registry list (the editable rows) and the editor block (the
+    // settings tab's editor mirror — one shared draft)
+    visible: !els["principles-modal"].hidden,
+    list: dump(els["principles-modal-list"]),
+    editor: {
+      visible: !els["prin-modal-editor"].hidden,
+      title: els["prin-modal-title"].textContent,
+      body: els["prin-modal-body"].value,
+      status: els["prin-modal-status"].value,
+    },
   },
   confirm: {
     visible: !els["confirm-layer"].hidden,
@@ -7129,12 +7155,21 @@ async def test_sidebar_principles_section_and_failed_fetch(tmp_path: Path) -> No
         routes=[route("GET", r"^/principles$", json_=payload)],
     )
     rows = dom["principles"]["children"]
-    assert len(rows) == 2
+    assert len(rows) == 3
     assert rows[0]["class"] == "principle"
     assert rows[0]["children"][0]["text"] == "Corrupt data degrades"
     assert rows[0]["children"][1]["text"] == "accepted"
     assert rows[1]["children"][1]["text"] == "proposed"
-    assert all(r["action"] is None for r in rows)  # read-only
+    # the principle rows stay READ-ONLY (no op action — editing lives
+    # in the principles window, reached through the utility row)
+    assert rows[0]["action"] is None
+    assert rows[1]["action"] is None
+    # the TUI-parity utility row under the listing: the principles
+    # window's entry point (gated on a non-empty registry, like the
+    # goals' «→ all goals…»)
+    assert rows[2]["class"] == "principle-util prin-open-row"
+    assert rows[2]["children"][0]["text"] == "→ all principles…"
+    assert rows[2]["action"] == {"op": "principles-open"}
     assert "empty" not in dom["sideSections"]["principles"].split()
     assert dom["sideSections"]["principlesHead"]["children"][0]["text"] == "▾"
     assert dom["state"]["principles"][0]["id"] == "0c5910b6"
@@ -7152,7 +7187,7 @@ async def test_sidebar_principles_section_and_failed_fetch(tmp_path: Path) -> No
     )
     assert "collapsed" in dom["sideSections"]["principles"].split()
     assert dom["sideSections"]["principlesHead"]["children"][0]["text"] == "▸"
-    assert len(dom["principles"]["children"]) == 2
+    assert len(dom["principles"]["children"]) == 3
 
     # an empty listing hides the section entirely
     dom = run_webui(
@@ -7717,6 +7752,116 @@ async def test_principle_save_without_changes_sends_no_patch(tmp_path: Path) -> 
     assert dom["settings"]["prinEditor"]["visible"] is False
 
 
+@requires_node
+async def test_principles_window_opens_from_sidebar_utility_row(
+    tmp_path: Path,
+) -> None:
+    """The sidebar's «→ all principles…» opens the STANDALONE principles
+    window over the run view: one editable row per principle (the same
+    `prin-edit` op the settings tab's rows carry), a row click seeds the
+    window's editor (body + lifecycle status — the title line is the
+    row's display, the server PATCHes body/status only). The settings
+    modal itself stays closed and a fresh GET /principles reseed follows
+    the open (the sidebar's boot seed may be stale)."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarPrinciples"}},
+            {"clickIn": {"id": "principles", "op": "principles-open"}},
+            {"clickIn": {"id": "principles-modal-list", "op": "prin-edit"}},
+        ],
+        routes=settings_routes(),
+    )
+    assert dom["prinModal"]["visible"] is True
+    assert dom["settings"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+    # the boot seed + the open's fresh reseed
+    assert len(calls_to(dom, "GET", r"^/principles$")) == 2
+    rows = dom["prinModal"]["list"]["children"]
+    assert len(rows) == 1
+    assert rows[0]["children"][0]["text"] == "0c5910b6 Principle"
+    assert rows[0]["children"][1]["text"] == "accepted"
+    # the edit op rides the row's button (the delegated dispatch walks
+    # up from it to the list container)
+    assert rows[0]["children"][2]["text"] == "edit"
+    assert rows[0]["children"][2]["action"] == {
+        "op": "prin-edit",
+        "principle": "0c5910b6",
+    }
+    # the editor seeded from the clicked row (the shared draft)
+    editor = dom["prinModal"]["editor"]
+    assert editor["visible"] is True
+    assert editor["title"] == "0c5910b6 Principle"
+    assert editor["body"] == "rule text"
+    assert editor["status"] == "accepted"
+
+
+@requires_node
+async def test_principles_window_edit_sends_patch(tmp_path: Path) -> None:
+    """Editing in the window PATCHes /principles/{id} with ONLY the
+    changed fields (the same diffed-save path the settings tab uses —
+    one shared editing state), closes the editor, keeps the window open
+    and refetches the registry."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarPrinciples"}},
+            {"clickIn": {"id": "principles", "op": "principles-open"}},
+            {"clickIn": {"id": "principles-modal-list", "op": "prin-edit"}},
+            {"set": {"id": "prin-modal-body", "value": "new body"}},
+            {"set": {"id": "prin-modal-status", "value": "deprecated"}},
+            {"click": "prin-modal-save"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/principles/0c5910b6$", json_=principle_payload())],
+    )
+    patch = calls_to(dom, "PATCH", r"^/principles/0c5910b6$")[0]["body"]
+    assert patch == {"body": "new body", "status": "deprecated"}
+    assert dom["prinModal"]["editor"]["visible"] is False
+    assert dom["prinModal"]["visible"] is True
+    # boot seed + open reseed + the save's refetch
+    assert len(calls_to(dom, "GET", r"^/principles$")) == 3
+
+
+@requires_node
+async def test_principles_window_close_discards_the_edit(tmp_path: Path) -> None:
+    """Every window dismissal is the modal's own cancel (×, backdrop,
+    Escape — the ladder rung): the window closes WITHOUT saving, an
+    in-progress edit is discarded, no PATCH ever travels."""
+    base = [
+        {"op": {"op": "wireForms"}},
+        {"op": {"op": "loadSidebarPrinciples"}},
+        {"clickIn": {"id": "principles", "op": "principles-open"}},
+        {"clickIn": {"id": "principles-modal-list", "op": "prin-edit"}},
+    ]
+    routes = settings_routes()
+    dom = run_webui(
+        tmp_path,
+        routes=routes,
+        sequence=base
+        + [
+            {"set": {"id": "prin-modal-body", "value": "typed but unsent"}},
+            {"click": "principles-modal-close"},
+        ],
+    )
+    assert dom["prinModal"]["visible"] is False
+    assert dom["prinModal"]["editor"]["visible"] is False
+    assert not calls_to(dom, "PATCH", r"^/principles/")
+    # the backdrop click closes too
+    dom = run_webui(
+        tmp_path, routes=routes, sequence=base + [{"click": "principles-backdrop"}]
+    )
+    assert dom["prinModal"]["visible"] is False
+    # Escape closes (the ladder rung above the settings modal) — the
+    # run view stays, no request travels
+    dom = run_webui(tmp_path, routes=routes, sequence=base + [{"key": "Escape"}])
+    assert dom["prinModal"]["visible"] is False
+    assert dom["settings"]["visible"] is False
+    assert not calls_to(dom, "PATCH", r"^/principles/")
+
+
 async def test_settings_open_failure_degrades_into_error_toast(tmp_path: Path) -> None:
     dom = run_webui(
         tmp_path,
@@ -7919,6 +8064,17 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'id="goal-editor"',
         'id="settings-principles"',
         'id="prin-editor"',
+        # the standalone principles window (the sidebar's «→ all
+        # principles…» modal — the shared chrome + list + editor)
+        'id="principles-modal"',
+        'id="principles-backdrop"',
+        'id="principles-modal-close"',
+        'id="principles-modal-list"',
+        'id="prin-modal-editor"',
+        'id="prin-modal-body"',
+        'id="prin-modal-status"',
+        'id="prin-modal-save"',
+        'id="prin-modal-cancel"',
     ):
         assert marker in body, marker
 

@@ -737,10 +737,12 @@ body.drc-strip-live #app {
 
 .goal-status { color: var(--muted); }
 
-/* The TUI-parity utility rows of the «Goals» section («→ all goals…»,
- * «+ add goal»): dim action lines under the tree, no badges — the
- * click hover matches the goal rows'. */
-.goal-util {
+/* The TUI-parity utility rows of the sidebar registry sections
+ * («→ all goals…», «+ add goal» in the Goals section, «→ all
+ * principles…» in the Principles one): dim action lines under the
+ * listing, no badges — the click hover matches the rows'. */
+.goal-util,
+.principle-util {
   display: flex;
   align-items: center;
   padding: 0.25rem 0.6rem;
@@ -748,7 +750,8 @@ body.drc-strip-live #app {
   cursor: pointer;
 }
 
-.goal-util:hover { background: rgba(90, 167, 232, 0.08); }
+.goal-util:hover,
+.principle-util:hover { background: rgba(90, 167, 232, 0.08); }
 
 .goal-util-label {
   color: var(--muted);
@@ -1451,7 +1454,8 @@ body.drc-strip-live #app {
 #goal-picker,
 #dep-picker,
 #task-search-modal,
-#settings-panel {
+#settings-panel,
+#principles-modal {
   position: fixed;
   inset: 0;
   z-index: 20;
@@ -1464,7 +1468,8 @@ body.drc-strip-live #app {
 #goal-picker[hidden],
 #dep-picker[hidden],
 #task-search-modal[hidden],
-#settings-panel[hidden] { display: none; }
+#settings-panel[hidden],
+#principles-modal[hidden] { display: none; }
 
 .modal-backdrop {
   position: absolute;
@@ -1604,6 +1609,21 @@ body.drc-strip-live #app {
  * one row, the results a scrollable list under them (the .modal-box
  * chrome is shared). */
 .task-search-box { width: min(34rem, 92vw); }
+
+/* The principles window (the sidebar's «→ all principles…» modal):
+ * the registry list scrolls under the editor block (the settings
+ * pane's .set-editor / .set-row / .set-prin-row classes style the
+ * editor + the rows — they are global, not scoped to the settings
+ * box). */
+.principles-box { width: min(34rem, 92vw); max-height: 80vh; }
+
+#principles-modal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  min-height: 0;
+}
 
 .task-search-controls {
   display: flex;

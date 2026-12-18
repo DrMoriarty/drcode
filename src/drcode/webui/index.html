@@ -49,7 +49,9 @@
          GET /goals (kept live by the goals_changed WS frames) and the
          principles registry from GET /principles (kept live by the
          principles_changed frames) — titles + lifecycle status only,
-         editing lives on the settings screen. -->
+         editing lives in the principles window (the «→ all
+         principles…» utility row; the settings screen's principles
+         tab shares the same editing logic). -->
     <section id="goals-section" aria-label="goals tree">
       <div id="goals-head" class="side-sec-head cat-head"><span class="cat-chevron">▾</span><span class="cat-title">Goals</span></div>
       <ul id="goals" class="cat-list" aria-label="goals tree list"></ul>
@@ -405,6 +407,43 @@
       </div>
       <ul id="settings-principles" aria-label="principles"></ul>
     </form>
+    </div>
+  </div>
+  <!-- The principles window (the sidebar's «→ all principles…» entry):
+       a standalone modal over the run view — the full principles
+       registry list (one editable row per principle) with the
+       principle editor (body + lifecycle status; the title is the
+       row's display line — the server's PATCH /principles/{id}
+       accepts body/status only). The SAME .modal-backdrop/.modal-box
+       pattern as #goal-picker; the list/editor markup mirrors the
+       settings modal's principles tab (which keeps living until its
+       own removal task): both surfaces render from the shared
+       state.settings.principles + editingPrinciple/prinDraft slice,
+       so an edit started in one place shows up in the other. -->
+  <div id="principles-modal" hidden aria-label="architecture principles">
+    <div class="modal-backdrop" id="principles-backdrop"></div>
+    <div class="modal-box principles-box" role="dialog" aria-modal="true" aria-labelledby="principles-modal-title">
+      <div class="modal-head">
+        <span id="principles-modal-title">principles</span>
+        <button id="principles-modal-close" type="button" aria-label="close principles window">×</button>
+      </div>
+      <div id="prin-modal-editor" class="set-editor" hidden>
+        <span id="prin-modal-title"></span>
+        <label class="set-row"><span>body</span>
+          <textarea id="prin-modal-body" rows="6"></textarea></label>
+        <label class="set-row"><span>status</span>
+          <select id="prin-modal-status">
+            <option value="proposed">proposed</option>
+            <option value="accepted">accepted</option>
+            <option value="under_review">under review</option>
+            <option value="deprecated">deprecated</option>
+          </select></label>
+        <div class="dep-add-row">
+          <button id="prin-modal-save" type="button">save</button>
+          <button id="prin-modal-cancel" type="button">cancel</button>
+        </div>
+      </div>
+      <ul id="principles-modal-list" aria-label="principles list"></ul>
     </div>
   </div>
   <div id="merge-panel" hidden aria-label="merge screen">

@@ -69,6 +69,11 @@
  *   createGoal / cancelGoalEdit
  *   startPrincipleEdit /             — the principle editor (body/status)
  *   savePrincipleEdit / cancelPrincipleEdit
+ *   openPrinciplesModal /            — the standalone principles window
+ *   closePrinciplesModal               (the sidebar's «→ all principles…»
+ *                                      entry; the settings tab and the
+ *                                      window SHARE the editing state +
+ *                                      the render path)
  *   applySettingsFrame /             — the three WS frame reducers
  *   applyGoalsFrame /
  *   applyPrinciplesFrame
@@ -728,6 +733,40 @@
     }
   }
 
+  // -- the principles window ----------------------------------------------------------
+
+  function openPrinciplesModal(state, rest) {
+    /* The standalone principles window (the sidebar's «→ all
+     * principles…» entry): the full registry list + the editor, over
+     * the run view. The window renders from the SAME state slice the
+     * settings tab uses (state.settings.principles +
+     * editingPrinciple/prinDraft — both surfaces stay in sync), so
+     * opening just flips state.prinModal.open and re-renders; a fresh
+     * GET /principles follows (the sidebar's boot seed may be stale —
+     * the loadPrinciples ordinal governs the race). A leftover edit of
+     * a previous session starts cancelled. */
+    if (!state.settings) { initSettingsState(state); }
+    state.settings.editingPrinciple = null;
+    state.settings.prinDraft = null;
+    state.prinModal = { open: true };
+    state.dom.renderSettings(state);
+    return loadPrinciples(state, rest);
+  }
+
+  function closePrinciplesModal(state) {
+    /* The window's own cancel (×/backdrop/Escape): closes WITHOUT
+     * saving — an in-progress edit is discarded like the settings
+     * modal's Escape close (a re-open re-seeds from the fresh GET
+     * dump). Pure client-side. */
+    state.prinModal = { open: false };
+    if (state.settings) {
+      state.settings.editingPrinciple = null;
+      state.settings.prinDraft = null;
+    }
+    state.dom.renderSettings(state);
+    return state;
+  }
+
   // -- the WS frames -----------------------------------------------------------------
 
   function applySettingsFrame(state, frame) {
@@ -846,6 +885,12 @@
     var prinTitleEl = document.getElementById("prin-edit-title");
     var prinBodyEl = document.getElementById("prin-edit-body");
     var prinStatusEl = document.getElementById("prin-edit-status");
+    var prinModalEl = document.getElementById("principles-modal");
+    var prinModalListEl = document.getElementById("principles-modal-list");
+    var prinModalEditorEl = document.getElementById("prin-modal-editor");
+    var prinModalTitleEl = document.getElementById("prin-modal-title");
+    var prinModalBodyEl = document.getElementById("prin-modal-body");
+    var prinModalStatusEl = document.getElementById("prin-modal-status");
     var goalNewParentEl = document.getElementById("goal-new-parent");
     var splitEl = document.getElementById("set-split_giant_prompt");
 
@@ -1018,17 +1063,37 @@
     }
 
     function fillPrinEditor(state) {
-      if (!prinEditorEl) { return; }
+      /* The principle editor fills BOTH surfaces (the settings tab's
+       * block and the standalone window's — one shared editing state,
+       * one draft): the seed row comes from the registry copy, the
+       * fields from the draft. */
       var s = state.settings;
       var p = null;
       (s.principles || []).forEach(function (cand) {
         if (cand.id === s.editingPrinciple) { p = cand; }
       });
-      prinEditorEl.hidden = !p;
-      if (!p) { return; }
-      if (prinTitleEl) { prinTitleEl.textContent = p.id + " " + p.title; }
-      if (prinBodyEl && s.prinDraft) { prinBodyEl.value = s.prinDraft.body; }
-      if (prinStatusEl && s.prinDraft) { prinStatusEl.value = s.prinDraft.status; }
+      if (prinEditorEl) {
+        prinEditorEl.hidden = !p;
+        if (p) {
+          if (prinTitleEl) { prinTitleEl.textContent = p.id + " " + p.title; }
+          if (prinBodyEl && s.prinDraft) { prinBodyEl.value = s.prinDraft.body; }
+          if (prinStatusEl && s.prinDraft) { prinStatusEl.value = s.prinDraft.status; }
+        }
+      }
+      if (prinModalEditorEl) {
+        prinModalEditorEl.hidden = !p;
+        if (p) {
+          if (prinModalTitleEl) {
+            prinModalTitleEl.textContent = p.id + " " + p.title;
+          }
+          if (prinModalBodyEl && s.prinDraft) {
+            prinModalBodyEl.value = s.prinDraft.body;
+          }
+          if (prinModalStatusEl && s.prinDraft) {
+            prinModalStatusEl.value = s.prinDraft.status;
+          }
+        }
+      }
     }
 
     function renderGoals(state) {
@@ -1061,14 +1126,19 @@
       fillGoalEditor(state);
     }
 
-    function renderPrinciples(state) {
-      if (!principlesEl) { return; }
-      while (principlesEl.children.length) {
-        principlesEl.removeChild(principlesEl.children[principlesEl.children.length - 1]);
+    function renderPrinRows(listEl, state) {
+      /* One editable registry row per principle, into EITHER surface
+       * list (the settings tab's #settings-principles or the
+       * standalone window's #principles-modal-list) — identical rows,
+       * one shared `prin-edit` op the delegated dispatch routes to
+       * startPrincipleEdit. */
+      if (!listEl) { return; }
+      while (listEl.children.length) {
+        listEl.removeChild(listEl.children[listEl.children.length - 1]);
       }
       var list = state.settings.principles || [];
       if (!list.length) {
-        principlesEl.appendChild(el("li", "muted", "(no principles)"));
+        listEl.appendChild(el("li", "muted", "(no principles)"));
         return;
       }
       list.forEach(function (p) {
@@ -1079,8 +1149,20 @@
         var btn = el("button", "set-goal-btn", "edit");
         btn.action = { op: "prin-edit", principle: p.id };
         li.appendChild(btn);
-        principlesEl.appendChild(li);
+        listEl.appendChild(li);
       });
+    }
+
+    function renderPrinciples(state) {
+      /* Both registry surfaces: the settings tab's list AND the
+       * standalone principles window (visible only while
+       * state.prinModal.open — the window's own show/hide flag; the
+       * settings tab's visibility stays governed by the tab pane). */
+      renderPrinRows(principlesEl, state);
+      if (prinModalEl) {
+        prinModalEl.hidden = !(state.prinModal && state.prinModal.open);
+      }
+      renderPrinRows(prinModalListEl, state);
       fillPrinEditor(state);
     }
 
@@ -1181,6 +1263,21 @@
         if (s.prinDraft) { s.prinDraft.status = prinStatusEl.value; }
       });
     }
+    // The standalone principles window's editor binds into the SAME
+    // draft (one editing state, both surfaces — the settings tab's
+    // fields above and this window's mirror each other).
+    var prinModalBodyEl = document.getElementById("prin-modal-body");
+    if (prinModalBodyEl) {
+      prinModalBodyEl.addEventListener("input", function () {
+        if (s.prinDraft) { s.prinDraft.body = prinModalBodyEl.value; }
+      });
+    }
+    var prinModalStatusEl = document.getElementById("prin-modal-status");
+    if (prinModalStatusEl) {
+      prinModalStatusEl.addEventListener("change", function () {
+        if (s.prinDraft) { s.prinDraft.status = prinModalStatusEl.value; }
+      });
+    }
 
     // Tab buttons + the panel head.
     ["project", "agents", "github", "models", "goals", "principles"]
@@ -1259,9 +1356,22 @@
       if (s.editingGoal) { archiveGoal(state, rest, s.editingGoal); }
     });
 
-    // The principles editor buttons.
+    // The principles editor buttons (both surfaces — the settings tab
+    // and the standalone window share the save/cancel ops).
     staticBtn("prin-save", function () { savePrincipleEdit(state, rest); });
     staticBtn("prin-edit-cancel", function () { cancelPrincipleEdit(state); });
+    staticBtn("prin-modal-save", function () { savePrincipleEdit(state, rest); });
+    staticBtn("prin-modal-cancel", function () { cancelPrincipleEdit(state); });
+    // The window's own dismissers (the ctx-modal discipline): × and
+    // the backdrop close WITHOUT saving (an in-progress edit is
+    // discarded — the same semantics as the settings modal's Escape).
+    staticBtn("principles-modal-close", function () { closePrinciplesModal(state); });
+    var prinBackdropEl = document.getElementById("principles-backdrop");
+    if (prinBackdropEl) {
+      prinBackdropEl.addEventListener("click", function () {
+        closePrinciplesModal(state);
+      });
+    }
 
     // The delegated clicks over the dynamic lists (same .action walk
     // the merge screen uses).
@@ -1284,6 +1394,7 @@
     delegated("settings-skills");
     delegated("settings-goals");
     delegated("settings-principles");
+    delegated("principles-modal-list");
   }
 
   // -- exports -------------------------------------------------------------------------
@@ -1310,6 +1421,8 @@
     startPrincipleEdit: startPrincipleEdit,
     cancelPrincipleEdit: cancelPrincipleEdit,
     savePrincipleEdit: savePrincipleEdit,
+    openPrinciplesModal: openPrinciplesModal,
+    closePrinciplesModal: closePrinciplesModal,
     applySettingsFrame: applySettingsFrame,
     applyGoalsFrame: applyGoalsFrame,
     applyPrinciplesFrame: applyPrinciplesFrame,

@@ -87,6 +87,13 @@ def _sandbox_user_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         # capture helpers).
         "DRCODE_DISABLE_SYNC_OUTPUT",
         "DRCODE_ENABLE_SYNC_OUTPUT",
+        # The desktop launch-mode override: a pytest child of the
+        # DrCodeApp desktop shell (dogfooding via run_bash) inherits
+        # DRCODE_DESKTOP_LEGACY=1, which would flip desktop/app.py's
+        # main() into the legacy PTY mode — the serve-mode tests then
+        # take the wrong branch and the legacy path opens a real
+        # pywebview GUI loop headlessly, wedging the whole run.
+        "DRCODE_DESKTOP_LEGACY",
     ):
         monkeypatch.delenv(name, raising=False)
 

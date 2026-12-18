@@ -2699,3 +2699,64 @@ body.drc-strip-live #app {
 }
 
 .clarify-send:hover { color: var(--text); }
+
+/* -- staged image attachments (the TUI chips parity) --------------------- */
+
+#task-create-attach { display: flex; flex-direction: column; gap: 0.25rem; }
+
+#task-input-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0 0.1rem 0.3rem;
+}
+
+#task-input-chips[hidden] { display: none; }
+
+.attach-chips { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--surface, transparent);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 0.7rem;
+  padding: 0.1rem 0.5rem;
+  cursor: pointer;
+}
+
+.attach-chip:hover { color: var(--text); border-color: var(--accent); }
+
+.attach-row { display: flex; align-items: center; gap: 0.5rem; }
+
+.attach-row button {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.15rem 0.6rem;
+  cursor: pointer;
+}
+
+.attach-row button:hover { color: var(--text); border-color: var(--accent); }
+
+.attach-hint { font-size: 0.66rem; color: var(--muted); }
+
+#task-input-attach-btn {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0.15rem 0.45rem;
+}
+
+#task-input-attach-btn:hover { color: var(--text); border-color: var(--accent); }

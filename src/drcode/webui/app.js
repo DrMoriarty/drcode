@@ -289,6 +289,12 @@
       epoch: null,
       blocks: [],
       byId: {},
+      // -- image attachments (the TUI staged-chips parity) --
+      // createStaged: the create form's staged images (ride POST /tasks
+      // inline — fresh creation only); chatStaged: the chat input's
+      // staged images (uploaded before the next send, references only).
+      createStaged: [],
+      chatStaged: [],
       // -- W2 task panel --
       tasks: [],
       tasksById: {},
@@ -704,6 +710,9 @@
     // the user writes the task text themselves).
     state.createDeps = [];
     state.createGoalId = (preset && preset.goalId) || "";
+    // The staged attachments are the fresh task's too: every open starts
+    // from an empty bucket (the TUI's form-scoped staging).
+    clearStagedAttachments(state, "create");
     state.view = "create";
     renderOverlays(state);
     if (preset && preset.kind) {
@@ -716,6 +725,255 @@
   function closeCreate(state) {
     state.view = "run";
     return renderOverlays(state);
+  }
+
+  // -- image attachments (the TUI staged-chips parity) -----------------------------
+  //
+  // The FR #407e1959 staging contract over the web client: images staged
+  // under the two editors (the create form and the chat input) ride the
+  // NEXT message of their surface — the creation form's set goes out
+  // INLINE on POST /tasks (the TUI's fresh-creation-only rule), the chat
+  // input's set is uploaded through POST /tasks/{id}/attachments and its
+  // references ride the next POST /tasks/{id}/input. The limits mirror
+  // the TUI's stage_attachment (5 MB per image, 6 per message) so a
+  // violation is refused at staging time with a toast — never a failed
+  // submit.
+
+  var ATTACH_MAX_BYTES = 5 * 1024 * 1024;
+  var ATTACH_MAX_IMAGES = 6;
+  var ATTACH_MEDIA = {
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    webp: "image/webp",
+    gif: "image/gif"
+  };
+
+  function attachMediaTypeOf(name) {
+    /* The media type by filename extension (the same extension table the
+       server's _attachment_media_type falls back to). */
+    var m = /\.([a-z0-9]+)$/i.exec(name || "");
+    return m ? (ATTACH_MEDIA[m[1].toLowerCase()] || null) : null;
+  }
+
+  function attachSizeLabel(n) {
+    if (n >= 1048576) { return (Math.round((n / 1048576) * 10) / 10) + " MB"; }
+    if (n >= 1024) { return Math.round(n / 1024) + " KB"; }
+    return n + " B";
+  }
+
+  function stagedBucket(state, bucket) {
+    return bucket === "chat" ? state.chatStaged : state.createStaged;
+  }
+
+  function stageAttachment(state, bucket, entry) {
+    /* Validate + stage one image for `bucket` ("create" | "chat"). A
+       "file" entry carries {name, size, file?, data_base64?} (the picker /
+       drop / paste source), a "path" entry a project image path (the
+       server loads the file itself — the TUI AttachPathScreen parity).
+       A violation is a toast, never an exception (the TUI's stage-time
+       refusal: the composed text stays untouched); returns whether the
+       entry was staged. */
+    var list = stagedBucket(state, bucket);
+    var name, media, key, i;
+    if (entry && entry.kind === "path") {
+      name = String(entry.path || "").trim();
+      media = attachMediaTypeOf(name);
+      if (!name || !media) {
+        state.dom.toast({
+          severity: "error",
+          title: "attach file",
+          message: "not a supported image path: " + (name || "?"),
+        });
+        return false;
+      }
+      key = "path:" + name;
+      entry = { kind: "path", path: name, name: name, media_type: media };
+    } else {
+      name = (entry && (entry.name || (entry.file && entry.file.name))) || "image";
+      media = (entry && entry.media_type) || attachMediaTypeOf(name);
+      if (!media) {
+        state.dom.toast({
+          severity: "error",
+          title: "attach file",
+          message: name + ": unsupported image type — png/jpg/webp/gif only",
+        });
+        return false;
+      }
+      var size = entry && entry.size != null ? entry.size : (entry && entry.file ? entry.file.size : 0);
+      if (size > ATTACH_MAX_BYTES) {
+        state.dom.toast({
+          severity: "error",
+          title: "attach file",
+          message: name + " is too large (" + attachSizeLabel(size) + ") — the limit is 5 MB",
+        });
+        return false;
+      }
+      key = "file:" + name + ":" + size;
+      entry = {
+        kind: "file",
+        name: name,
+        size: size,
+        media_type: media,
+        file: (entry && entry.file) || null,
+        data_base64: (entry && entry.data_base64) || null,
+      };
+    }
+    for (i = 0; i < list.length; i++) {
+      if (list[i].key === key) {
+        state.dom.toast({
+          severity: "warning",
+          title: "attach file",
+          message: "already staged: " + name,
+        });
+        return false;
+      }
+    }
+    if (list.length >= ATTACH_MAX_IMAGES) {
+      state.dom.toast({
+        severity: "error",
+        title: "attach file",
+        message: "at most " + ATTACH_MAX_IMAGES + " images per message",
+      });
+      return false;
+    }
+    entry.key = key;
+    list.push(entry);
+    renderAttachChips(state);
+    return true;
+  }
+
+  function removeStagedAttachment(state, bucket, idx) {
+    /* A chip click un-stages (the TUI's chip-removal parity). */
+    var list = stagedBucket(state, bucket);
+    if (idx >= 0 && idx < list.length) {
+      list.splice(idx, 1);
+      renderAttachChips(state);
+    }
+    return state;
+  }
+
+  function clearStagedAttachments(state, bucket) {
+    /* The bucket resets when its surface resets (the create panel is a
+       fresh task on every open; the chat bucket follows the selection). */
+    if (bucket === "chat") { state.chatStaged = []; } else { state.createStaged = []; }
+    return renderAttachChips(state);
+  }
+
+  function renderAttachChips(state) {
+    /* The staged chips under the two editors: one chip per entry, a
+       click un-stages (the .action op the delegated handlers walk). The
+       chat bucket's strip hides entirely while empty (the create form's
+       strip keeps its hint row). */
+    [["create", "task-create-chips"], ["chat", "task-input-chips"]].forEach(
+      function (pair) {
+        var box = document.getElementById(pair[1]);
+        if (!box) { return; }
+        var kids = box.children;
+        var k;
+        for (k = kids.length - 1; k >= 0; k--) { box.removeChild(kids[k]); }
+        var list = stagedBucket(state, pair[0]);
+        if (pair[0] === "chat" && "hidden" in box) { box.hidden = !list.length; }
+        list.forEach(function (entry, idx) {
+          var chip = document.createElement("span");
+          chip.className = "attach-chip";
+          chip.title = "click to remove " + entry.name;
+          chip.action = { op: "attach-remove", bucket: pair[0], idx: idx };
+          chip.textContent = entry.name + " · " + (
+            entry.kind === "path" ? "path" : attachSizeLabel(entry.size || 0)
+          );
+          box.appendChild(chip);
+        });
+      }
+    );
+    return state;
+  }
+
+  function fileToBase64(file) {
+    /* The FileReader seam: a picked/dropped/pasted File becomes the
+       data-URL-stripped base64 the JSON upload body carries. */
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () {
+        resolve(String(r.result).replace(/^[^,]*,/, ""));
+      };
+      r.onerror = function () {
+        reject(new Error("cannot read " + (file && file.name)));
+      };
+      r.readAsDataURL(file);
+    });
+  }
+
+  function resolveStagedB64(staged) {
+    /* Fill in the data_base64 of the file entries that still carry a
+       live File (the harness presets data_base64 and skips FileReader). */
+    return Promise.all(staged.map(function (e) {
+      if (e.kind === "file" && !e.data_base64 && e.file) {
+        return fileToBase64(e.file).then(function (b64) {
+          e.data_base64 = b64;
+          return e;
+        });
+      }
+      return e;
+    }));
+  }
+
+  function stagedCreateFields(staged) {
+    /* The creation form's staged set as POST /tasks payload fields: files
+       ride `attachments` (base64), project paths ride `attachment_paths`
+       (the server loads them — it owns the filesystem the TUI reads). */
+    var files = [];
+    var paths = [];
+    staged.forEach(function (e) {
+      if (e.kind === "path") {
+        paths.push(e.path);
+      } else {
+        files.push({
+          filename: e.name,
+          media_type: e.media_type,
+          data_base64: e.data_base64,
+        });
+      }
+    });
+    var fields = {};
+    if (files.length) { fields.attachments = files; }
+    if (paths.length) { fields.attachment_paths = paths; }
+    return fields;
+  }
+
+  async function stagedUploadRefs(state, rest, taskId, staged) {
+    /* The chat flow's upload leg (the TUI's save_staged-before-send
+       order): every staged entry goes through POST /tasks/{id}/attachments
+       (base64 JSON — the same transport as every other call; files and
+       paths may take one request each) and the returned references ride
+       the next POST /tasks/{id}/input. */
+    var files = [];
+    var paths = [];
+    var refs = [];
+    staged.forEach(function (e) {
+      if (e.kind === "path") {
+        paths.push(e.path);
+      } else {
+        files.push({
+          filename: e.name,
+          media_type: e.media_type,
+          data_base64: e.data_base64,
+        });
+      }
+    });
+    if (files.length) {
+      var payload = await rest("POST", "/tasks/" + taskId + "/attachments", {
+        files: files,
+      });
+      refs = refs.concat((payload && payload.attachments) || []);
+    }
+    if (paths.length) {
+      var payload2 = await rest("POST", "/tasks/" + taskId + "/attachments", {
+        paths: paths,
+      });
+      refs = refs.concat((payload2 && payload2.attachments) || []);
+    }
+    return refs;
   }
 
   /* The list state lives in the SAME reducer state as the stream: two
@@ -1739,6 +1997,9 @@
     // A selection collapses the create panel: the main area becomes
     // the task's run view (the selection IS the intent to watch it).
     if (state.view === "create") { closeCreate(state); }
+    // The chat staging bucket is the selected task's: a new selection
+    // starts it empty (staged images of another task must never ride).
+    clearStagedAttachments(state, "chat");
     state.dom.renderTasks(state);
     // The todo panel is ALWAYS on for a selection: clear + render the
     // empty state now, then (with the wiring's rest seam in place)
@@ -2001,10 +2262,14 @@
     }
   }
 
-  async function sendInput(state, rest, taskId, text) {
+  async function sendInput(state, rest, taskId, text, attachments) {
     if (!opClaim(state, "input:" + taskId)) { return null; }
     try {
-      var payload = await rest("POST", "/tasks/" + taskId + "/input", { text: text });
+      var body = { text: text };
+      // The staged images' references (from POST /tasks/{id}/attachments)
+      // ride the message being queued — the TUI's save_staged → send order.
+      if (attachments && attachments.length) { body.attachments = attachments; }
+      var payload = await rest("POST", "/tasks/" + taskId + "/input", body);
       mergeTask(state, payload.task);
       state.dom.toast({
         title: "input sent",
@@ -3930,13 +4195,26 @@
         if (state.createGoalId) {
           fields.goal_id = state.createGoalId;
         }
+        // The staged image attachments ride the POST INLINE (the TUI's
+        // _submit_new_form order: the references fold into the FIRST
+        // message before the advance is scheduled — no window where the
+        // run could consume the first message unattached). An empty
+        // staged bucket sends nothing.
+        var staged = (state.createStaged || []).slice();
+        var createPromise = staged.length
+          ? resolveStagedB64(staged).then(function (ready) {
+              var more = stagedCreateFields(ready);
+              Object.keys(more).forEach(function (k) { fields[k] = more[k]; });
+              return createTask(state, rest, fields);
+            })
+          : createTask(state, rest, fields);
         // The success path turns the main area into the created task's
         // run view: close the panel, select the task (the reducer
         // switches the timeline to its history + live stream and the
         // bottom input row follows the selection). A null result (the
         // in-flight guard refused a double submit, or the POST failed)
         // leaves the panel open — and the dependency selection intact.
-        createTask(state, rest, fields).then(function (created) {
+        createPromise.then(function (created) {
           if (created) {
             closeCreate(state);
             selectTask(state, created.id);
@@ -3945,6 +4223,7 @@
             if (holdEl) { holdEl.checked = false; }
             state.createDeps = [];
             state.createGoalId = "";
+            clearStagedAttachments(state, "create");
           }
         });
       });
@@ -3991,20 +4270,142 @@
         if (!state.selected) { return; }
         var box = document.getElementById("task-input-text");
         var text = box ? box.value.trim() : "";
+        var staged = (state.chatStaged || []).slice();
         if (!text) {
           // The TUI's empty-Enter rule: over an open MULTIPLE-choice
           // clarification an empty input IS a valid answer — the tool
           // docstring tells the agent so ("(nothing)"); without one the
-          // empty submit stays a no-op.
+          // empty submit stays a no-op. Staged images with no text are
+          // refused with a hint (the server requires a message text).
           var qs = state.clarify && state.clarify.questions;
-          if (!qs || !qs.some(function (q) { return q.multiple; })) { return; }
+          if (!qs || !qs.some(function (q) { return q.multiple; })) {
+            if (staged.length) {
+              state.dom.toast({
+                severity: "error",
+                title: "input failed",
+                message: "enter a message text — the staged images ride it",
+              });
+            }
+            return;
+          }
           text = "(nothing)";
         }
-        sendInput(state, rest, state.selected, text).then(function () {
-          if (box) { box.value = ""; }
+        // The staged images take the two-step chat flow (the TUI's
+        // save_staged → manager.send order): upload through
+        // POST /tasks/{id}/attachments, then the references ride the
+        // input POST. A cleared bucket on success (a failed send keeps
+        // the staged set for a retry, like the TUI keeps its chips).
+        var sendPromise = staged.length
+          ? resolveStagedB64(staged)
+              .then(function (ready) {
+                return stagedUploadRefs(state, rest, state.selected, ready);
+              })
+              .then(function (refs) {
+                return sendInput(state, rest, state.selected, text, refs);
+              })
+          : sendInput(state, rest, state.selected, text);
+        sendPromise.then(function (task) {
+          if (task) {
+            if (box) { box.value = ""; }
+            clearStagedAttachments(state, "chat");
+          }
         });
       });
     }
+    // The staged-image chips under both editors: one delegated click
+    // surface per strip — a chip click un-stages its entry (the TUI's
+    // chip-removal parity).
+    ["task-create-chips", "task-input-chips"].forEach(function (stripId) {
+      var strip = document.getElementById(stripId);
+      if (!strip) { return; }
+      strip.addEventListener("click", function (e) {
+        var node = e.target;
+        while (node && node !== strip && !node.action) { node = node.parentNode; }
+        if (!node || node === strip || !node.action) { return; }
+        var a = node.action;
+        if (a.op === "attach-remove") {
+          removeStagedAttachment(state, a.bucket, a.idx);
+        }
+      });
+    });
+    // The attach buttons open their hidden file inputs (the picker flow).
+    [["task-create-attach-btn", "task-create-attach-file", "create"],
+     ["task-input-attach-btn", "task-input-attach-file", "chat"]].forEach(
+      function (pair) {
+        var btn = document.getElementById(pair[0]);
+        var file = document.getElementById(pair[1]);
+        if (btn && file) {
+          btn.addEventListener("click", function (e) {
+            e.preventDefault();
+            file.click();
+          });
+        }
+        if (file) {
+          file.addEventListener("change", function () {
+            var files = (file.files && file.files.length) ? Array.prototype.slice.call(file.files) : [];
+            files.forEach(function (f) {
+              stageAttachment(state, pair[2], { kind: "file", file: f });
+            });
+            file.value = "";
+          });
+        }
+      }
+    );
+    // Drag-n-drop of image files onto either editor (the deliverable's
+    // drop flow): only image files stage, the drop never navigates.
+    [["task-text", "create"], ["task-input-text", "chat"]].forEach(
+      function (pair) {
+        var zone = document.getElementById(pair[0]);
+        if (!zone) { return; }
+        zone.addEventListener("dragover", function (e) {
+          e.preventDefault();
+        });
+        zone.addEventListener("drop", function (e) {
+          e.preventDefault();
+          var files = e.dataTransfer && e.dataTransfer.files;
+          if (!files || !files.length) { return; }
+          Array.prototype.slice.call(files).forEach(function (f) {
+            stageAttachment(state, pair[1], { kind: "file", file: f });
+          });
+        });
+      }
+    );
+    // Paste staging (the clipboard flow): image data on the clipboard
+    // stages INSTEAD of the default paste; a pasted TEXT that is exactly
+    // a supported image path stages as a path chip (the server loads the
+    // project file — the TUI's load_staged_from_path_text parity). Any
+    // other paste stays the browser's default.
+    [["task-text", "create"], ["task-input-text", "chat"]].forEach(
+      function (pair) {
+        var zone = document.getElementById(pair[0]);
+        if (!zone) { return; }
+        zone.addEventListener("paste", function (e) {
+          var items = e.clipboardData && e.clipboardData.items;
+          if (items && items.length) {
+            for (var i = 0; i < items.length; i++) {
+              if (String(items[i].type || "").indexOf("image/") === 0) {
+                e.preventDefault();
+                var f = items[i].getAsFile && items[i].getAsFile();
+                stageAttachment(state, pair[1], {
+                  kind: "file",
+                  file: f,
+                  name: (f && f.name) || "clipboard." + String(items[i].type).slice(6),
+                  size: f ? f.size : 0,
+                });
+                return;
+              }
+            }
+          }
+          var text = e.clipboardData && e.clipboardData.getData
+            ? String(e.clipboardData.getData("text/plain") || "")
+            : "";
+          if (/^[\w./~-]+\.(png|jpe?g|webp|gif)$/i.test(text.trim())) {
+            e.preventDefault();
+            stageAttachment(state, pair[1], { kind: "path", path: text.trim() });
+          }
+        });
+      }
+    );
     // The clarification block's delegated click dispatch (the options /
     // checkboxes / send button carry .action ops — the same walk the
     // task list and the merge screen use). The op handlers mirror the
@@ -4726,6 +5127,15 @@
     // the create-task panel (the MAIN area overlay)
     openCreate: openCreate,
     closeCreate: closeCreate,
+    // staged image attachments (the TUI chips parity): the staging
+    // rules + the payload shapers (the headless tests' introspection seam)
+    stageAttachment: stageAttachment,
+    removeStagedAttachment: removeStagedAttachment,
+    clearStagedAttachments: clearStagedAttachments,
+    renderAttachChips: renderAttachChips,
+    stagedCreateFields: stagedCreateFields,
+    stagedUploadRefs: stagedUploadRefs,
+    attachMediaTypeOf: attachMediaTypeOf,
     // main timeline (the selected task's history view)
     loadViewedTranscript: loadViewedTranscript,
     reloadTimeline: reloadTimeline,

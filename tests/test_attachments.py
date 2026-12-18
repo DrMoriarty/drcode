@@ -15,6 +15,8 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from drcode.compaction import (
     _user_prompt_parts,
     compacted_messages,
@@ -329,3 +331,79 @@ def test_analyze_transcript_url_image_stand_in() -> None:
     stats = analyze_transcript(messages)
     assert stats.user_prompt_count == 1
     assert stats.user_prompts >= IMAGE_URL_ESTIMATE_TOKENS
+
+
+# -- the REST staging helpers (server/web.py mirror of the TUI rules) ----------
+
+
+def test_staged_from_json_files_derives_media_from_extension() -> None:
+    from drcode.server.web import (
+        _attachment_media_type,
+        _staged_from_json_files,
+    )
+
+    # An explicitly declared supported media type wins; the extension is
+    # the fallback (browsers label dropped files octet-stream freely);
+    # anything else is refused at staging time.
+    assert _attachment_media_type("clip.png", "application/octet-stream") == "image/png"
+    assert _attachment_media_type("clip.png", "image/png") == "image/png"
+    assert _attachment_media_type("clip", None) is None
+
+    staged = _staged_from_json_files(
+        [{"filename": "shot.png", "data_base64": "aGVsbG8="}]
+    )
+    assert len(staged) == 1
+    assert staged[0].media_type == "image/png"
+    assert staged[0].data == b"hello"
+
+    with pytest.raises(ValueError, match="base64"):
+        _staged_from_json_files([{"filename": "a.png", "data_base64": "!!!"}])
+    with pytest.raises(ValueError, match="Unsupported image type"):
+        _staged_from_json_files([{"filename": "a.pdf", "data_base64": "aGVsbG8="}])
+
+
+def test_check_staged_enforces_the_tui_limits() -> None:
+    from drcode.server.web import MAX_IMAGE_BYTES, _check_staged, _StagedUpload
+
+    big = _StagedUpload(
+        filename="big.png", media_type="image/png", data=b"x" * (MAX_IMAGE_BYTES + 1)
+    )
+    ok = _StagedUpload(filename="ok.png", media_type="image/png", data=b"x")
+    with pytest.raises(ValueError, match="too large"):
+        _check_staged([big])
+    six = [ok] * 6
+    _check_staged(six)
+    with pytest.raises(ValueError, match="At most"):
+        _check_staged([ok] * 7)
+    # The references already on the target entry count toward the cap
+    # (the TUI's form-bucket parity: a follow-up upload cannot exceed 6).
+    with pytest.raises(ValueError, match="At most"):
+        _check_staged([ok] * 2, already=5)
+
+
+def test_attachment_refs_validate_against_the_task_directory(
+    manager: TaskManager, project_root: Path
+) -> None:
+    from drcode.server.web import WebContext, WebHooks, _attachment_refs
+
+    ctx = WebContext(token="t", manager=manager, hooks=WebHooks())
+    task = manager.create("T", "first")
+    att = manager.storage.save_attachment(task.id, PNG_BYTES, "image/png")
+
+    # A real uploaded reference passes; the media type may come from the
+    # extension when omitted.
+    refs = _attachment_refs(
+        ctx, task.id, [{"filename": att.filename, "media_type": "image/png"}]
+    )
+    assert refs == [att]
+
+    # A fabricated / traversal reference is refused — references are
+    # never accepted blind.
+    with pytest.raises(ValueError, match="not uploaded"):
+        _attachment_refs(ctx, task.id, [{"filename": "ghost.png"}])
+    with pytest.raises(ValueError, match="invalid attachment filename"):
+        _attachment_refs(
+            ctx,
+            task.id,
+            [{"filename": f"../{att.filename}", "media_type": "image/png"}],
+        )

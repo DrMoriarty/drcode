@@ -3113,17 +3113,19 @@ async def test_task_row_status_chip_right_aligns_on_id_line(
     # full-width title. The DOM shim cannot compute flex layout, so the
     # geometry is asserted as: the line wrapper + title among the row's
     # children + a textual scan of the shipped stylesheet.
+    # A COMPLETED row (mergeTask — a task_created frame's summary is
+    # always born queued): no move pair on the id line.
     dom = run_webui(
         tmp_path,
-        frames=[
-            frame(
-                "task_created",
-                task="t1",
-                title="Bug",
-                kind="bug",
-                status="completed",
-                origin="rest",
-            ),
+        ops=[
+            {
+                "op": "mergeTask",
+                "args": [
+                    task_summary_payload(
+                        "t1", title="Bug", kind="bug", status="completed"
+                    )
+                ],
+            },
         ],
     )
     (row,) = rows_of(dom)
@@ -3758,6 +3760,133 @@ async def test_hold_resume_and_cancel_hit_their_endpoints(tmp_path: Path) -> Non
     assert row["class"] == "task status-completed"
     (toast,) = dom["toasts"]
     assert toast["children"][0]["text"] == "task cancelled"
+
+
+@requires_node
+async def test_move_up_down_hit_the_move_endpoint_and_reorder_rows(
+    tmp_path: Path,
+) -> None:
+    """The queued row's ▲/▼ drive POST /tasks/{id}/move?dir=up|down; the
+    response's authoritative `queue` order re-lays the queued category
+    REVERSED (top = farthest from execution — the TUI sidebar's
+    direction; the server array runs index 0 = next to run)."""
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks/t2/move\?dir=up$",
+                json_={
+                    "task": task_summary_payload("t2"),
+                    "queue": ["t1", "t3", "t2"],
+                },
+            )
+        ],
+        frames=[
+            frame("task_created", task="t1", title="One", origin="rest"),
+            frame("task_created", task="t2", title="Two", origin="rest"),
+            frame("task_created", task="t3", title="Three", origin="rest"),
+        ],
+        ops=[{"op": "moveInQueue", "args": ["t2", True]}],
+    )
+    (call,) = dom["calls"]
+    assert call["method"] == "POST"
+    assert call["path"] == "/tasks/t2/move?dir=up"
+    # Display order: reversed execution order — t2 (moved away from
+    # execution) renders at the top of the queue section.
+    queued_rows = [
+        line_of(r)["children"][1]["text"]
+        for r in rows_of(dom)
+        if "status-queued" in r["class"].split()
+    ]
+    assert queued_rows == ["#t2", "#t3", "#t1"]
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast information"
+    assert toast["children"][0]["text"] == "queue updated"
+    assert toast["children"][1]["text"] == "#t2 moved up"
+
+
+@requires_node
+async def test_move_refusal_toasts_the_reason_and_keeps_order(
+    tmp_path: Path,
+) -> None:
+    """The эталон bug-block guard over the web surface: an impossible
+    move is the server's 409 with the TUI toast's reason — surfaced as
+    an error toast, the queue order untouched, no silent no-op."""
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks/t1/move\?dir=down$",
+                status=409,
+                json_={
+                    "error": "bug reports always run first — the swap would"
+                    " cross the bug block"
+                },
+            )
+        ],
+        frames=[
+            frame("task_created", task="t1", title="One", kind="bug", origin="rest"),
+            frame("task_created", task="t2", title="Two", origin="rest"),
+        ],
+        ops=[{"op": "moveInQueue", "args": ["t1", False]}],
+    )
+    (call,) = dom["calls"]
+    assert call["path"] == "/tasks/t1/move?dir=down"
+    queued_rows = [line_of(r)["children"][1]["text"] for r in rows_of(dom)]
+    assert queued_rows == ["#t1", "#t2"]  # unchanged
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "move failed"
+    assert "bug" in toast["children"][1]["text"]
+
+
+@requires_node
+async def test_queued_rows_carry_move_buttons_and_click_dispatches(
+    tmp_path: Path,
+) -> None:
+    """Only queued rows render the ▲/▼ pair (stamped with the row's
+    task id); a click dispatches through the #tasks delegation to the
+    move op WITHOUT selecting the row (the button's .action wins the
+    walk-up over the row's select)."""
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks/t1/move\?dir=down$",
+                json_={
+                    "task": task_summary_payload("t1"),
+                    "queue": ["t1"],
+                },
+            )
+        ],
+        sequence=[
+            {"frame": frame("task_created", task="t1", title="One", origin="rest")},
+            {"frame": frame("task_created", task="t2", title="Two", origin="rest")},
+            {"frame": frame("task_status", task="t2", old="queued", status="active")},
+            {"op": {"op": "wireForms"}},
+            {"clickIn": {"id": "tasks", "op": "move-down", "match": {"task": "t1"}}},
+        ],
+    )
+    (call,) = dom["calls"]
+    assert call["path"] == "/tasks/t1/move?dir=down"
+    # The click did NOT fall through to the row's select.
+    assert dom["state"]["selected"] is None
+    # Only the queued row carries the pair, stamped with its task id.
+    rows = rows_of(dom)
+    for row in rows:
+        buttons = [
+            c for c in line_of(row)["children"] if c.get("class") == "task-op row-move"
+        ]
+        if "status-queued" in row["class"].split():
+            assert [b["action"] for b in buttons] == [
+                {"op": "move-up", "task": "t1"},
+                {"op": "move-down", "task": "t1"},
+            ]
+        else:
+            assert buttons == []
 
 
 @requires_node

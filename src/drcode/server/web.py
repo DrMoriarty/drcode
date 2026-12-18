@@ -33,6 +33,10 @@ Endpoint map (§5):
                             first message — fresh creation only, `target=next`
                             returns the references for the next input)
 `POST /tasks/{id}/hold`     park / resume (`{"on": true|false}`)
+`POST /tasks/{id}/move`     the manual queue reorder (`?dir=up|down`) —
+                            the TUI's Ctrl+Up/Down over the same
+                            ``move_in_queue`` (bug-block guard included);
+                            the response carries the full queue order
 `POST /tasks/{id}/done`     finish by hand (the Ctrl+D semantics)
 `POST /tasks/{id}/cancel`   cancel (the Ctrl+X power-action semantics)
 `DELETE /tasks/{id}`        remove the task entirely (the Ctrl+Delete
@@ -785,7 +789,13 @@ async def list_tasks(request: web.Request) -> web.Response:
         and (kind_filter is None or t.kind is kind_filter)
     ]
     await _annotate_unmerged(ctx, tasks)
-    return web.json_response({"tasks": tasks, "total": len(tasks)})
+    # The live queue order (the manager's queued() sort — the same list
+    # the TUI sidebar's queue section and the pipeline's promotion walk):
+    # the client sorts its queued category by it, so a manual move made
+    # through the endpoint below is visible without reimplementing the
+    # queue key (bug block / rework / blocked tiers) in JavaScript.
+    queue = [t.id for t in ctx.manager.queued()]
+    return web.json_response({"tasks": tasks, "total": len(tasks), "queue": queue})
 
 
 def _hit_payload(hit: TaskHit) -> dict[str, Any]:
@@ -1328,6 +1338,73 @@ async def set_hold(request: web.Request) -> web.Response:
     return web.json_response({"task": task_summary(task, ctx.manager)})
 
 
+def _move_refusal_reason(manager: TaskManager, task_id: str, *, up: bool) -> str:
+    """Why ``move_in_queue`` returned None — the TUI toast's three reasons
+    verbatim (``tui/actions_lifecycle._move_viewed_task``): an impossible
+    move must explain itself, a silent 409 body would read as breakage."""
+    order = manager.queued()
+    task = manager.get(task_id)
+    i = order.index(task) if task in order else -1
+    j = i + 1 if up else i - 1
+    if i == -1 or not 0 <= j < len(order):
+        return (
+            "the task is already farthest from execution"
+            if up
+            else "the task is already next to run"
+        )
+    if (order[j].kind is TaskKind.BUG) != (task.kind is TaskKind.BUG):
+        return (
+            "bug reports always run first — the swap would cross the bug "
+            "block (hold the bug with POST /tasks/{id}/hold to postpone it)"
+        )
+    return (
+        "the task waits for its dependencies — blocked tasks run only "
+        "after every runnable one"
+    )
+
+
+@_json_errors
+async def move_task(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/move?dir=up|down — the manual queue reordering of
+    the TUI's Ctrl+Up/Ctrl+Down (``actions_lifecycle._move_viewed_task``):
+    a QUEUED task steps one position in the backlog (``up`` = away from
+    execution, ``down`` = closer to it — the sidebar runs top = farthest,
+    bottom = next to run) through the SAME manager move the TUI calls
+    (``move_in_queue``), so the persisted stamps and every guard are
+    shared, never reimplemented.
+
+    Guards (the TUI/MCP matrix): unknown id → 404, not queued → 409,
+    unknown/missing ``dir`` → 400, and an impossible move — the queue
+    edge, the bug block (a swap crossing the bug/feature boundary; bug
+    reports always run first, hold the bug to postpone it) or the
+    blocked/rework tiers — → 409 with the TUI toast's reason text; the
+    order is untouched. A legal move re-stamps the whole queue and is a
+    re-advance trigger (the next promotion sees the new order).
+
+    The response carries the moved task's summary plus ``queue`` — the
+    full queued() id order after the move — so the web client can lay
+    out its queued category without a refetch."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    raw_dir = request.query.get("dir", "")
+    if raw_dir not in ("up", "down"):
+        raise ValueError("dir must be 'up' or 'down'")
+    up = raw_dir == "up"
+    task = _require_known(ctx, task_id)
+    if task.status is not TaskStatus.QUEUED:
+        raise _Denied(task, "only a queued task can be moved in the queue")
+    moved = ctx.manager.move_in_queue(task_id, up=up)
+    if moved is None:
+        raise _Denied(task, _move_refusal_reason(ctx.manager, task_id, up=up))
+    ctx.hooks.schedule_advance()
+    return web.json_response(
+        {
+            "task": task_summary(moved, ctx.manager),
+            "queue": [t.id for t in ctx.manager.queued()],
+        }
+    )
+
+
 @_json_errors
 async def mark_done(request: web.Request) -> web.Response:
     """POST /tasks/{id}/done — finish by hand (the Ctrl+D semantics):
@@ -1641,6 +1718,7 @@ def make_app(ctx: WebContext) -> web.Application:
     app.router.add_post("/tasks/{task_id}/input", send_input)
     app.router.add_post("/tasks/{task_id}/attachments", upload_attachments)
     app.router.add_post("/tasks/{task_id}/hold", set_hold)
+    app.router.add_post("/tasks/{task_id}/move", move_task)
     app.router.add_post("/tasks/{task_id}/done", mark_done)
     app.router.add_post("/tasks/{task_id}/cancel", cancel_task)
     app.router.add_delete("/tasks/{task_id}", delete_task)

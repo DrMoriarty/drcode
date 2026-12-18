@@ -390,6 +390,144 @@ async def test_hold_resume_cycle(
     assert calls == ["advance"]
 
 
+# -- move (the manual queue reorder, the TUI Ctrl+Up/Down semantics) ----------------
+
+
+async def test_move_up_down_reorders_queue_and_advances(
+    client: TestClient, manager: TaskManager, hooks: WebHooks
+) -> None:
+    calls = recorded_calls(hooks)
+    a = manager.create("a", "a")
+    b = manager.create("b", "b")
+    c = manager.create("c", "c")
+    # queued(): [a, b, c] — index 0 = next to run (the TUI displays the
+    # list reversed: top of the sidebar = farthest from execution).
+    resp = await client.post(
+        f"/tasks/{b.id}/move", headers=auth_headers(), params={"dir": "up"}
+    )
+    assert resp.status == 200
+    payload = await resp.json()
+    # up = one step AWAY from execution = toward the queued() tail.
+    assert [t.title for t in manager.queued()] == ["a", "c", "b"]
+    # The response carries the moved summary AND the authoritative queue
+    # order (the client re-lays its queued category from it, no refetch).
+    assert payload["task"]["id"] == b.id
+    assert payload["queue"] == [a.id, c.id, b.id]
+    # A queue reorder is a re-advance trigger (the next promotion must
+    # see the new order).
+    assert calls == ["advance"]
+
+    calls.clear()
+    down = await client.post(
+        f"/tasks/{c.id}/move", headers=auth_headers(), params={"dir": "down"}
+    )
+    assert down.status == 200
+    assert [t.title for t in manager.queued()] == ["c", "a", "b"]
+    assert calls == ["advance"]
+
+
+async def test_move_crossing_bug_block_is_refused_unchanged(
+    client: TestClient, manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The эталон guard: bug reports always run first — a swap crossing
+    the bug block is a 409 whose body is the TUI toast's reason, and the
+    queue order is untouched (a silent no-op would read as breakage)."""
+    calls = recorded_calls(hooks)
+    manager.create("bug", "bug", kind=TaskKind.BUG)
+    a = manager.create("a", "a")
+    manager.create("b", "b")
+    # queued(): [bug, a, b] — moving `a` down would cross the bug block.
+    resp = await client.post(
+        f"/tasks/{a.id}/move", headers=auth_headers(), params={"dir": "down"}
+    )
+    assert resp.status == 409
+    body = await resp.json()
+    assert "bug" in body["error"]
+    assert [t.title for t in manager.queued()] == ["bug", "a", "b"]
+    assert calls == []  # refused — no re-advance either
+
+    # The legal direction still moves.
+    up = await client.post(
+        f"/tasks/{a.id}/move", headers=auth_headers(), params={"dir": "up"}
+    )
+    assert up.status == 200
+    assert [t.title for t in manager.queued()] == ["bug", "b", "a"]
+
+
+async def test_move_blocked_tier_is_refused(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """A dependency-blocked task sinks below every runnable one — a swap
+    across that boundary is refused (the stamps would snap straight
+    back, looking like a no-op)."""
+    dep = manager.create("dep", "dep")
+    manager.create("a", "a")
+    blocked = manager.create("blocked", "blocked")
+    blocked.depends_on = [dep.id]
+    manager.storage.save(blocked)
+    # queued(): [dep, a, blocked] — the blocked tier sinks to the tail
+    # (farthest from execution); moving it DOWN would cross the boundary.
+    resp = await client.post(
+        f"/tasks/{blocked.id}/move", headers=auth_headers(), params={"dir": "down"}
+    )
+    assert resp.status == 409
+    body = await resp.json()
+    assert "dependencies" in body["error"]
+    assert [t.title for t in manager.queued()] == ["dep", "a", "blocked"]
+
+
+async def test_move_queue_edge_is_refused(
+    client: TestClient, manager: TaskManager
+) -> None:
+    a = manager.create("a", "a")
+    resp = await client.post(
+        f"/tasks/{a.id}/move", headers=auth_headers(), params={"dir": "down"}
+    )
+    assert resp.status == 409
+    body = await resp.json()
+    assert "next to run" in body["error"]
+
+
+async def test_move_gates_status_id_and_dir(
+    client: TestClient, manager: TaskManager
+) -> None:
+    task = manager.create("a", "a")
+    # Only a queued task moves.
+    task.status = TaskStatus.ACTIVE
+    manager.storage.save(task)
+    busy = await client.post(
+        f"/tasks/{task.id}/move", headers=auth_headers(), params={"dir": "up"}
+    )
+    assert busy.status == 409
+    # Unknown id → 404 (the shared _require_known hint).
+    ghost = await client.post(
+        "/tasks/ghost/move", headers=auth_headers(), params={"dir": "up"}
+    )
+    assert ghost.status == 404
+    # Unknown / missing dir → 400.
+    bad_dir = await client.post(
+        f"/tasks/{task.id}/move", headers=auth_headers(), params={"dir": "sideways"}
+    )
+    assert bad_dir.status == 400
+    no_dir = await client.post(f"/tasks/{task.id}/move", headers=auth_headers())
+    assert no_dir.status == 400
+
+
+async def test_list_tasks_carries_queue_order(
+    client: TestClient, manager: TaskManager
+) -> None:
+    a = manager.create("a", "a")
+    b = manager.create("b", "b")
+    manager.create("bug", "bug", kind=TaskKind.BUG)
+    resp = await client.get("/tasks", headers=auth_headers())
+    assert resp.status == 200
+    payload = await resp.json()
+    # The manager's queued() sort — bug block first, then creation order.
+    assert payload["queue"] == [b.id for b in manager.queued()]
+    assert payload["queue"][0] == manager.queued()[0].id
+    assert a.id in payload["queue"] and b.id in payload["queue"]
+
+
 async def test_done_completes_research_and_advances(
     client: TestClient, manager: TaskManager, hooks: WebHooks
 ) -> None:

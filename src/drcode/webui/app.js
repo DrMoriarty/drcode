@@ -62,8 +62,8 @@
  *     dialog sits in the document-level Escape ladder (wireForms):
  *     Escape closes it exactly like the × button;
  *   restClient(transport) + loadTasks / createTask / sendInput /
- *     setHold / cancelTask / markDone / deleteTask / setKind /
- *     setDeps (+ the
+ *     setHold / moveInQueue / cancelTask / markDone / deleteTask /
+ *     setKind / setDeps (+ the
  *     addDep / removeDep wrappers computing the FULL depends_on array
  *     from the merged summary before the PATCH) — the REST control
  *     layer, transport-injected (browser wiring passes fetchTransport,
@@ -2151,13 +2151,53 @@
     state.taskRev = (state.taskRev || 0) + 1;
   }
 
-  function applyTaskList(state, tasks) {
+  function applyQueueOrder(state, queue) {
+    /* Lay the QUEUED rows out in the server's queue order (the `queue`
+     * id array of GET /tasks and POST /tasks/{id}/move — the manager's
+     * queued() sort, INDEX 0 = NEXT TO RUN: bugs first, then rework,
+     * then the stamped order with the blocked tier sunk). The queue
+     * section DISPLAYS the reversed run — top = farthest from
+     * execution, bottom = next to run, exactly the TUI sidebar (so a
+     * row's ▲ "away from execution" points up). Only the queued
+     * entries are permuted among their own list positions (the other
+     * categories keep their creation order); ids unknown to the loaded
+     * list are skipped, a queued task missing from the array keeps its
+     * relative place at the end of the group (a WS-born row before the
+     * next refetch). An absent/empty array is a no-op (an older
+     * server, nothing queued). */
+    if (!queue || !queue.length) { return state; }
+    var pos = {};
+    for (var i = 0; i < queue.length; i++) {
+      // First occurrence wins; the display position REVERSES the
+      // execution order (index 0 = next to run renders at the bottom).
+      if (pos[queue[i]] === undefined) { pos[queue[i]] = queue.length - 1 - i; }
+    }
+    var ordered = state.tasks.filter(function (t) {
+      return t.status === "queued" && pos[t.id] !== undefined;
+    }).sort(function (a, b) { return pos[a.id] - pos[b.id]; });
+    var rest = state.tasks.filter(function (t) {
+      return t.status === "queued" && pos[t.id] === undefined;
+    });
+    var merged = ordered.concat(rest);
+    var mi = 0;
+    state.tasks = state.tasks.map(function (t) {
+      return t.status === "queued" ? merged[mi++] : t;
+    });
+    bumpTaskRev(state);
+    state.dom.renderTasks(state);
+    return state;
+  }
+
+  function applyTaskList(state, tasks, queue) {
     state.tasks = tasks || [];
     state.tasksById = {};
     state.tasks.forEach(function (t) { state.tasksById[t.id] = t; });
     bumpTaskRev(state);
     state.dom.renderTasks(state);
-    return state.tasks;
+    // The queued category follows the server's queue order (see
+    // applyQueueOrder): the sidebar's queue section reads top = farthest,
+    // bottom = next to run, like the TUI's.
+    return applyQueueOrder(state, queue).tasks;
   }
 
   async function loadTasks(state, rest) {
@@ -2174,7 +2214,7 @@
       var payload = await rest("GET", tasksPath(state), null);
       if (state.loadReq !== req) { return null; } // superseded by a newer request
       if ((state.taskRev || 0) !== rev) { return null; } // the list moved on mid-flight
-      return applyTaskList(state, payload && payload.tasks);
+      return applyTaskList(state, payload && payload.tasks, payload && payload.queue);
     } catch (e) {
       state.dom.toast({
         severity: "error",
@@ -2449,6 +2489,42 @@
       return null;
     } finally {
       opRelease(state, "hold:" + taskId);
+    }
+  }
+
+  async function moveInQueue(state, rest, taskId, up) {
+    /* POST /tasks/{id}/move?dir=up|down — the manual queue reorder of
+     * the TUI's Ctrl+Up/Ctrl+Down: `up` moves the queued task one step
+     * AWAY from execution (up the sidebar's queue section), `down` —
+     * one step closer. The server runs the TUI's own manager move, so
+     * every guard travels with it: an impossible move (the queue edge,
+     * the bug block, the blocked/rework tiers) is a 409 whose body is
+     * the TUI toast's reason — surfaced here as an error toast, the
+     * order untouched. Success merges the moved summary and re-lays the
+     * queued category from the response's authoritative `queue` order
+     * (the manager re-stamps the whole queue on a manual move). */
+    if (!opClaim(state, "move:" + taskId)) { return null; }
+    try {
+      var payload = await rest(
+        "POST", "/tasks/" + taskId + "/move?dir=" + (up ? "up" : "down"), null
+      );
+      mergeTask(state, payload.task);
+      applyQueueOrder(state, payload.queue);
+      state.dom.toast({
+        title: "queue updated",
+        message: "#" + taskId + " moved " + (up ? "up" : "down"),
+        severity: "information",
+      });
+      return payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "move failed",
+        message: e.message || String(e),
+      });
+      return null;
+    } finally {
+      opRelease(state, "move:" + taskId);
     }
   }
 
@@ -3330,9 +3406,12 @@
     function taskRow(state, t) {
       /* One task row (id, title, status chip, the clarification/pending
        * badges) — moved out of renderTasks when the flat list became
-       * categories. The row's per-task op buttons are GONE: every
-       * context-dependent action lives in the header strip's
-       * #task-toolbar now (a click on the row just selects the task). */
+       * categories. The context-dependent action buttons live in the
+       * header strip's #task-toolbar now; the ONE per-row exception is
+       * the queued task's move pair (▲/▼): the manual queue reorder is
+       * positional — it must sit ON the row it moves (the TUI's
+       * Ctrl+Up/Down over the same manager move; a click never selects
+       * the row). */
       var cls = "task status-" + (t.status || "?") +
         (t.hold ? " hold" : "") +
         (t.has_clarification ? " needs-input" : "") +
@@ -3355,6 +3434,21 @@
         line.appendChild(el("span", "badge", "needs input"));
       } else if (t.pending_input_count) {
         line.appendChild(el("span", "badge", t.pending_input_count + " queued"));
+      }
+      if (t.status === "queued") {
+        // The move pair (the TUI Ctrl+Up/Down parity): up = away from
+        // execution (up the queue section), down = closer to it. Both
+        // stay rendered at the queue edges — an impossible move is the
+        // server's 409 with the TUI toast's reason (the MCP discipline:
+        // the refusal explains itself instead of hiding the button).
+        var upBtn = el("button", "task-op row-move", "▲");
+        upBtn.title = "Move up (away from execution)";
+        upBtn.action = { op: "move-up", task: t.id };
+        line.appendChild(upBtn);
+        var downBtn = el("button", "task-op row-move", "▼");
+        downBtn.title = "Move down (closer to execution)";
+        downBtn.action = { op: "move-down", task: t.id };
+        line.appendChild(downBtn);
       }
       row.appendChild(line);
       row.appendChild(el("span", "task-title", t.title || "(untitled)"));
@@ -4352,6 +4446,12 @@
           state.dom.renderTasks(state);
         } else if (a.op === "select") {
           selectTask(state, a.task);
+        } else if (a.op === "move-up" || a.op === "move-down") {
+          // A queued row's ▲/▼: the manual queue reorder (the TUI
+          // Ctrl+Up/Down parity). The click is consumed here — it never
+          // falls through to the row's select (the button's .action
+          // wins the walk-up).
+          moveInQueue(state, rest, a.task, a.op === "move-up");
         }
       });
     }
@@ -5178,6 +5278,7 @@
     createTask: createTask,
     sendInput: sendInput,
     setHold: setHold,
+    moveInQueue: moveInQueue,
     cancelTask: cancelTask,
     markDone: markDone,
     deleteTask: deleteTask,

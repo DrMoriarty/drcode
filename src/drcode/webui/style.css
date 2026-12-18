@@ -867,10 +867,12 @@ body.drc-strip-live #app {
 
 .task.needs-input .badge { border-color: var(--error); color: var(--error); }
 
-/* The per-row op buttons are gone from the sidebar rows (every
- * context-dependent action lives in the header strip's #task-toolbar
- * now); the .task-op chrome survives for the dependency chips' ×
- * remove buttons (.task-op.dep-remove). */
+/* The per-row op buttons came back for exactly one case: the queued
+ * row's move pair (▲/▼ — the manual queue reorder, positional by
+ * nature, must sit on the row it moves). Every other context-dependent
+ * action lives in the header strip's #task-toolbar; the .task-op chrome
+ * also serves the dependency chips' × remove buttons
+ * (.task-op.dep-remove). */
 .task-op {
   background: transparent;
   color: var(--muted);
@@ -883,6 +885,17 @@ body.drc-strip-live #app {
 }
 
 .task-op:hover { color: var(--text); border-color: var(--accent); }
+
+.task-op.row-move {
+  /* The queue-move pair rides the id line's right edge, after the
+   * status chip (which owns the margin-left:auto pin); a tight pair,
+   * dimmer than text so a long backlog stays quiet. */
+  padding: 0 0.3rem;
+  line-height: 1.2;
+  visibility: hidden;
+}
+.task:hover .task-op.row-move,
+.task.selected .task-op.row-move { visibility: visible; }
 
 /* The input row of the SELECTED task lives at the bottom of #main-col
  * (under the scrolling #timeline), NOT in the sidebar. Same show/hide

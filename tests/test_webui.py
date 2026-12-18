@@ -179,7 +179,11 @@ Four layers are verified:
   the TUI-Apply shape (every group travels; slots as null / "custom" /
   flat "provider/model", custom entries on demand with the masked key
   kept server-side; a custom slot without model+base_url is refused
-  client-side). Goals have NO tab here — editing lives in the
+  client-side). The modal carries ONE common footer — no per-tab save
+  buttons: «apply» persists every tab with a real diff (per-tab PATCH
+  + the models PUT only when the models draft differs) and stays open,
+  «save» persists the same set and closes the modal. Goals have NO tab
+  here — editing lives in the
   standalone goals window (the sidebar's Goals section entries):
   create (POST), edit description/notes, reparent, archive (the
   registry's only lifecycle exit — no delete). Principles likewise have
@@ -1391,7 +1395,8 @@ const els = {
   "set-max_dev_rounds": Object.assign(new El("input"), { value: "" }),
   "set-parallel_tasks": Object.assign(new El("input"), { value: "" }),
   "set-esc_abort": Object.assign(new El("select"), { value: "" }),
-  "settings-save-project": new El("button"),
+  "settings-save": new El("button"),
+  "settings-apply": new El("button"),
   "set-subagents_coder": Object.assign(new El("input"), { value: "" }),
   "set-subagents_researcher": Object.assign(new El("input"), { value: "" }),
   "set-web_fetch_mode": Object.assign(new El("select"), { value: "" }),
@@ -1403,18 +1408,15 @@ const els = {
   "settings-skill-role": Object.assign(new El("select"), { value: "coder" }),
   "settings-skill-name": Object.assign(new El("input"), { value: "" }),
   "settings-skill-add": new El("button"),
-  "settings-save-agents": new El("button"),
   "set-github_enabled": Object.assign(new El("input"), { checked: false }),
   "set-github_token": Object.assign(new El("input"), { value: "" }),
   "set-github_repo": Object.assign(new El("input"), { value: "" }),
   "set-github_sync_interval": Object.assign(new El("select"), { value: "" }),
   "set-notifications_enabled": Object.assign(new El("input"), { checked: false }),
   "set-ntfy_topic": Object.assign(new El("input"), { value: "" }),
-  "settings-save-github": new El("button"),
   "settings-model-roles": new El("ul"),
   "settings-role-maps": new El("ul"),
   "set-split_giant_prompt": Object.assign(new El("input"), { checked: false }),
-  "settings-save-models": new El("button"),
   "goal-new-title": Object.assign(new El("input"), { value: "" }),
   "goal-new-type": Object.assign(new El("select"), { value: "idea" }),
   "goal-new-parent": Object.assign(new El("select"), { value: "" }),
@@ -1568,9 +1570,13 @@ for (const step of seq) {
   } else if (step.click !== undefined) {
     // A click on one of the static wired elements (confirm buttons,
     // the selected-task ops…). The handler may kick off an async REST
-    // op — flush the microtask chain before the next step.
+    // op — and the common footer's saveAll chain awaits SEVERAL
+    // requests in sequence (per-tab PATCH, then the models PUT), so
+    // flush the microtask chain a fixed handful of turns before the
+    // next step (a fully settled click is the old single-turn behavior
+    // plus no-ops).
     els[step.click].fire("click");
-    await tick();
+    for (let i = 0; i < 8; i++) { await tick(); }
   } else if (step.set !== undefined) {
     // Set a field's value AND fire the events the field listens to —
     // the settings drafts update through the same "input"/"change"
@@ -7376,7 +7382,7 @@ async def test_settings_project_patch_sends_only_changed_fields(tmp_path: Path) 
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openSettings"}},
             {"set": {"id": "set-completed_retention", "value": "30"}},
-            {"click": "settings-save-project"},
+            {"click": "settings-save"},
         ],
         routes=settings_routes()
         + [route("PATCH", r"^/settings$", json_=settings_payload())],
@@ -7396,7 +7402,7 @@ async def test_settings_git_policy_patch_carries_both_roles(tmp_path: Path) -> N
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openSettings"}},
             {"set": {"id": "set-gp-tester", "value": "push"}},
-            {"click": "settings-save-project"},
+            {"click": "settings-save"},
         ],
         routes=settings_routes()
         + [route("PATCH", r"^/settings$", json_=settings_payload())],
@@ -7416,7 +7422,7 @@ async def test_settings_masked_secret_is_never_sent_back(tmp_path: Path) -> None
             {"op": {"op": "setSettingsTab", "args": ["github"]}},
             {"set": {"id": "set-github_repo", "value": "owner/repo"}},
             {"check": {"id": "set-github_enabled", "on": True}},
-            {"click": "settings-save-github"},
+            {"click": "settings-save"},
         ],
         routes=settings_routes()
         + [route("PATCH", r"^/settings$", json_=settings_payload())],
@@ -7437,7 +7443,7 @@ async def test_settings_new_secret_value_is_sent(tmp_path: Path) -> None:
             {"op": {"op": "openSettings"}},
             {"op": {"op": "setSettingsTab", "args": ["github"]}},
             {"set": {"id": "set-github_token", "value": "fresh-token"}},
-            {"click": "settings-save-github"},
+            {"click": "settings-save"},
         ],
         routes=settings_routes()
         + [route("PATCH", r"^/settings$", json_=settings_payload())],
@@ -7456,7 +7462,7 @@ async def test_settings_skills_editor_patches_the_wholesale_map(tmp_path: Path) 
             {"set": {"id": "settings-skill-name", "value": "deploy"}},
             {"click": "settings-skill-add"},
             {"clickIn": {"id": "settings-skills", "op": "skill-remove"}},
-            {"click": "settings-save-agents"},
+            {"click": "settings-save"},
         ],
         routes=settings_routes()
         + [route("PATCH", r"^/settings$", json_=settings_payload())],
@@ -7476,7 +7482,7 @@ async def test_models_named_slot_put_sends_every_group(tmp_path: Path) -> None:
             {"op": {"op": "setSettingsTab", "args": ["models"]}},
             {"set": {"id": "slot-coding", "value": "named"}},
             {"set": {"id": "slot-named-coding", "value": "openai/gpt-5"}},
-            {"click": "settings-save-models"},
+            {"click": "settings-save"},
         ],
         routes=settings_routes()
         + [route("PUT", r"^/settings/models$", json_=models_payload())],
@@ -7503,7 +7509,7 @@ async def test_models_custom_slot_requires_entry_then_puts_it(tmp_path: Path) ->
             {"op": {"op": "openSettings"}},
             {"op": {"op": "setSettingsTab", "args": ["models"]}},
             {"set": {"id": "slot-coding", "value": "custom"}},
-            {"click": "settings-save-models"},
+            {"click": "settings-save"},
         ],
         routes=settings_routes(),
     )
@@ -7522,7 +7528,7 @@ async def test_models_custom_slot_requires_entry_then_puts_it(tmp_path: Path) ->
             {"set": {"id": "slot-coding", "value": "custom"}},
             {"set": {"id": "custom-model-coding", "value": "my-model"}},
             {"set": {"id": "custom-base-coding", "value": "https://api.example.com"}},
-            {"click": "settings-save-models"},
+            {"click": "settings-save"},
         ],
         routes=settings_routes()
         + [route("PUT", r"^/settings/models$", json_=models_payload())],
@@ -7871,7 +7877,7 @@ async def test_settings_save_error_degrades_into_error_toast(tmp_path: Path) -> 
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openSettings"}},
             {"set": {"id": "set-completed_retention", "value": "30"}},
-            {"click": "settings-save-project"},
+            {"click": "settings-save"},
         ],
         routes=settings_routes()
         + [
@@ -7888,6 +7894,111 @@ async def test_settings_save_error_degrades_into_error_toast(tmp_path: Path) -> 
     assert "unknown settings field" in toast["children"][1]["text"]
     # The edit survives the refusal (the field keeps the typed value).
     assert dom["settings"]["fields"]["set-completed_retention"]["value"] == "30"
+
+
+async def test_settings_footer_save_closes_and_apply_stays_open(tmp_path: Path) -> None:
+    # No diff anywhere: apply persists NOTHING and stays open, save
+    # persists nothing either but STILL closes (the deliverable's
+    # contract — save is the closing exit).
+    base = [
+        {"op": {"op": "wireForms"}},
+        {"op": {"op": "openSettings"}},
+    ]
+    dom = run_webui(
+        tmp_path,
+        sequence=base + [{"click": "settings-apply"}],
+        routes=settings_routes(),
+    )
+    assert dom["state"]["view"] == "settings"
+    assert not calls_to(dom, "PATCH", r"^/settings$")
+    assert not calls_to(dom, "PUT", r"^/settings/models$")
+    dom = run_webui(
+        tmp_path, sequence=base + [{"click": "settings-save"}], routes=settings_routes()
+    )
+    assert not calls_to(dom, "PATCH", r"^/settings$")
+    assert not calls_to(dom, "PUT", r"^/settings/models$")
+    assert dom["state"]["view"] == "run"
+
+
+async def test_settings_apply_persists_all_changed_tabs_and_stays(
+    tmp_path: Path,
+) -> None:
+    # Two project tabs carry a diff: one PATCH per tab (project first,
+    # github second), the untouched agents tab sends nothing — and the
+    # modal stays open.
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"set": {"id": "set-completed_retention", "value": "30"}},
+            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"set": {"id": "set-github_repo", "value": "owner/repo"}},
+            {"click": "settings-apply"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    patches = calls_to(dom, "PATCH", r"^/settings$")
+    assert [p["body"] for p in patches] == [
+        {"completed_retention": "30"},
+        {"github_repo": "owner/repo"},
+    ]
+    assert not calls_to(dom, "PUT", r"^/settings/models$")
+    assert dom["state"]["view"] == "settings"
+
+
+async def test_settings_save_persists_all_changed_tabs_then_closes(
+    tmp_path: Path,
+) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"set": {"id": "set-completed_retention", "value": "30"}},
+            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"set": {"id": "set-github_repo", "value": "owner/repo"}},
+            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"check": {"id": "set-split_giant_prompt", "on": True}},
+            {"click": "settings-save"},
+        ],
+        routes=settings_routes()
+        + [
+            route("PATCH", r"^/settings$", json_=settings_payload()),
+            route("PUT", r"^/settings/models$", json_=models_payload()),
+        ],
+    )
+    patches = calls_to(dom, "PATCH", r"^/settings$")
+    assert [p["body"] for p in patches] == [
+        {"completed_retention": "30"},
+        {"github_repo": "owner/repo"},
+    ]
+    puts = calls_to(dom, "PUT", r"^/settings/models$")
+    assert len(puts) == 1
+    assert puts[0]["body"]["split_giant_prompt"] is True
+    # The closing exit: after the saves the run view is back.
+    assert dom["state"]["view"] == "run"
+
+
+async def test_settings_models_put_skipped_without_a_models_diff(
+    tmp_path: Path,
+) -> None:
+    # A project-only change must not PUT the models (the PUT fires
+    # only when the models draft differs from its seed).
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"set": {"id": "set-completed_retention", "value": "30"}},
+            {"click": "settings-apply"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    assert len(calls_to(dom, "PATCH", r"^/settings$")) == 1
+    assert not calls_to(dom, "PUT", r"^/settings/models$")
 
 
 async def test_settings_close_returns_to_the_run_view(tmp_path: Path) -> None:
@@ -7981,6 +8092,8 @@ async def test_settings_js_served(client: TestClient) -> None:
         "closeSettings",
         "saveSettingsTab",
         "saveModels",
+        "saveAllSettings",
+        "modelsDraftDiffers",
         "applySettingsFrame",
         "applyGoalsFrame",
         "applyPrinciplesFrame",
@@ -8039,6 +8152,11 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'id="settings-model-roles"',
         'id="settings-role-maps"',
         'id="set-split_giant_prompt"',
+        # the ONE common footer (apply persists + stays, save persists
+        # + closes — the per-tab buttons are gone)
+        'id="settings-footer"',
+        'id="settings-apply"',
+        'id="settings-save"',
         # the goals (the registries live in the standalone windows —
         # no settings-tab markup for either)
         'id="goal-new-title"',
@@ -8071,6 +8189,11 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         # the header's refresh button (removed — openSettings reloads
         # /settings, /settings/models and /goals on every open anyway)
         'id="settings-refresh"',
+        # the per-tab save buttons (replaced by the ONE common footer)
+        'id="settings-save-project"',
+        'id="settings-save-agents"',
+        'id="settings-save-github"',
+        'id="settings-save-models"',
     ):
         assert gone not in body, gone
 

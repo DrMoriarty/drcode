@@ -2164,6 +2164,37 @@ body.drc-strip-live #app {
 .settings-pane[hidden] { display: none; }
 .set-editor[hidden] { display: none; }
 
+/* The ONE common footer of the settings modal (the per-tab save
+ * buttons are gone): sticky to the modal-box bottom edge, so the
+ * save/apply pair stays reachable while long forms scroll. The
+ * primary «save» (persists + closes) sits right of «apply». */
+#settings-footer {
+  position: sticky;
+  bottom: -0.8rem; /* cancel the box's own bottom padding */
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.8rem;
+  padding: 0.5rem 0 0.3rem;
+  border-top: 1px solid var(--border);
+  background: var(--panel, var(--bg));
+}
+
+#settings-footer button {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.74rem;
+  padding: 0.15rem 0.7rem;
+  cursor: pointer;
+}
+
+#settings-footer button:hover { color: var(--text); border-color: var(--accent); }
+#settings-save { color: var(--accent); border-color: var(--accent); }
+#settings-save:hover { color: var(--accent); border-color: var(--accent); }
+
 .settings-pane {
   max-width: 34rem;
   display: flex;

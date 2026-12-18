@@ -284,7 +284,6 @@
           <option value="double_press">double press</option>
           <option value="instant">instant</option>
         </select></label>
-      <button id="settings-save-project" type="button">save</button>
     </form>
     <form id="settings-tab-agents" class="settings-pane" hidden>
       <label class="set-row"><span>subagents · coder</span>
@@ -324,7 +323,6 @@
           <input id="settings-skill-name" placeholder="skill name" aria-label="skill name">
           <button id="settings-skill-add" type="button">add</button>
         </div></div>
-      <button id="settings-save-agents" type="button">save</button>
     </form>
     <form id="settings-tab-github" class="settings-pane" hidden>
       <label class="set-row"><span>github sync</span>
@@ -343,7 +341,6 @@
         <input id="set-notifications_enabled" type="checkbox"></label>
       <label class="set-row"><span>ntfy topic</span>
         <input id="set-ntfy_topic"></label>
-      <button id="settings-save-github" type="button">save</button>
     </form>
     <form id="settings-tab-models" class="settings-pane" hidden>
       <div class="set-row set-block"><span>model slots per role</span>
@@ -352,8 +349,15 @@
         <ul id="settings-role-maps" aria-label="role overrides"></ul></div>
       <label class="set-row"><span>split giant prompt (compaction)</span>
         <input id="set-split_giant_prompt" type="checkbox"></label>
-      <button id="settings-save-models" type="button">apply</button>
     </form>
+    <!-- The ONE common footer (the per-tab save buttons are gone):
+         «apply» persists every changed tab and stays open, «save»
+         persists the same set and CLOSES the modal — the only exit
+         paths that save; ×/backdrop/Escape keep discarding. -->
+    <div id="settings-footer">
+      <button id="settings-apply" type="button">apply</button>
+      <button id="settings-save" type="button">save</button>
+    </div>
     </div>
   </div>
   <!-- The principles window (the sidebar's «→ all principles…» entry):

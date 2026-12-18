@@ -17,7 +17,10 @@
  *   GET /principles, PATCH /principles/{id} — the principles registry
  *
  * The screen is organized as FOUR tabs (project / agents / github /
- * models); every tab saves through exactly one endpoint call above.
+ * models); the ONE common footer (no per-tab save buttons) saves them:
+ * saveAllSettings PATCHes every tab that carries a real draft-vs-base
+ * diff and PUTs the models only when the models draft differs —
+ * «apply» then stays open, «save» closes the modal.
  * The goals registry has NO tab here — editing lives in the standalone
  * goals window (the sidebar's Goals section entries, below);
  * loadGoals serves that window and its WS frames. The principles
@@ -69,8 +72,17 @@
  *                                      goals window and loadPrinciples
  *                                      the principles window — not a
  *                                      settings tab)
- *   saveSettingsTab(state, rest, tab)— the PATCH (diffed draft → 400s
- *                                      degrade into toasts)
+ *   saveSettingsTab(state, rest, tab, patch?)
+ *                                    — the PATCH (diffed draft → 400s
+ *                                      degrade into toasts; a staged
+ *                                      patch may be passed by the
+ *                                      saveAll chain)
+ *   saveAllSettings(state, rest, close)
+ *                                    — the common footer's engine
+ *                                      (per-tab PATCHes over the real
+ *                                      diffs + the conditional models
+ *                                      PUT; close=true exits the modal)
+ *   modelsDraftDiffers(state)        — the models PUT gate (draft vs base)
  *   saveModels(state, rest)          — the PUT (validated draft)
  *   addSkill / removeSkill           — the skills_enabled editor
  *   startGoalEdit / saveGoalEdit /   — the goal editor + create +
@@ -439,10 +451,53 @@
     return patch;
   }
 
-  async function saveSettingsTab(state, rest, tab) {
+  function modelsDraftDiffers(state) {
+    /* The models PUT fires only on a real diff: the mBase snapshot
+     * taken at seed time is compared field group by field group (the
+     * draft keeps the same string-typed token/timeout values, so a
+     * shallow deep-equality over the same shape is exact). */
+    var s = state.settings;
+    if (!s.mDraft || !s.mBase) { return false; }
+    return !eq(copy({
+      slots: s.mDraft.slots,
+      customs: s.mDraft.customs,
+      tokens: s.mDraft.tokens,
+      timeouts: s.mDraft.timeouts,
+      efforts: s.mDraft.efforts,
+      split: s.mDraft.split,
+    }), s.mBase);
+  }
+
+  async function saveAllSettings(state, rest, close) {
+    /* The common footer's engine: PATCH /settings for every project
+     * tab that carries a REAL draft-vs-base diff (an unchanged tab
+     * sends nothing) + PUT /settings/models only when the models
+     * draft differs from its base — then either stays open (apply)
+     * or closes the modal (save). Every patch is staged UP FRONT:
+     * each saveSettingsTab re-seeds the drafts from the server dump,
+     * which would otherwise wipe the edits staged for the tabs saved
+     * later. A failed save aborts the rest (the error toast is
+     * already up) and keeps the modal open either way. */
+    var s = state.settings;
+    if (!rest || !s || !s.draft) { return; }
+    var staged = ["project", "agents", "github"].map(function (tab) {
+      return { tab: tab, patch: buildPatch(state, tab) };
+    });
+    var putModels = modelsDraftDiffers(state);
+    for (var i = 0; i < staged.length; i++) {
+      var item = staged[i];
+      if (!Object.keys(item.patch).length) { continue; }
+      var dump = await saveSettingsTab(state, rest, item.tab, item.patch);
+      if (!dump) { return; }
+    }
+    if (putModels && !(await saveModels(state, rest))) { return; }
+    if (close) { closeSettings(state); }
+  }
+
+  async function saveSettingsTab(state, rest, tab, patch) {
     if (!rest || !TAB_FIELDS[tab]) { return null; }
     if (!state.settings.draft) { return null; }
-    var patch = buildPatch(state, tab);
+    patch = patch || buildPatch(state, tab);
     var key = "settings-save:" + tab;
     if (!opClaim(state, key)) { return null; }
     try {
@@ -1314,18 +1369,13 @@
         closeSettings(state);
       });
     }
-    // The three settings tabs' save buttons.
-    staticBtn("settings-save-project", function () {
-      saveSettingsTab(state, rest, "project");
+    // The ONE common footer: «apply» persists every changed tab and
+    // stays open, «save» persists the same and closes the modal.
+    staticBtn("settings-apply", function () {
+      saveAllSettings(state, rest, false);
     });
-    staticBtn("settings-save-agents", function () {
-      saveSettingsTab(state, rest, "agents");
-    });
-    staticBtn("settings-save-github", function () {
-      saveSettingsTab(state, rest, "github");
-    });
-    staticBtn("settings-save-models", function () {
-      saveModels(state, rest);
+    staticBtn("settings-save", function () {
+      saveAllSettings(state, rest, true);
     });
 
     // The skills editor: the add row + the delegated chip removals.
@@ -1429,6 +1479,7 @@
     loadPrinciples: loadPrinciples,
     saveSettingsTab: saveSettingsTab,
     saveModels: saveModels,
+    saveAllSettings: saveAllSettings,
     addSkill: addSkill,
     removeSkill: removeSkill,
     startGoalEdit: startGoalEdit,

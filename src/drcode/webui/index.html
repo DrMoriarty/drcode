@@ -194,6 +194,15 @@
             <option value="goal">goal</option>
             <option value="milestone">milestone</option>
           </select>
+          <!-- The create-on-hold toggle (the TUI's Ctrl+H parity,
+               action_submit_new_task_hold): when checked the POST /tasks
+               payload carries hold=true and the task is born HOLD — it
+               never enters the pipeline until the user resumes it via
+               #tb-hold. Unchecked sends no hold field at all (the server
+               defaults to false). -->
+          <label class="hold-check" for="task-create-hold">
+            <input id="task-create-hold" type="checkbox">hold
+          </label>
         </div>
         <!-- The dependency picker of the NOT-YET-CREATED task: the
              selected ids ride the POST /tasks payload (`depends_on` at

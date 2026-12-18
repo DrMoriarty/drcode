@@ -546,6 +546,7 @@ async def test_index_carries_the_create_panel_in_the_main_area(
         'id="task-text"',
         'id="task-title"',
         'id="task-kind"',
+        'id="task-create-hold"',
         'id="task-create-goal"',
         'id="task-create-goal-select"',
         'id="task-create"',
@@ -1328,6 +1329,9 @@ const els = {
   "task-text": new El("textarea"),
   "task-title": Object.assign(new El("input"), { value: "" }),
   "task-kind": Object.assign(new El("select"), { value: "feature" }),
+  // the create-on-hold toggle (the TUI Ctrl+H parity): a checkbox — no
+  // value semantics, only .checked
+  "task-create-hold": Object.assign(new El("input"), { checked: false }),
   "task-input-form": new El("div"),
   "task-input-text": Object.assign(new El("input"), { value: "" }),
   // the confirm-dialog layer (index.html skeleton; the static `hidden`
@@ -1837,6 +1841,7 @@ process.stdout.write(JSON.stringify({
     visible: !els["task-create-panel"].hidden,
     title: els["task-create-title"].textContent,
     newBtnClass: els["task-new-open"].className,
+    holdChecked: els["task-create-hold"].checked === true,
   },
   header: {
     visible: !els["task-header"].hidden,
@@ -4753,6 +4758,85 @@ async def test_create_submit_without_goal_sends_no_goal_id(tmp_path: Path) -> No
         }
     ]
     assert "goal_id" not in create_calls[0]["body"]
+
+
+@requires_node
+async def test_create_submit_with_hold_checkbox_sends_hold_true(
+    tmp_path: Path,
+) -> None:
+    # The create-on-hold toggle (the TUI's Ctrl+H parity): a checked
+    # #task-create-hold rides the POST /tasks body as hold=true — the
+    # task is born HOLD (out of the pipeline until the user resumes it
+    # via #tb-hold); the returned hold summary merges into the list.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks$",
+                status=201,
+                json_={"task": task_summary_payload("t9", "On hold", status="hold")},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"click": "task-new-open"},
+            {"set": {"id": "task-text", "value": "park this"}},
+            {"check": {"id": "task-create-hold", "on": True}},
+            {"submit": "task-form"},
+            {"wait": 50},
+        ],
+    )
+    create_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert create_calls == [
+        {
+            "method": "POST",
+            "path": "/tasks",
+            "body": {"text": "park this", "kind": "feature", "hold": True},
+        }
+    ]
+    # The created task lands in the list in its HOLD status (the server
+    # is the source of truth — the mocked summary echoes hold back).
+    (row,) = rows_of(dom)
+    assert row["class"] == "task status-hold hold selected"
+    # Success clears the toggle: the next open starts unchecked.
+    assert dom["create"]["holdChecked"] is False
+
+
+@requires_node
+async def test_create_submit_without_hold_sends_no_hold_field(
+    tmp_path: Path,
+) -> None:
+    # The unchecked toggle (the default) sends NO hold field at all —
+    # the server's POST /tasks defaults hold to false (queued birth),
+    # same omission discipline as the empty depends_on/goal selections.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks$",
+                status=201,
+                json_={"task": task_summary_payload("t9", title="New")},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"click": "task-new-open"},
+            {"set": {"id": "task-text", "value": "do a thing"}},
+            {"submit": "task-form"},
+            {"wait": 50},
+        ],
+    )
+    create_calls = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert create_calls == [
+        {
+            "method": "POST",
+            "path": "/tasks",
+            "body": {"text": "do a thing", "kind": "feature"},
+        }
+    ]
+    assert "hold" not in create_calls[0]["body"]
 
 
 @requires_node

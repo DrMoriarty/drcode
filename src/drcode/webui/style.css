@@ -596,6 +596,20 @@ body.drc-strip-live #app {
 .form-row input { flex: 1 1 auto; min-width: 0; }
 .form-row select { flex: 0 0 auto; }
 
+/* The create-on-hold toggle (the TUI's Ctrl+H parity): a compact
+   checkbox label next to the kind select — excluded from the text
+   input's flex-grow so it stays its natural width. */
+.form-row .hold-check {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.85em;
+  cursor: pointer;
+  user-select: none;
+}
+.form-row .hold-check input { flex: 0 0 auto; }
+
 #task-create {
   background: var(--accent);
   color: #10131a;

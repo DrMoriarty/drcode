@@ -3419,6 +3419,12 @@
         var fields = { text: text };
         if (titleEl && titleEl.value.trim()) { fields.title = titleEl.value.trim(); }
         if (kindEl && kindEl.value) { fields.kind = kindEl.value; }
+        // The create-on-hold toggle (the TUI's Ctrl+H parity): when
+        // checked the POST carries hold=true and the task is born HOLD
+        // (out of the pipeline until the user resumes it). Unchecked
+        // sends nothing (the server defaults to false).
+        var holdEl = document.getElementById("task-create-hold");
+        if (holdEl && holdEl.checked) { fields.hold = true; }
         // The pre-submit dependency selection rides the POST (the
         // endpoint's overlap-prevention contract: `depends_on` at
         // creation). An empty selection sends nothing (the server
@@ -3444,6 +3450,7 @@
             selectTask(state, created.id);
             if (textEl) { textEl.value = ""; }
             if (titleEl) { titleEl.value = ""; }
+            if (holdEl) { holdEl.checked = false; }
             state.createDeps = [];
             state.createGoalId = "";
           }

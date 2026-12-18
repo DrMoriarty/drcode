@@ -4896,9 +4896,7 @@ async def test_text_keystrokes_rebuild_only_the_dialog(
     # the results narrowed per keystroke and stay narrowed
     assert [r["children"][0]["text"] for r in search_rows(dom)] == ["#t1"]
     # the sidebar keeps the full, unfiltered row set
-    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == [
-        "#t1", "#t2"
-    ]
+    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
     # client-side only: a single request
     assert [c["path"] for c in dom["calls"]] == ["/tasks"]
 

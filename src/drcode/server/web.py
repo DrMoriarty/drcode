@@ -16,6 +16,9 @@ Endpoint map (§5):
 
 ==========================  ============================================
 `GET /tasks`                list (compact summaries), `?status= ?kind=`
+`GET /tasks/search`         full-text search over the task archive
+                            (`?q=` — the task_search engine, the TUI
+                            Ctrl-F dialog's; `?status= ?kind= ?limit=`)
 `GET /tasks/{id}`           one task, full metadata (the MCP `get_task`
                             payload — reused, not reimplemented)
 `POST /tasks`               create (`{"text", "title?", "kind?",
@@ -131,7 +134,11 @@ from ..task_overlap import (
     build_overlap_warning,
     find_file_overlaps,
 )
+from ..task_search import MAX_RESULTS as _SEARCH_MAX_RESULTS
+from ..task_search import TaskHit
 from ..task_search import _unmerged_ids as _probe_unmerged_ids
+from ..task_search import annotate_unmerged as _annotate_search_unmerged
+from ..task_search import search_tasks as _archive_search
 from ..transcript import last_context_tokens
 from . import auth
 from .blocks import StreamHub
@@ -756,6 +763,85 @@ async def list_tasks(request: web.Request) -> web.Response:
     return web.json_response({"tasks": tasks, "total": len(tasks)})
 
 
+def _hit_payload(hit: TaskHit) -> dict[str, Any]:
+    """One task_search hit as JSON — the row the web search dialog
+    renders (the TUI Ctrl-F dialog's fields; the renderTaskSearch row
+    shape, whose client-side fallback rows come from `task_summary`)."""
+    return {
+        "id": hit.task_id,
+        "title": hit.title,
+        "status": hit.status,
+        "kind": hit.kind,
+        "verification": hit.verification,
+        "unfinished": hit.unfinished,
+        "hook_merge_failed": hit.hook_merge_failed,
+        "unmerged": bool(hit.unmerged),
+        "last_error": hit.last_error_event,
+        "date": hit.date,
+        "first_prompt": hit.first_prompt,
+        "snippet": hit.snippet,
+        "score": hit.score,
+    }
+
+
+@_json_errors
+async def search_task_archive(request: web.Request) -> web.Response:
+    """GET /tasks/search?q=… — the full-text search over the task archive
+    (:mod:`drcode.task_search`, the same engine the TUI Ctrl-F dialog
+    speaks): a match over the task's title, its user-prompt texts and
+    pending input, the edited file paths, the agent's FINAL summary and
+    the event texts — AND-semantics first, an explicit OR fallback when
+    nothing matches all keywords, ranked by occurrences then
+    newest-first. `?status=`/`?kind=` narrow the query (the web dialog's
+    selects); `?limit=` caps the response (1…MAX_RESULTS, the default —
+    the server may return MORE than the TUI's 30-row display cap: the
+    client paginates with its own cursor). An empty/whitespace `q` is a
+    400 — the task_search contract demands at least one keyword.
+
+    The archive load and the mergedness git probes are blocking — the
+    whole search runs in a worker thread, off the event loop."""
+    ctx: WebContext = request.app[CTX_KEY]
+    keywords = request.query.get("q", "").split()
+    if not keywords:
+        raise ValueError(
+            "the `q` query parameter must hold at least one keyword — "
+            "the words you expect in a task's title, prompt, edited "
+            "files or final summary"
+        )
+    status = (
+        _parse_status(request.query["status"]) if "status" in request.query else None
+    )
+    kind = _parse_kind(request.query["kind"]) if "kind" in request.query else None
+    if "limit" in request.query:
+        try:
+            limit = int(request.query["limit"])
+        except ValueError:
+            raise ValueError("the `limit` query parameter must be an integer") from None
+        limit = max(1, min(limit, _SEARCH_MAX_RESULTS))
+    else:
+        limit = _SEARCH_MAX_RESULTS
+    root = ctx.manager.storage.root
+
+    def run() -> list[TaskHit]:
+        # Blocking file I/O (the archive cache) + blocking git probes
+        # (annotate_unmerged degrades to "no markers" on any git
+        # failure) — one off-loop step, the TUI dialog's _search_sync.
+        hits = _archive_search(
+            root,
+            keywords,
+            status=status.value if status else None,
+            kind=kind.value if kind else None,
+            limit=limit,
+        )
+        _annotate_search_unmerged(root, hits)
+        return hits
+
+    hits = await asyncio.to_thread(run)
+    return web.json_response(
+        {"hits": [_hit_payload(h) for h in hits], "total": len(hits)}
+    )
+
+
 @_json_errors
 async def get_task(request: web.Request) -> web.Response:
     """GET /tasks/{id} — the full MCP `get_task` payload (metadata +
@@ -1201,6 +1287,9 @@ def make_app(ctx: WebContext) -> web.Application:
     app[CTX_KEY] = ctx  # type: ignore[assignment]
     app.router.add_get("/tasks", list_tasks)
     app.router.add_post("/tasks", create_task)
+    # BEFORE /tasks/{task_id}: aiohttp resolves resources in registration
+    # order and the dynamic /tasks/{id} would swallow the literal one.
+    app.router.add_get("/tasks/search", search_task_archive)
     app.router.add_get("/", static_asset)
     app.router.add_get("/index.html", static_asset)
     app.router.add_get("/app.js", static_asset)

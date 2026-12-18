@@ -2165,6 +2165,126 @@ body.drc-strip-live #app {
 #merge-file-editor[hidden],
 #merge-file-edit-ops[hidden] { display: none; }
 
+/* The live progress panel of the long merge ops (prepare / checks):
+ * one line per stage, the same shape the TUI's #merge-checks panel
+ * paints; shown while a run streams its merge_progress frames. */
+#merge-progress {
+  border-left: 2px solid var(--tool);
+  padding: 0.1rem 0 0.1rem 0.5rem;
+  margin-bottom: 0.6rem;
+  font-size: 0.76rem;
+}
+
+#merge-progress[hidden] { display: none; }
+
+.merge-stage { word-break: break-word; }
+.merge-stage.running { color: var(--accent); }
+.merge-stage.done-ok { color: var(--assistant); }
+.merge-stage.done-failed { color: var(--error); }
+.merge-stage.done-skipped { color: var(--muted); }
+.merge-progress-foot { color: var(--muted); }
+
+/* The check-details viewer (the TUI CheckDetailsScreen parity): a
+ * full-area sheet INSIDE the merge panel — the raw output of one
+ * verification check, dismissed without touching any state. */
+#merge-check-details {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem 0.6rem;
+}
+
+#merge-check-details[hidden] { display: none; }
+
+#merge-check-details-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.4rem;
+}
+
+#merge-check-details-title {
+  font-size: 0.78rem;
+  color: var(--accent);
+  word-break: break-word;
+}
+
+#merge-check-details-output {
+  margin: 0;
+  padding: 0.3rem 0.4rem;
+  background: var(--panel);
+  border-radius: 4px;
+  font-family: ui-monospace, monospace;
+  font-size: 0.74rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.4;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+#merge-check-details-close,
+#merge-candidates-close {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.45rem;
+  cursor: pointer;
+}
+
+#merge-check-details-close:hover,
+#merge-candidates-close:hover { color: var(--text); border-color: var(--error); }
+
+/* The unmerged-branches list (the TUI Ctrl+M parity): the same in-main
+ * overlay pattern as #merge-panel — shown when the merge entry finds
+ * MORE than one candidate, one clickable row per task. */
+#merge-candidates {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  overflow-y: auto;
+  background: var(--bg);
+  padding: 0.8rem 1rem;
+}
+
+#merge-candidates[hidden] { display: none; }
+
+#merge-candidates-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+#merge-candidates-title {
+  font-weight: bold;
+  color: var(--accent);
+  margin-right: auto;
+}
+
+#merge-candidates-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.8rem;
+}
+
+.merge-candidate {
+  padding: 0.3rem 0.4rem;
+  border-left: 2px solid var(--border);
+  cursor: pointer;
+  margin-bottom: 0.15rem;
+}
+
+.merge-candidate:hover { border-left-color: var(--accent); }
+
+.merge-candidate .cand-branch { color: var(--accent); }
+.merge-candidate .cand-state { color: var(--muted); font-size: 0.72rem; }
+.merge-candidate.conflict .cand-state { color: var(--error); }
+
 
 #confirm-ok:hover { filter: brightness(1.15); }
 

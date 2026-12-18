@@ -523,3 +523,103 @@ async def test_ws_merge_state_frame_after_mutation(
         await ws.close()
     finally:
         await ws_client.close()
+
+
+async def test_ws_merge_progress_frames_stream_the_op_stages(
+    merge_ws_env: Any,
+    manager: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The long ops stream their stage boundaries as ``merge_progress``
+    frames: prepare emits one frame per engine step (plus the finished
+    one), the checks funnel one per stage — the TUI progress panel's WS
+    transport, no polling on the client side."""
+    from drcode import merge_resolver
+
+    task_id, env, _worktree = merge_ws_env
+
+    def fake_check(name: str, ok: bool) -> Any:
+        def run(_worktree: Any) -> merge_resolver.CheckResult:
+            return merge_resolver.CheckResult(name=name, ok=ok, output=f"{name} out")
+
+        return run
+
+    monkeypatch.setattr(merge_resolver, "compile_check", fake_check("compile", True))
+    monkeypatch.setattr(merge_resolver, "ruff_check", fake_check("ruff", True))
+    monkeypatch.setattr(merge_resolver, "pyright_check", fake_check("pyright", True))
+    monkeypatch.setattr(
+        merge_resolver, "run_test_suite", fake_check("test suite", False)
+    )
+
+    ctx = WebContext(
+        token=TOKEN,
+        manager=manager,
+        stream_hub=StreamHub(),
+        task_env=env,
+    )
+    server = TestServer(make_app(ctx))
+    ws_client = TestClient(server)
+    await ws_client.start_server()
+    try:
+        ws = await ws_connect(ws_client)
+        reader = FrameReader(ws)
+        resp = await ws_client.post(
+            f"/tasks/{task_id}/merge/prepare", headers=AUTH, json={}
+        )
+        assert resp.status == 200
+        await wait_until(
+            lambda: any(
+                f.get("event") == "merge_progress" and f.get("finished")
+                for f in reader.frames
+            ),
+            what="the final prepare frame",
+        )
+        prep = of(reader.frames, "merge_progress")
+        assert all(f["task"] == task_id for f in prep)
+        assert all(f["phase"] == "prepare" for f in prep)
+        first = prep[0]
+        assert first["current"] == "worktree"
+        assert first["finished"] is False
+        assert [s["key"] for s in first["stages"]] == [
+            "worktree",
+            "merge",
+            "triage",
+            "auto-resolve",
+        ]
+        assert first["percent"] < 100
+        final = prep[-1]
+        assert final["finished"] is True
+        assert final["ok"] is True
+        assert final["current"] is None
+        assert final["percent"] == 100
+        assert all(s["status"] == "done" for s in final["stages"])
+
+        # The funnel streams its four stages too (stubs — no toolchain).
+        resp = await ws_client.post(
+            f"/tasks/{task_id}/merge/checks", headers=AUTH, json={}
+        )
+        assert resp.status == 200
+        await wait_until(
+            lambda: any(
+                f.get("event") == "merge_progress"
+                and f.get("phase") == "checks"
+                and f.get("finished")
+                for f in reader.frames
+            ),
+            what="the final checks frame",
+        )
+        checks = [
+            f for f in of(reader.frames, "merge_progress") if f["phase"] == "checks"
+        ]
+        started = {f["current"] for f in checks if not f["finished"] and f["current"]}
+        assert started == {"compile", "ruff", "pyright", "pytest"}
+        checks_final = checks[-1]
+        assert checks_final["finished"] is True
+        assert checks_final["ok"] is False
+        rows = {s["key"]: s for s in checks_final["stages"]}
+        assert rows["compile"]["ok"] is True
+        assert rows["pytest"]["ok"] is False
+        await reader.stop()
+        await ws.close()
+    finally:
+        await ws_client.close()

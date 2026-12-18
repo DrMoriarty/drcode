@@ -37,10 +37,14 @@ Besides the block frames the hub fans out the pre-built non-block
 frames the web layer broadcasts (:meth:`StreamHub.broadcast_frame`):
 the task-lifecycle events (``task_created`` / ``task_status`` /
 ``task_removed``, wired from the TaskManager listeners in ``web.py``)
-and the merge-surface ``merge_state`` frame (M2) — one per merge
-mutation, built by :func:`merge_state_frame` from a fresh merge
+and the merge-surface frames — the ``merge_state`` frame (M2), one per
+merge mutation, built by :func:`merge_state_frame` from a fresh merge
 snapshot, so a WS client follows the report / ``needs_human`` /
-in-progress transitions without polling the REST read surface — plus
+in-progress transitions without polling the REST read surface, and the
+``merge_progress`` frame of the long ops (the prepare deploy and the
+verification funnel), built by :func:`merge_progress_frame` at every
+stage boundary so the web merge screen renders the same live
+per-stage progress panel the TUI's ConflictScreen paints — plus
 the ``clarification`` frame (the pending questions package, translated
 from the pipeline shell's JSONL event in :meth:`StreamHub.observe`).
 """
@@ -66,6 +70,20 @@ def merge_state_frame(task_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
     screen from the frame instead of polling; never raises (the hub's
     own never-raise discipline covers the fan-out)."""
     return {"event": "merge_state", "task": task_id, **snapshot}
+
+
+def merge_progress_frame(task_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """The ``merge_progress`` WS frame of the merge surface's long ops:
+    the event name + task id stamped over one progress snapshot —
+    ``phase`` ("prepare" | "checks"), the per-stage rows (``stages``:
+    key / label / status / duration / ok / skipped), the ``current``
+    running stage, the ``percent`` / ``eta_seconds`` footer pair and the
+    ``finished`` / ``ok`` conclusion flags. Broadcast at every stage
+    boundary of a prepare or a checks run (from the worker thread — the
+    hub hops onto its loop), so the web merge screen paints the same
+    live per-stage panel the TUI's ConflictScreen does; never raises
+    (the hub's own never-raise discipline covers the fan-out)."""
+    return {"event": "merge_progress", "task": task_id, **payload}
 
 
 def clarification_frame(task_id: str | None, payload: Any) -> dict[str, Any]:

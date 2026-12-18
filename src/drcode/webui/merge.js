@@ -26,10 +26,18 @@
  *   POST /tasks/{id}/merge/abort      — roll the worktree back
  *   POST /tasks/{id}/merge/ff         — ff-only merge into the base
  *   POST /tasks/{id}/merge/resolver   — one automatic resolver round
+ *   GET  /merge/candidates          — the unmerged-branches list (the
+ *                                     TUI Ctrl+M sweep): one row per
+ *                                     task whose branch holds commits
+ *                                     the base lacks (or is parked)
  *
  * Live updates follow the server's `merge_state` WS frame (broadcast
  * after every successful mutation): applyMergeFrame patches the open
- * screen's snapshot in place — NO timer polling anywhere.
+ * screen's snapshot in place — NO timer polling anywhere. The long ops
+ * (prepare / checks) additionally stream `merge_progress` WS frames at
+ * every stage boundary: applyMergeProgressFrame feeds the live
+ * per-stage progress panel (the TUI prepare/funnel panel's parity —
+ * status marks, durations, the percent/ETA footer).
  *
  * The screen keeps the webui disciplines:
  *   - the DOM is touched ONLY through the mergeDom() adapter with the
@@ -57,6 +65,12 @@
  *   runChecks / commitMerge /          thin wrapper over mergeMutation
  *   abortMerge / ffMerge / runResolver + a loadMerge refresh)
  *   applyMergeFrame(state, frame)    — the `merge_state` WS reducer
+ *   applyMergeProgressFrame(...)     — the `merge_progress` WS reducer
+ *                                      (the live per-stage panel)
+ *   openMergeList / chooseMerge-     — the unmerged-branches list (the
+ *   Candidate                          TUI Ctrl+M parity): one candidate
+ *                                      opens its merge screen directly,
+ *                                      several open the list, none toasts
  *   mergeActions(snap)               — the pure action-enablement map
  *   mergeDom()                       — the real-DOM adapter (renderMerge)
  *   wireMerge(state, rest)           — the browser wiring (listeners)
@@ -115,7 +129,8 @@
   // -- state ---------------------------------------------------------------------
 
   function initMergeState(state) {
-    state.view = "run"; // "run" (the stream) | "merge" (this screen)
+    state.view = "run"; // "run" (the stream) | "merge" (this screen) |
+                        // "merge-list" (the unmerged-branches list)
     state.mergeTask = null;
     state.merge = {
       snap: null,        // the GET …/merge snapshot payload (or a frame's)
@@ -124,6 +139,9 @@
       file: null,        // the open file-detail payload (path/content/hunks/diff)
       editing: false,    // the file-detail editor mode (textarea over content)
       checks: null,      // the last POST …/merge/checks payload
+      checkDetail: null, // the open check-details index (or null)
+      progress: null,    // the last merge_progress frame payload (or null)
+      candidates: [],    // the GET /merge/candidates rows (list screen)
       loadReq: 0,        // superseded-response ordinals
       fileReq: 0,
     };
@@ -142,6 +160,8 @@
     state.merge.file = null;
     state.merge.editing = false;
     state.merge.checks = null;
+    state.merge.checkDetail = null;
+    state.merge.progress = null;
     state.dom.renderMerge(state);
     return loadMerge(state, rest, taskId);
   }
@@ -150,6 +170,66 @@
     state.view = "run";
     state.mergeTask = null;
     state.dom.renderMerge(state);
+    return state;
+  }
+
+  // -- the unmerged-branches list (the TUI Ctrl+M parity) -----------------------------
+
+  /* The merge entry's routing sweep (tui/unmerged_screen.py's Ctrl+M):
+   * GET /merge/candidates computes the rows fresh from git; EXACTLY one
+   * candidate opens its merge screen directly (the list would be a
+   * pointless extra click), several open the list screen
+   * (state.view = "merge-list" — one clickable row per task), none
+   * toasts. A failed sweep degrades into an error toast. */
+
+  async function openMergeList(state, rest) {
+    if (!rest) { return null; }
+    if (!opClaim(state, "merge-candidates")) { return null; }
+    try {
+      var payload = await rest("GET", "/merge/candidates", null);
+      var cands = (payload && payload.candidates) || [];
+      state.merge.candidates = cands;
+      if (cands.length === 1) {
+        return await openMerge(state, rest, cands[0].task);
+      }
+      if (!cands.length) {
+        toast(state, "information", "nothing to merge",
+          "no task branch holds unmerged commits");
+        return null;
+      }
+      state.view = "merge-list";
+      state.mergeTask = null;
+      if (state.dom.renderMergeCandidates) {
+        state.dom.renderMergeCandidates(state);
+      }
+      return cands;
+    } catch (e) {
+      toast(state, "error", "merge list failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "merge-candidates");
+    }
+  }
+
+  function chooseMergeCandidate(state, rest, taskId) {
+    /* One list row's click: into THAT task's merge screen (the list's
+     * `enter`). The list's own panel collapses through its renderer —
+     * driven by state.view, which openMerge already flipped. */
+    if (!taskId) { return Promise.resolve(null); }
+    var p = openMerge(state, rest, taskId);
+    if (state.dom.renderMergeCandidates) {
+      state.dom.renderMergeCandidates(state);
+    }
+    return p;
+  }
+
+  function closeMergeList(state) {
+    if (state.view !== "merge-list") { return state; }
+    state.view = "run";
+    state.merge.candidates = [];
+    if (state.dom.renderMergeCandidates) {
+      state.dom.renderMergeCandidates(state);
+    }
     return state;
   }
 
@@ -301,6 +381,9 @@
 
   async function prepareMerge(state, rest, taskId) {
     var res = await mergeMutation(state, rest, taskId, "prepare");
+    // The progress panel's job is done: the streamed frames close with
+    // the final one, the refreshed snapshot (and the toast) takes over.
+    state.merge.progress = null;
     if (res) {
       toast(state, res.prepared === false ? "warning" : "information",
         res.fast_path ? "fast-forward state" : "merge prepared",
@@ -337,6 +420,10 @@
 
   async function runChecks(state, rest, taskId) {
     var res = await mergeMutation(state, rest, taskId, "checks");
+    // The streamed progress yields to the result panel (each check line
+    // opens its raw output — the TUI CheckDetailsScreen parity).
+    state.merge.progress = null;
+    state.merge.checkDetail = null;
     if (res) {
       state.merge.checks = res;
       toast(state, res.ok ? "information" : "warning",
@@ -364,6 +451,8 @@
       toast(state, "warning", "merge aborted", "#" + taskId);
     }
     state.merge.checks = null;
+    state.merge.checkDetail = null;
+    state.merge.progress = null;
     state.merge.file = null;
     await loadMerge(state, rest, taskId);
     return res;
@@ -394,10 +483,13 @@
     /* The server broadcasts one merge_state frame per successful
      * mutation, carrying the FRESH snapshot at the top level. The open
      * screen patches in place — report / needs_human / in-progress
-     * transitions land without any refetch. Frames of other tasks (and
-     * frames arriving while the screen is closed) are ignored. */
+     * transitions land without any refetch. A snapshot transition also
+     * supersedes any live stage progress (the streamed panel's run is
+     * over). Frames of other tasks (and frames arriving while the
+     * screen is closed) are ignored. */
     if (!state.merge) { initMergeState(state); }
     if (!frame || frame.task !== state.mergeTask) { return state; }
+    state.merge.progress = null;
     state.merge.snap = {
       task: frame.task,
       available: !!frame.available,
@@ -409,6 +501,38 @@
       is_fast_forward: !!frame.is_fast_forward,
       report: frame.report || null,
       needs_human: !!frame.needs_human,
+    };
+    state.dom.renderMerge(state);
+    return state;
+  }
+
+  function applyMergeProgressFrame(state, frame) {
+    /* The server streams one merge_progress frame at every stage
+     * boundary of a prepare or a checks run: the payload replaces the
+     * progress panel's content in place — per-stage rows, the running
+     * stage, the percent/ETA footer (all computed server-side from the
+     * persisted rolling timings). Frames of other tasks (and frames
+     * arriving while no merge screen is open) are ignored. */
+    if (!state.merge) { initMergeState(state); }
+    if (!frame || frame.task !== state.mergeTask) { return state; }
+    state.merge.progress = {
+      phase: frame.phase === "checks" ? "checks" : "prepare",
+      stages: (frame.stages || []).map(function (s) {
+        return {
+          key: s && s.key ? s.key : "",
+          label: (s && s.label) || (s && s.key) || "",
+          status: (s && s.status) || "pending",
+          duration: s && typeof s.duration === "number" ? s.duration : null,
+          ok: s && (s.ok === undefined || s.ok === null) ? null : !!s.ok,
+          skipped: !!(s && s.skipped),
+        };
+      }),
+      current: frame.current || null,
+      percent: typeof frame.percent === "number" ? frame.percent : 0,
+      eta_seconds:
+        typeof frame.eta_seconds === "number" ? frame.eta_seconds : null,
+      finished: !!frame.finished,
+      ok: frame.ok === undefined || frame.ok === null ? null : !!frame.ok,
     };
     state.dom.renderMerge(state);
     return state;
@@ -459,11 +583,37 @@
     up_to_date: "up to date",
   };
 
+  /* The unmerged-list row's state words (the TUI `_Entry.state_label`). */
+  function candidateStateLabel(c) {
+    if (c.mode === "conflict") { return "conflict — needs resolution"; }
+    if (c.mode === "ff") {
+      return "ready — merge into " + (c.base_branch || "?") + " (ff-only)";
+    }
+    if (c.mode === "staged") { return "resolved, not committed"; }
+    return "unmerged — merge into " + (c.base_branch || "?") + " not done";
+  }
+
   var TEXT_CAP = 2000;
 
   function clip(text) {
     var body = String(text == null ? "" : text);
     return body.length > TEXT_CAP ? body.slice(0, TEXT_CAP) + " …[truncated]" : body;
+  }
+
+  /* Compact human duration for the progress footer ("42s", "1m20s") —
+   * the same formatting the TUI panel uses (stages.py:_fmt_seconds). */
+  function fmtSeconds(seconds) {
+    if (seconds === null || seconds === undefined) { return "?"; }
+    var total = Math.floor(seconds);
+    if (total < 60) { return total + "s"; }
+    var minutes = Math.floor(total / 60);
+    var secs = total % 60;
+    if (minutes < 60) {
+      return minutes + "m" + (secs < 10 ? "0" : "") + secs + "s";
+    }
+    var hours = Math.floor(minutes / 60);
+    minutes = minutes % 60;
+    return hours + "h" + (minutes < 10 ? "0" : "") + minutes + "m";
   }
 
   function setEnabled(btn, enabled) {
@@ -477,7 +627,13 @@
     var panelEl = document.getElementById("merge-panel");
     var titleEl = document.getElementById("merge-title");
     var summaryEl = document.getElementById("merge-summary");
+    var progressEl = document.getElementById("merge-progress");
     var checksEl = document.getElementById("merge-checks-result");
+    var detailsEl = document.getElementById("merge-check-details");
+    var detailsTitleEl = document.getElementById("merge-check-details-title");
+    var detailsOutEl = document.getElementById("merge-check-details-output");
+    var candsPanelEl = document.getElementById("merge-candidates");
+    var candsListEl = document.getElementById("merge-candidates-list");
     var filesEl = document.getElementById("merge-files");
     var fileViewEl = document.getElementById("merge-file-view");
     var filePathEl = document.getElementById("merge-file-path");
@@ -529,14 +685,97 @@
       var head = el("div", "merge-line merge-checks-head",
         "checks " + (checks.ok ? "passed" : "failed"));
       checksEl.appendChild(head);
-      (checks.checks || []).forEach(function (c) {
+      (checks.checks || []).forEach(function (c, i) {
         var mark = c.skipped ? "− skipped" : (c.ok ? "✓" : "✗");
         var line = mark + " " + c.name;
         if (!c.ok && c.failed_tests && c.failed_tests.length) {
           line += " (" + c.failed_tests.length + " failed)";
         }
-        checksEl.appendChild(el("div", "merge-line merge-check" + (c.ok ? "" : " bad"), line));
+        var row = el("div", "merge-line merge-check" + (c.ok ? "" : " bad"), line);
+        // The check's line opens its raw output (the TUI CheckDetails-
+        // Screen parity — the details modal over the funnel panel).
+        row.action = { op: "merge-check-open", index: i };
+        checksEl.appendChild(row);
       });
+    }
+
+    function renderProgress(state) {
+      /* The live per-stage panel (the merge_progress frames' view):
+       * one line per stage — [ok]/[FAILED]/[skip] with the measured
+       * duration, `▸ label…` for the running one — plus the
+       * percent/ETA footer the server estimates. Hidden when no op is
+       * streaming. */
+      if (!progressEl) { return; }
+      while (progressEl.children.length) {
+        progressEl.removeChild(progressEl.children[progressEl.children.length - 1]);
+      }
+      var p = state.view === "merge" ? state.merge.progress : null;
+      if (!p || !p.stages.length) {
+        progressEl.hidden = true;
+        return;
+      }
+      progressEl.hidden = false;
+      progressEl.appendChild(el("div", "merge-line merge-checks-head",
+        p.phase === "prepare" ? "Preparing merge:" : "Running checks:"));
+      p.stages.forEach(function (s) {
+        var cls = "merge-line merge-stage";
+        var text;
+        if (s.status === "done") {
+          if (s.skipped) {
+            cls += " done-skipped";
+            text = "[skip] " + s.label;
+          } else if (s.ok === false
+              || (p.phase === "prepare" && p.finished && p.ok === false)) {
+            cls += " done-failed";
+            text = "[FAILED] " + s.label;
+          } else {
+            cls += " done-ok";
+            text = "[ok] " + s.label;
+          }
+          if (s.duration !== null && s.duration !== undefined) {
+            text += "  (" + fmtSeconds(s.duration) + ")";
+          }
+        } else if (s.status === "running") {
+          cls += " running";
+          text = "▸ " + s.label + "…";
+        } else {
+          text = "[ ] " + s.label;
+        }
+        progressEl.appendChild(el("div", cls, text));
+      });
+      var done = p.stages.filter(function (s) {
+        return s.status === "done";
+      }).length;
+      var foot = (p.phase === "prepare" ? "Preparing" : "Checking") + ": "
+        + done + "/" + p.stages.length + " · " + p.percent + "%";
+      if (!p.finished && p.eta_seconds !== null && p.eta_seconds !== undefined) {
+        foot += " · ETA ~" + fmtSeconds(p.eta_seconds);
+      }
+      progressEl.appendChild(el("div", "merge-line merge-progress-foot", foot));
+    }
+
+    function renderCheckDetails(state) {
+      /* The raw-output viewer of ONE verification check (the TUI
+       * CheckDetailsScreen parity): opened by a check line's click,
+       * closed without touching any resolution state. */
+      if (!detailsEl) { return; }
+      var checks = state.merge.checks && state.merge.checks.checks
+        ? state.merge.checks.checks : [];
+      var idx = state.merge.checkDetail;
+      var show = state.view === "merge"
+        && idx !== null && idx !== undefined
+        && idx >= 0 && idx < checks.length;
+      detailsEl.hidden = !show;
+      if (!show) { return; }
+      var c = checks[idx];
+      if (detailsTitleEl) {
+        var status = c.skipped ? "skipped" : (c.ok ? "ok" : "FAILED");
+        detailsTitleEl.textContent =
+          "[" + (idx + 1) + "/" + checks.length + "] " + c.name + ": " + status;
+      }
+      if (detailsOutEl) {
+        detailsOutEl.textContent = clip(c.output || "(no output)");
+      }
     }
 
     function fileBadge(f) {
@@ -653,6 +892,37 @@
       hunksEl.appendChild(row);
     }
 
+    function renderMergeCandidates(state) {
+      /* The unmerged-branches list (state.view = "merge-list"): one
+       * clickable row per candidate — id + title, the branch pair, the
+       * merge state (the TUI row's `_state_label` words). */
+      if (!candsPanelEl) { return; }
+      candsPanelEl.hidden = state.view !== "merge-list";
+      if (!candsListEl) { return; }
+      while (candsListEl.children.length) {
+        candsListEl.removeChild(candsListEl.children[candsListEl.children.length - 1]);
+      }
+      if (state.view !== "merge-list") { return; }
+      var cands = state.merge.candidates || [];
+      if (!cands.length) {
+        candsListEl.appendChild(el("li", "merge-candidate muted",
+          "loading candidates…"));
+        return;
+      }
+      cands.forEach(function (c) {
+        var row = el("li",
+          "merge-candidate" + (c.mode === "conflict" ? " conflict" : ""));
+        row.action = { op: "merge-candidate", task: c.task };
+        row.appendChild(el("div", "merge-line",
+          "#" + c.task + (c.title ? " " + c.title : "")));
+        row.appendChild(el("div", "merge-line cand-branch",
+          (c.branch || "?") + " ← " + (c.base_branch || "?")));
+        row.appendChild(el("div", "merge-line cand-state",
+          candidateStateLabel(c)));
+        candsListEl.appendChild(row);
+      });
+    }
+
     function renderMerge(state) {
       if (!panelEl) { return; }
       panelEl.hidden = state.view !== "merge";
@@ -666,22 +936,32 @@
       actionIds.forEach(function (id) {
         setEnabled(document.getElementById(id), enabled[id.replace("merge-", "")]);
       });
+      renderProgress(state);
       renderChecks(state);
+      renderCheckDetails(state);
       renderFiles(state);
       renderFileDetail(state);
     }
 
-    return { renderMerge: renderMerge };
+    return {
+      renderMerge: renderMerge,
+      renderMergeCandidates: renderMergeCandidates,
+    };
   }
 
   // -- browser wiring -------------------------------------------------------------------
 
-  function wireMerge(state, rest, gate) {
+  function wireMerge(state, rest, gate, refreshOverlays) {
     /* `gate` is app.js's askConfirm(state, kind, taskId): the three
      * irreversible mains (commit / abort / ff) open the dialog instead
-     * of POSTing — the request itself is issued by confirmResolve. */
-    // The delegated clicks: the file list (open a detail) and the hunk
-    // list (the choice / side buttons) share the same .action walk.
+     * of POSTing — the request itself is issued by confirmResolve.
+     * `refreshOverlays` (optional) is app.js's renderOverlays: the
+     * candidate-row routing flips state.view across overlay owners, so
+     * the losers (settings/create) must re-render too. */
+    // The delegated clicks: the file list (open a detail), the hunk
+    // list (the choice / side buttons), the checks result (open one
+    // check's raw output) and the candidates list (open that task's
+    // merge screen) share the same .action walk.
     function delegated(container) {
       container.addEventListener("click", function (e) {
         var node = e.target;
@@ -694,6 +974,12 @@
           resolveHunks(state, rest, a.task, a.path, a.choice, a.hunk);
         } else if (a.op === "merge-side" && a.task && a.path) {
           resolveHunks(state, rest, a.task, a.path, a.choice, null);
+        } else if (a.op === "merge-check-open") {
+          state.merge.checkDetail = a.index;
+          state.dom.renderMerge(state);
+        } else if (a.op === "merge-candidate" && a.task) {
+          chooseMergeCandidate(state, rest, a.task);
+          if (refreshOverlays) { refreshOverlays(); }
         }
       });
     }
@@ -701,6 +987,10 @@
     if (filesEl) { delegated(filesEl); }
     var hunksEl = document.getElementById("merge-hunks");
     if (hunksEl) { delegated(hunksEl); }
+    var checksResultEl = document.getElementById("merge-checks-result");
+    if (checksResultEl) { delegated(checksResultEl); }
+    var candsListEl = document.getElementById("merge-candidates-list");
+    if (candsListEl) { delegated(candsListEl); }
 
     function staticBtn(id, fn) {
       var btn = document.getElementById(id);
@@ -724,6 +1014,24 @@
     staticBtn("merge-ff", function (t) { gate("merge-ff", t); });
     staticBtn("merge-resolver", function (t) { runResolver(state, rest, t); });
     staticBtn("merge-file-close", function () { closeFile(state); });
+    // The two detail closers live OUTSIDE the per-task guard: the
+    // check-details viewer and the candidates list are screen-level
+    // overlays (the list shows while state.mergeTask is still null).
+    var detailsCloseBtn = document.getElementById("merge-check-details-close");
+    if (detailsCloseBtn) {
+      detailsCloseBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        state.merge.checkDetail = null;
+        state.dom.renderMerge(state);
+      });
+    }
+    var candsCloseBtn = document.getElementById("merge-candidates-close");
+    if (candsCloseBtn) {
+      candsCloseBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        closeMergeList(state);
+      });
+    }
     // The manual-edit mode: edit/cancel are pure client-side state, the
     // save PUTs the textarea's content (the server stages/refuses).
     staticBtn("merge-file-edit", function () { startEdit(state); });
@@ -742,6 +1050,9 @@
     initMergeState: initMergeState,
     openMerge: openMerge,
     closeMerge: closeMerge,
+    openMergeList: openMergeList,
+    chooseMergeCandidate: chooseMergeCandidate,
+    closeMergeList: closeMergeList,
     loadMerge: loadMerge,
     loadMergeFile: loadMergeFile,
     closeFile: closeFile,
@@ -756,6 +1067,7 @@
     ffMerge: ffMerge,
     runResolver: runResolver,
     applyMergeFrame: applyMergeFrame,
+    applyMergeProgressFrame: applyMergeProgressFrame,
     mergeActions: mergeActions,
     mergeDom: mergeDom,
     wireMerge: wireMerge,

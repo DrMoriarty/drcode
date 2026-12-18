@@ -682,6 +682,73 @@ async def test_merge_file_content_with_hunks(
     assert hunks[0]["theirs"] == ["main line"]
 
 
+# -- the unmerged-branches list (the Ctrl+M sweep's REST face) ---------------------
+
+
+async def test_merge_candidates_lists_unmerged_and_drops_the_rest(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The sweep: a task whose branch holds a commit beyond the base is
+    a row (ff-ready); a task with no branch at all (already merged /
+    never isolated) drops; the rows are computed fresh from git."""
+    task_id, env, worktree = git_env
+    (worktree / "shared.txt").write_text("line1\ntask line\nline3\n")
+    _git(worktree, "commit", "-qam", "task side")
+    # A second task that never grew a branch — not a candidate.
+    manager.create("already merged", "body")
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        resp = await client.get("/merge/candidates", headers=auth_headers())
+        assert resp.status == 200
+        body: dict[str, Any] = await resp.json()
+    (row,) = body["candidates"]
+    assert row["task"] == task_id
+    assert row["title"] == "merge me"
+    assert row["branch"] == f"drcode/{task_id}"
+    assert row["base_branch"] == "main"
+    assert row["mode"] == "ff"
+    assert row["in_progress"] is False
+    assert row["is_fast_forward"] is True
+
+
+async def test_merge_candidates_includes_parked_conflict(
+    git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
+) -> None:
+    task_id, env, _wt = git_env
+    _diverge(task_id, env.project_root, env.worktree_path(task_id))
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        resp = await client.get("/merge/candidates", headers=auth_headers())
+        body: dict[str, Any] = await resp.json()
+    (row,) = body["candidates"]
+    assert row["mode"] == "conflict"
+    assert row["in_progress"] is True
+
+
+async def test_merge_candidates_without_isolation_is_empty(
+    project_root: Path, manager: TaskManager, hooks: WebHooks
+) -> None:
+    _git(project_root, "init", "-q", "-b", "main")
+    _git(project_root, "config", "user.email", "test@example.com")
+    _git(project_root, "config", "user.name", "test")
+    (project_root / "f.txt").write_text("x\n")
+    _git(project_root, "add", "-A")
+    _git(project_root, "commit", "-qm", "base")
+    manager.create("plain", "body")
+    env = TaskEnvironment(
+        project_root, ProjectSettings(task_isolation=TaskIsolation.OFF)
+    )
+    async with merge_client(
+        WebContext(token="test-token", manager=manager, hooks=hooks, task_env=env)
+    ) as client:
+        resp = await client.get("/merge/candidates", headers=auth_headers())
+        assert resp.status == 200
+        body: dict[str, Any] = await resp.json()
+    assert body["candidates"] == []
+
+
 async def test_merge_state_and_files_fast_forward(
     git_env: tuple[str, TaskEnvironment, Path], manager: TaskManager, hooks: WebHooks
 ) -> None:

@@ -1547,6 +1547,18 @@ const els = {
   "merge-abort": new El("button"),
   "merge-ff": new El("button"),
   "merge-checks-result": new El("div"),
+  // the live progress panel (the merge_progress WS frames' view) and
+  // the check-details viewer (one check's raw output)
+  "merge-progress": Object.assign(new El("div"), { hidden: true }),
+  "merge-check-details": Object.assign(new El("div"), { hidden: true }),
+  "merge-check-details-title": new El("span"),
+  "merge-check-details-output": new El("pre"),
+  "merge-check-details-close": new El("button"),
+  // the unmerged-branches list (the Ctrl+M sweep's ≥2-candidates face)
+  "merge-candidates": Object.assign(new El("div"), { hidden: true }),
+  "merge-candidates-title": new El("span"),
+  "merge-candidates-close": new El("button"),
+  "merge-candidates-list": new El("ul"),
   "merge-files": new El("ul"),
   "merge-file-view": Object.assign(new El("div"), { hidden: true }),
   "merge-file-path": new El("span"),
@@ -2181,7 +2193,24 @@ process.stdout.write(JSON.stringify({
       acc[id] = els[id].className;
       return acc;
     }, {}),
+    progress: {
+      visible: !els["merge-progress"].hidden,
+      lines: dump(els["merge-progress"]).children.map((c) => ({
+        class: c.class,
+        text: c.text,
+      })),
+    },
     checks: dump(els["merge-checks-result"]),
+    checkDetails: {
+      visible: !els["merge-check-details"].hidden,
+      title: els["merge-check-details-title"].textContent,
+      output: els["merge-check-details-output"].textContent,
+    },
+    candidates: {
+      visible: !els["merge-candidates"].hidden,
+      title: els["merge-candidates-title"].textContent,
+      list: dump(els["merge-candidates-list"]),
+    },
     files: dump(els["merge-files"]),
     fileView: {
       visible: !els["merge-file-view"].hidden,
@@ -7682,6 +7711,91 @@ def merge_file_row(path: str = "shared.txt", **over: Any) -> dict[str, Any]:
     return row
 
 
+def merge_progress_payload(phase: str = "prepare", **over: Any) -> dict[str, Any]:
+    """A server `merge_progress` WS frame's payload (the stage rows plus
+    the percent/ETA footer, computed from the persisted rolling timings)."""
+    stages: list[dict[str, Any]] = [
+        {
+            "key": "worktree",
+            "label": "worktree",
+            "status": "done",
+            "duration": 1.2,
+            "ok": None,
+            "skipped": False,
+        },
+        {
+            "key": "merge",
+            "label": "merge",
+            "status": "running",
+            "duration": None,
+            "ok": None,
+            "skipped": False,
+        },
+        {
+            "key": "triage",
+            "label": "triage",
+            "status": "pending",
+            "duration": None,
+            "ok": None,
+            "skipped": False,
+        },
+        {
+            "key": "auto-resolve",
+            "label": "auto-resolve",
+            "status": "pending",
+            "duration": None,
+            "ok": None,
+            "skipped": False,
+        },
+    ]
+    if phase == "checks":
+        stages = [
+            {
+                "key": "compile",
+                "label": "compile",
+                "status": "done",
+                "duration": 0.5,
+                "ok": True,
+                "skipped": False,
+            },
+            {
+                "key": "ruff",
+                "label": "ruff check",
+                "status": "running",
+                "duration": None,
+                "ok": None,
+                "skipped": False,
+            },
+            {
+                "key": "pyright",
+                "label": "pyright",
+                "status": "pending",
+                "duration": None,
+                "ok": None,
+                "skipped": False,
+            },
+            {
+                "key": "pytest",
+                "label": "test suite",
+                "status": "pending",
+                "duration": None,
+                "ok": None,
+                "skipped": False,
+            },
+        ]
+    payload: dict[str, Any] = {
+        "phase": phase,
+        "stages": stages,
+        "current": "merge" if phase == "prepare" else "ruff",
+        "percent": 40,
+        "eta_seconds": 35.0,
+        "finished": False,
+        "ok": None,
+    }
+    payload.update(over)
+    return payload
+
+
 MERGE_HUNK = {
     "start": 1,
     "end": 5,
@@ -7707,6 +7821,63 @@ def merge_file_payload(
     }
     payload.update(over)
     return payload
+
+
+def merge_checks_payload(**over: Any) -> dict[str, Any]:
+    """A POST …/merge/checks result payload (the funnel's four stages)."""
+    payload: dict[str, Any] = {
+        "task": "t1",
+        "ok": False,
+        "failed": ["test suite"],
+        "report_path": "/p/.drcode/merge_reports/t1-verify.txt",
+        "checks": [
+            {
+                "name": "compile",
+                "ok": True,
+                "skipped": False,
+                "failed_tests": [],
+                "output": "compile out",
+            },
+            {
+                "name": "ruff",
+                "ok": True,
+                "skipped": False,
+                "failed_tests": [],
+                "output": "ruff out",
+            },
+            {
+                "name": "pyright",
+                "ok": True,
+                "skipped": False,
+                "failed_tests": [],
+                "output": "pyright out",
+            },
+            {
+                "name": "test suite",
+                "ok": False,
+                "skipped": False,
+                "failed_tests": ["t1::test_x"],
+                "output": "pytest out",
+            },
+        ],
+    }
+    payload.update(over)
+    return payload
+
+
+def merge_candidate_row(task: str, **over: Any) -> dict[str, Any]:
+    """One row of GET /merge/candidates (the unmerged-branches sweep)."""
+    row: dict[str, Any] = {
+        "task": task,
+        "title": "Fix " + task,
+        "branch": "drcode/" + task,
+        "base_branch": "main",
+        "mode": "ff",
+        "in_progress": False,
+        "is_fast_forward": True,
+    }
+    row.update(over)
+    return row
 
 
 MERGE_ROUTES = [
@@ -8280,6 +8451,395 @@ async def test_merge_file_edit_save_refusal_keeps_editor_open(tmp_path: Path) ->
     fv = dom["merge"]["fileView"]
     assert fv["editor"]["visible"] is True
     assert fv["editor"]["value"] == "still <<<<<<< markers"
+
+
+# -- the live progress panel (the merge_progress WS frames) ----------------------------
+
+
+@requires_node
+async def test_merge_progress_frames_update_the_progress_panel(
+    tmp_path: Path,
+) -> None:
+    # The prepare run's stage stream: a mid-run frame paints the done /
+    # running / pending stage lines plus the percent/ETA footer; frames
+    # of OTHER tasks never touch the open screen.
+    dom = run_webui(
+        tmp_path,
+        routes=MERGE_ROUTES,
+        sequence=open_merge_seq(
+            {"frame": frame("merge_progress", task="t1", **merge_progress_payload())},
+            # another task's frame — ignored by the open screen
+            {"frame": frame("merge_progress", task="t2", **merge_progress_payload())},
+        ),
+    )
+    progress = dom["merge"]["progress"]
+    assert progress["visible"] is True
+    lines = [ln["text"] for ln in progress["lines"]]
+    assert lines[0] == "Preparing merge:"
+    assert lines[1] == "[ok] worktree  (1s)"
+    assert lines[2] == "▸ merge…"
+    assert lines[3] == "[ ] triage"
+    assert lines[4] == "[ ] auto-resolve"
+    assert lines[5] == "Preparing: 1/4 · 40% · ETA ~35s"
+    assert dom["state"]["merge"]["progress"]["current"] == "merge"
+    methods = [c["method"] for c in dom["calls"]]
+    assert methods == ["GET", "GET"]  # the frames refetched NOTHING
+
+
+@requires_node
+async def test_merge_progress_final_frame_freezes_the_marks(
+    tmp_path: Path,
+) -> None:
+    # The final prepare frame (finished): the reached stages freeze with
+    # their durations, the never-reached ones are dropped by the server,
+    # the footer keeps the percent but drops the ETA.
+    dom = run_webui(
+        tmp_path,
+        routes=MERGE_ROUTES,
+        sequence=open_merge_seq(
+            {
+                "frame": frame(
+                    "merge_progress",
+                    task="t1",
+                    **merge_progress_payload(
+                        stages=[
+                            {
+                                "key": "worktree",
+                                "label": "worktree",
+                                "status": "done",
+                                "duration": 0.4,
+                                "ok": None,
+                                "skipped": False,
+                            },
+                            {
+                                "key": "merge",
+                                "label": "merge",
+                                "status": "done",
+                                "duration": 12.0,
+                                "ok": None,
+                                "skipped": False,
+                            },
+                        ],
+                        current=None,
+                        percent=100,
+                        eta_seconds=0.0,
+                        finished=True,
+                        ok=True,
+                    ),
+                )
+            },
+        ),
+    )
+    lines = [ln["text"] for ln in dom["merge"]["progress"]["lines"]]
+    assert lines[1:] == [
+        "[ok] worktree  (0s)",
+        "[ok] merge  (12s)",
+        "Preparing: 2/2 · 100%",
+    ]
+
+
+@requires_node
+async def test_merge_progress_failed_prepare_marks_the_stages_failed(
+    tmp_path: Path,
+) -> None:
+    # A failed prepare paints the done stages [FAILED] (the TUI panel's
+    # prepare rule), the footer keeps the counts.
+    dom = run_webui(
+        tmp_path,
+        routes=MERGE_ROUTES,
+        sequence=open_merge_seq(
+            {
+                "frame": frame(
+                    "merge_progress",
+                    task="t1",
+                    **merge_progress_payload(
+                        stages=[
+                            {
+                                "key": "merge",
+                                "label": "merge",
+                                "status": "done",
+                                "duration": 3.0,
+                                "ok": None,
+                                "skipped": False,
+                            },
+                        ],
+                        current=None,
+                        percent=100,
+                        eta_seconds=0.0,
+                        finished=True,
+                        ok=False,
+                    ),
+                )
+            },
+        ),
+    )
+    lines = dom["merge"]["progress"]["lines"]
+    assert lines[1]["text"] == "[FAILED] merge  (3s)"
+    assert "done-failed" in lines[1]["class"]
+
+
+@requires_node
+async def test_merge_state_frame_clears_the_progress_panel(
+    tmp_path: Path,
+) -> None:
+    # A snapshot transition (the post-mutation merge_state frame)
+    # supersedes the live progress: the panel hides.
+    dom = run_webui(
+        tmp_path,
+        routes=MERGE_ROUTES,
+        sequence=open_merge_seq(
+            {"frame": frame("merge_progress", task="t1", **merge_progress_payload())},
+            {"frame": frame("merge_state", **merge_snapshot())},
+        ),
+    )
+    assert dom["merge"]["progress"]["visible"] is False
+
+
+# -- the check-details viewer (the TUI CheckDetailsScreen parity) ------------------------
+
+
+@requires_node
+async def test_check_details_open_close_and_select(tmp_path: Path) -> None:
+    # The checks result's per-stage rows: clicking one opens its raw
+    # output (title = [i/n] name: verdict), the × closes without
+    # touching anything; another row's click re-points the viewer.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            *MERGE_ROUTES,
+            route("POST", r"^/tasks/t1/merge/checks$", json_=merge_checks_payload()),
+        ],
+        sequence=open_merge_seq(
+            {"op": {"op": "runChecks", "args": ["t1"]}},
+            # the FIRST clickable check row (compile) — the walk order
+            {"clickIn": {"id": "merge-checks-result", "op": "merge-check-open"}},
+        ),
+    )
+    details = dom["merge"]["checkDetails"]
+    assert details["visible"] is True
+    assert details["title"] == "[1/4] compile: ok"
+    assert details["output"] == "compile out"
+    # Re-point to the failing last check, then close.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            *MERGE_ROUTES,
+            route("POST", r"^/tasks/t1/merge/checks$", json_=merge_checks_payload()),
+        ],
+        sequence=open_merge_seq(
+            {"op": {"op": "runChecks", "args": ["t1"]}},
+            {
+                "clickIn": {
+                    "id": "merge-checks-result",
+                    "op": "merge-check-open",
+                    "match": {"index": 3},
+                }
+            },
+            {"click": "merge-check-details-close"},
+        ),
+    )
+    details = dom["merge"]["checkDetails"]
+    assert details["visible"] is False
+    # The rows carry the open actions (the mouse-driven screen's affordance).
+    rows = dom["merge"]["checks"]["children"]
+    assert [r["action"]["index"] for r in rows[1:]] == [0, 1, 2, 3]
+
+
+@requires_node
+async def test_run_checks_clears_the_streamed_progress(tmp_path: Path) -> None:
+    # While the funnel streams its frames the progress panel shows; the
+    # POST result replaces it (progress hidden, the result rows in).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            *MERGE_ROUTES,
+            route("POST", r"^/tasks/t1/merge/checks$", json_=merge_checks_payload()),
+        ],
+        sequence=open_merge_seq(
+            {
+                "frame": frame(
+                    "merge_progress", task="t1", **merge_progress_payload("checks")
+                )
+            },
+            {"op": {"op": "runChecks", "args": ["t1"]}},
+        ),
+    )
+    assert dom["merge"]["progress"]["visible"] is False
+    checks = dom["merge"]["checks"]["children"]
+    assert checks[0]["text"] == "checks failed"
+    assert checks[1]["text"] == "✓ compile"
+    assert checks[4]["text"] == "✗ test suite (1 failed)"
+
+
+# -- the unmerged-branches list (the TUI Ctrl+M parity) --------------------------------
+
+
+def candidates_seq(*extra: dict[str, Any]) -> list[dict[str, Any]]:
+    """wireForms + the toolbar's merge entry click — the candidates
+    sweep prefix."""
+    return [
+        {"op": {"op": "wireForms"}},
+        {"click": "tb-merge"},
+        *extra,
+    ]
+
+
+@requires_node
+async def test_merge_entry_single_candidate_opens_the_screen(
+    tmp_path: Path,
+) -> None:
+    # Exactly one candidate: straight into its merge screen — the list
+    # would be a pointless extra click (the TUI Ctrl+M rule).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/merge/candidates$",
+                json_={"candidates": [merge_candidate_row("t7")]},
+            ),
+            route("GET", r"^/tasks/t7/merge$", json_=merge_snapshot("t7")),
+            route(
+                "GET",
+                r"^/tasks/t7/merge/files$",
+                json_={
+                    **merge_snapshot("t7"),
+                    "source": "worktree",
+                    "files": [],
+                },
+            ),
+        ],
+        sequence=candidates_seq({"wait": 0}),
+    )
+    assert dom["merge"]["visible"] is True
+    assert dom["merge"]["title"] == "merge #t7"
+    assert dom["state"]["mergeTask"] == "t7"
+    assert dom["merge"]["candidates"]["visible"] is False
+    gets = [c["path"] for c in dom["calls"] if c["method"] == "GET"]
+    assert gets[0] == "/merge/candidates"
+
+
+@requires_node
+async def test_merge_entry_two_candidates_open_the_list(tmp_path: Path) -> None:
+    # Several candidates: the list screen — one row per task with its
+    # branch pair and merge state; a row's click opens THAT task's
+    # merge screen (and collapses the list).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/merge/candidates$",
+                json_={
+                    "candidates": [
+                        merge_candidate_row("t7"),
+                        merge_candidate_row(
+                            "t8", mode="conflict", is_fast_forward=False
+                        ),
+                    ]
+                },
+            ),
+            route("GET", r"^/tasks/t8/merge$", json_=merge_snapshot("t8")),
+            route(
+                "GET",
+                r"^/tasks/t8/merge/files$",
+                json_={**merge_snapshot("t8"), "source": "worktree", "files": []},
+            ),
+        ],
+        sequence=candidates_seq({"wait": 0}),
+    )
+    assert dom["merge"]["visible"] is False
+    cands = dom["merge"]["candidates"]
+    assert cands["visible"] is True
+    rows = cands["list"]["children"]
+    assert [r["action"]["task"] for r in rows] == ["t7", "t8"]
+    assert rows[0]["children"][0]["text"] == "#t7 Fix t7"
+    assert rows[0]["children"][1]["text"] == "drcode/t7 ← main"
+    assert rows[0]["children"][2]["text"] == "ready — merge into main (ff-only)"
+    assert rows[1]["children"][2]["text"] == "conflict — needs resolution"
+    assert "conflict" in rows[1]["class"]
+
+    # A row's click opens THAT task's screen.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/merge/candidates$",
+                json_={
+                    "candidates": [
+                        merge_candidate_row("t7"),
+                        merge_candidate_row(
+                            "t8", mode="conflict", is_fast_forward=False
+                        ),
+                    ]
+                },
+            ),
+            route("GET", r"^/tasks/t8/merge$", json_=merge_snapshot("t8")),
+            route(
+                "GET",
+                r"^/tasks/t8/merge/files$",
+                json_={**merge_snapshot("t8"), "source": "worktree", "files": []},
+            ),
+        ],
+        sequence=candidates_seq(
+            {"wait": 0},
+            {
+                "clickIn": {
+                    "id": "merge-candidates-list",
+                    "op": "merge-candidate",
+                    "match": {"task": "t8"},
+                }
+            },
+            {"wait": 0},
+        ),
+    )
+    assert dom["merge"]["visible"] is True
+    assert dom["merge"]["title"] == "merge #t8"
+    assert dom["state"]["mergeTask"] == "t8"
+    assert dom["merge"]["candidates"]["visible"] is False
+
+
+@requires_node
+async def test_merge_entry_no_candidates_toasts(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/merge/candidates$", json_={"candidates": []}),
+        ],
+        sequence=candidates_seq({"wait": 0}),
+    )
+    assert dom["merge"]["visible"] is False
+    assert dom["merge"]["candidates"]["visible"] is False
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "nothing to merge"
+
+
+@requires_node
+async def test_merge_entry_candidates_close_returns_to_the_run_view(
+    tmp_path: Path,
+) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/merge/candidates$",
+                json_={
+                    "candidates": [
+                        merge_candidate_row("t7"),
+                        merge_candidate_row("t8"),
+                    ]
+                },
+            ),
+        ],
+        sequence=candidates_seq(
+            {"wait": 0},
+            {"click": "merge-candidates-close"},
+        ),
+    )
+    assert dom["merge"]["candidates"]["visible"] is False
+    assert dom["state"]["view"] == "run"
 
 
 # -- settings screen (S4) ---------------------------------------------------------------

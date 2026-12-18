@@ -84,12 +84,27 @@ the screen's ``_busy``-flag analog):
 `POST /tasks/{id}/merge/resolver`    the guard-wrapped automatic resolver
                                      trigger (the screen's ``A``): refusal
                                      reason → 409, started → 200
+`GET /merge/candidates`              the unmerged-branches list (the web
+                                     counterpart of the TUI's Ctrl+M sweep):
+                                     one row per task whose ``drcode/<id>``
+                                     branch still holds commits the base
+                                     branch lacks (or whose merge is parked) —
+                                     fresh from git on every request, rows
+                                     dropping when there is nothing to merge
 ===================================  ======================================
 
 Every successful mutation broadcasts a ``merge_state`` WS frame
 (:func:`drcode.server.blocks.merge_state_frame`) with the FRESH
 snapshot — a WS client follows the report / ``needs_human`` /
-in-progress transitions without polling the read surface.
+in-progress transitions without polling the read surface. The two LONG
+ops — the prepare deploy and the verification funnel — additionally
+stream one ``merge_progress`` WS frame
+(:func:`drcode.server.blocks.merge_progress_frame`) at every stage
+boundary: per-stage rows (key / label / status / duration / verdict)
+plus the percent/ETA footer estimated from the persisted rolling
+timings over the same built-in defaults the TUI's ConflictScreen panel
+uses — the web client paints the same live progress the TUI does,
+without polling.
 
 Degradation, not failure: a task without isolation (no branch, already
 merged, isolation off, no task environment at all over a bare-manager
@@ -127,7 +142,7 @@ from ..conflict import (
 )
 from ..models import Task, TaskEvent
 from ..task_env import TaskEnvironment, WorktreeUnavailable
-from .blocks import merge_state_frame
+from .blocks import merge_progress_frame, merge_state_frame
 from .web import (
     CTX_KEY,
     MergeBusy,
@@ -139,6 +154,7 @@ from .web import (
 )
 
 __all__ = [
+    "get_merge_candidates",
     "get_merge_checks",
     "get_merge_file",
     "get_merge_files",
@@ -436,6 +452,273 @@ def _workflow_event(task: Task, text: str) -> None:
     task.touch()
 
 
+# -- live stage progress (the merge_progress WS frames) ----------------------------
+#
+# The two long merge ops — the prepare deploy and the verification
+# funnel — broadcast one ``merge_progress`` frame at every stage
+# boundary: the TUI ConflictScreen's prepare/funnel progress panel,
+# transported over WS instead of painted on a widget (the same rows —
+# key/label/status/duration — plus the percent/ETA footer the screen
+# estimates from the persisted rolling timings, the very
+# ``<id>-prepare-timings.json`` / ``<id>-verify-timings.json`` files
+# next to the verify report, over the same built-in defaults). Frames
+# are best-effort: a missing hub (bare-manager tests) or a frame-
+# building hiccup drops the frame, never the op (principle 717651f7).
+
+#: The prepare phase's observable steps, in engine order (the screen's
+#: ``_PREPARE_STAGES``; `merge` is by far the longest — the actual
+#: reversed git merge).
+_PREPARE_STAGES: tuple[tuple[str, str], ...] = (
+    ("worktree", "worktree"),
+    ("merge", "merge"),
+    ("triage", "triage"),
+    ("auto-resolve", "auto-resolve"),
+)
+
+#: Per-stage ETA defaults (seconds) with no persisted history yet —
+#: deliberately conservative so the first-run ETA overestimates rather
+#: than lies (the screen's ``_DEFAULT_PREPARE_ETAS``).
+_DEFAULT_PREPARE_ETAS: dict[str, float] = {
+    "worktree": 3.0,
+    "merge": 30.0,
+    "triage": 5.0,
+    "auto-resolve": 10.0,
+}
+
+#: The funnel stages' human labels (the screen's third ``_CHECK_STAGES``
+#: column — the frames speak the panel's words, not the function names).
+_CHECK_STAGE_LABELS: dict[str, str] = {
+    "compile": "compile",
+    "ruff": "ruff check",
+    "pyright": "pyright",
+    "pytest": "test suite",
+}
+
+#: Per-stage ETA defaults of the funnel (the screen's
+#: ``_DEFAULT_STAGE_ETAS``).
+_DEFAULT_CHECK_ETAS: dict[str, float] = {
+    "compile": 5.0,
+    "ruff": 10.0,
+    "pyright": 90.0,
+    "pytest": 180.0,
+}
+
+
+@dataclass
+class _StageRow:
+    """One stage of a live ``merge_progress`` stream: `status` is
+    pending / running / done; `started` is a ``time.monotonic()`` stamp
+    (internal — never serialized into a frame)."""
+
+    key: str
+    label: str
+    status: str = "pending"
+    started: float | None = None
+    duration: float | None = None
+    ok: bool | None = None
+    skipped: bool = False
+
+
+def _stage_estimate(
+    row: _StageRow, averages: dict[str, float], defaults: dict[str, float]
+) -> float:
+    """The historical duration of `row`: the persisted rolling average
+    when there is one, else the built-in default."""
+    return averages.get(row.key) or defaults.get(row.key, 30.0)
+
+
+def _stages_eta(
+    rows: list[_StageRow],
+    averages: dict[str, float],
+    defaults: dict[str, float],
+    now: float,
+) -> float:
+    """ETA over the not-yet-done stages: each remaining stage's
+    historical duration, the running one credited with
+    `historical − elapsed` (floored at 10% of it) — the screen's
+    ``_stages_eta`` arithmetic, widget-free."""
+    total = 0.0
+    for row in rows:
+        if row.status == "done":
+            continue
+        estimate = _stage_estimate(row, averages, defaults)
+        if row.status == "running" and row.started is not None:
+            total += max(estimate - (now - row.started), estimate * 0.1)
+        else:
+            total += estimate
+    return total
+
+
+def _stages_percent(
+    rows: list[_StageRow],
+    averages: dict[str, float],
+    defaults: dict[str, float],
+    now: float,
+) -> int:
+    """Completed / total stages, the running one credited proportionally
+    to its historical duration (capped at 95% — it never claims to be
+    done while it is still running) — the screen's ``_stages_percent``."""
+    if not rows:
+        return 0
+    done = 0.0
+    for row in rows:
+        if row.status == "done":
+            done += 1
+        elif row.status == "running" and row.started is not None:
+            done += min(
+                (now - row.started) / _stage_estimate(row, averages, defaults), 0.95
+            )
+    return int(done / len(rows) * 100)
+
+
+class _StageTracker:
+    """The per-stage progress state of one long merge op, mirrored into
+    a ``merge_progress`` frame at every boundary. All methods run on the
+    single worker thread that executes the op (the stage callbacks and
+    the funnel loop arrive sequentially), so no locking is needed; the
+    broadcast itself hops onto the hub's loop (the hub's threadsafe
+    fan-out)."""
+
+    def __init__(
+        self,
+        ctx: WebContext,
+        task_id: str,
+        phase: str,
+        labels: tuple[tuple[str, str], ...],
+        averages: dict[str, float],
+        defaults: dict[str, float],
+    ) -> None:
+        self._ctx = ctx
+        self._task_id = task_id
+        self._phase = phase
+        self._rows = [_StageRow(key, label) for key, label in labels]
+        self._averages = averages
+        self._defaults = defaults
+
+    def start(self, key: str) -> None:
+        """One progress-boundary transition: the running stage (if any)
+        closes with its measured duration, the named one starts. The
+        first boundary may name an already-running stage — idempotent
+        (the prepare progress-callback shape)."""
+        now = time.monotonic()
+        for row in self._rows:
+            if row.status == "running":
+                row.status = "done"
+                row.duration = now - (row.started or now)
+        target = next((r for r in self._rows if r.key == key), None)
+        if target is not None and target.status == "pending":
+            target.status = "running"
+            target.started = now
+        self._broadcast(finished=False, ok=None)
+
+    def complete(self, key: str, *, ok: bool, skipped: bool = False) -> None:
+        """One funnel stage finished (with its verdict)."""
+        now = time.monotonic()
+        row = next((r for r in self._rows if r.key == key), None)
+        if row is None:
+            return
+        row.status = "done"
+        row.duration = now - (row.started or now)
+        row.ok = ok
+        row.skipped = skipped
+        self._broadcast(finished=False, ok=None)
+
+    def finish(self, ok: bool) -> None:
+        """The op is over: close the running stage, drop the stages the
+        run never reached (a clean prepare returns before triage) and
+        freeze the final render (the screen's ``_finish_prepare_stages``
+        rule)."""
+        now = time.monotonic()
+        for row in self._rows:
+            if row.status == "running":
+                row.status = "done"
+                row.duration = now - (row.started or now)
+        self._rows = [r for r in self._rows if r.status == "done"]
+        self._broadcast(finished=True, ok=ok)
+
+    def measured(self) -> dict[str, float]:
+        """The completed stages' measured durations (the rolling-average
+        update the screen's worker persists after a run)."""
+        return {
+            r.key: r.duration
+            for r in self._rows
+            if r.status == "done" and r.duration is not None and r.duration > 0
+        }
+
+    def _payload(self, *, finished: bool, ok: bool | None) -> dict[str, Any]:
+        now = time.monotonic()
+        current = next((r.key for r in self._rows if r.status == "running"), None)
+        return {
+            "phase": self._phase,
+            "stages": [
+                {
+                    "key": r.key,
+                    "label": r.label,
+                    "status": r.status,
+                    "duration": round(r.duration, 3)
+                    if r.duration is not None
+                    else None,
+                    "ok": r.ok,
+                    "skipped": r.skipped,
+                }
+                for r in self._rows
+            ],
+            "current": current,
+            "percent": _stages_percent(self._rows, self._averages, self._defaults, now),
+            "eta_seconds": round(
+                _stages_eta(self._rows, self._averages, self._defaults, now), 1
+            ),
+            "finished": finished,
+            "ok": ok,
+        }
+
+    def _broadcast(self, *, finished: bool, ok: bool | None) -> None:
+        hub = self._ctx.stream_hub
+        if hub is None:
+            return
+        try:
+            hub.broadcast_frame(
+                merge_progress_frame(
+                    self._task_id, self._payload(finished=finished, ok=ok)
+                )
+            )
+        except Exception:  # noqa: BLE001, S110 - the frame is best-effort
+            pass
+
+
+def _prepare_tracker(
+    ctx: WebContext, env: TaskEnvironment, task: Task
+) -> _StageTracker | None:
+    """The prepare op's progress tracker, or None without a hub (the
+    bare-manager tests): nothing to stream to, nothing to build."""
+    if ctx.stream_hub is None:
+        return None
+    return _StageTracker(
+        ctx,
+        task.id,
+        "prepare",
+        _PREPARE_STAGES,
+        merge_resolver.load_prepare_timings(env.project_root, task.id),
+        _DEFAULT_PREPARE_ETAS,
+    )
+
+
+def _checks_tracker(
+    ctx: WebContext, task: Task, project_root: Path
+) -> _StageTracker | None:
+    """The funnel's progress tracker (same None-without-a-hub rule)."""
+    if ctx.stream_hub is None:
+        return None
+    return _StageTracker(
+        ctx,
+        task.id,
+        "checks",
+        tuple((key, _CHECK_STAGE_LABELS[key]) for key, _fn in _CHECK_STAGES),
+        merge_resolver.load_check_timings(project_root, task.id),
+        _DEFAULT_CHECK_ETAS,
+    )
+
+
 _CHOICES = (OURS, THEIRS, BOTH)
 
 
@@ -481,6 +764,62 @@ async def get_merge_state(request: web.Request) -> web.Response:
     task_id = request.match_info["task_id"]
     _, snap = await _task_and_snapshot(ctx, task_id)
     return web.json_response(_snapshot_payload(task_id, snap))
+
+
+def _candidate_row(ctx: WebContext, task: Task) -> dict[str, Any] | None:
+    """One unmerged-candidate row (sync, blocking git reads — the
+    callers run it in a thread): the unmerged screen's
+    ``_collect_entry`` decision tree, rows dropping when there is
+    nothing to merge anymore (no task environment, isolation off without
+    the task's pin, no branch, already merged, up to date)."""
+    env = ctx.task_env
+    if env is None:
+        return None
+    # The isolation PIN overrides the live setting (a task frozen to its
+    # worktree mode keeps its branch — and this list — after
+    # `task_isolation` was turned off).
+    if not env.active_for(task) and task.isolation_pinned is not True:
+        return None
+    snap = _snapshot(ctx, task)
+    if snap.mode is None:
+        return None
+    return {
+        "task": task.id,
+        # Whitespace-normalized full title (the unmerged list's
+        # `_full_title` — no `title_display` cap, control chars collapsed).
+        "title": " ".join(task.title.split()),
+        "branch": snap.branch,
+        "base_branch": snap.base_branch,
+        "mode": snap.mode,
+        "in_progress": snap.in_progress,
+        "is_fast_forward": snap.is_fast_forward,
+    }
+
+
+@_json_errors
+async def get_merge_candidates(request: web.Request) -> web.Response:
+    """GET /merge/candidates — the unmerged-branches list (the web
+    counterpart of the TUI's Ctrl+M sweep, ``tui/unmerged_screen.py``):
+    one row per task whose ``drcode/<id>`` branch still holds commits
+    the base branch does not have (or whose merge is parked as a
+    conflict). Rows are computed FRESH from git on every request — never
+    from a cached snapshot (the user acts the moment the list paints).
+    A bare-manager shell (no task environment) serves an empty list —
+    the honest "nothing to merge here" instead of a 500."""
+    ctx: WebContext = request.app[CTX_KEY]
+    if ctx.task_env is None:
+        return web.json_response({"candidates": []})
+
+    def collect() -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for task in list(ctx.manager.tasks.values()):
+            row = _candidate_row(ctx, task)
+            if row is not None:
+                rows.append(row)
+        return rows
+
+    rows = await asyncio.to_thread(collect)
+    return web.json_response({"candidates": rows})
 
 
 @_json_errors
@@ -602,13 +941,17 @@ async def post_merge_prepare(request: web.Request) -> web.Response:
     if lock.locked():
         raise MergeBusy(f"a merge mutation for task #{task_id} is already running")
     async with lock:
-        result = await asyncio.to_thread(_prepare_op, env, task)
+        result = await asyncio.to_thread(_prepare_op, ctx, env, task)
     await _broadcast_merge_state(ctx, task_id)
     return web.json_response({"task": task_id, **result})
 
 
-def _prepare_op(env: TaskEnvironment, task: Task) -> dict[str, Any]:
-    """The sync prepare body (blocking git — thread-offloaded)."""
+def _prepare_op(ctx: WebContext, env: TaskEnvironment, task: Task) -> dict[str, Any]:
+    """The sync prepare body (blocking git — thread-offloaded). The
+    stage boundaries stream out as ``merge_progress`` frames while the
+    op runs (the TUI prepare panel's WS counterpart); the measured
+    durations land in the persisted rolling averages best-effort, the
+    same parity the screen's worker keeps."""
     project_root = env.project_root
     if not env.active_for(task) and task.isolation_pinned is not True:
         raise _Denied(
@@ -634,7 +977,22 @@ def _prepare_op(env: TaskEnvironment, task: Task) -> dict[str, Any]:
         return {"prepared": False, "message": f"worktree unavailable: {e}"}
     if note:
         return {"prepared": False, "message": f"worktree unavailable: {note}"}
-    report = merge_resolver.prepare(project_root, task.id, root, base)
+    tracker = _prepare_tracker(ctx, env, task)
+    report = merge_resolver.prepare(
+        project_root,
+        task.id,
+        root,
+        base,
+        progress=tracker.start if tracker is not None else None,
+    )
+    if tracker is not None:
+        tracker.finish(report.ok)
+        measured = tracker.measured()
+        if measured:
+            try:
+                merge_resolver.save_prepare_timings(project_root, task.id, measured)
+            except OSError:
+                pass  # the timings history is best-effort (the screen's rule)
     payload: dict[str, Any] = {
         "prepared": report.ok,
         "fast_path": False,
@@ -809,19 +1167,27 @@ _OUTPUT_TAIL = 4000
 
 def _checks_op(ctx: WebContext, task: Task) -> dict[str, Any]:
     """The sync checks body (blocking subprocesses — thread-offloaded;
-    the test-suite stage may legitimately run for many minutes)."""
+    the test-suite stage may legitimately run for many minutes). Every
+    stage start/finish broadcasts a ``merge_progress`` frame (the WS
+    counterpart of the funnel panel — the client sees per-stage status
+    while the stages still run, not only the final payload)."""
     assert ctx.task_env is not None
     wt = _require_worktree(ctx, task)
     _require_in_progress(wt, task)
     project_root = ctx.task_env.project_root
+    tracker = _checks_tracker(ctx, task, project_root)
     results: list[merge_resolver.CheckResult] = []
     durations: dict[str, float] = {}
     for key, fn_name in _CHECK_STAGES:
         fn = getattr(merge_resolver, fn_name)
+        if tracker is not None:
+            tracker.start(key)
         started = time.monotonic()
         result = fn(wt.worktree)
         durations[key] = time.monotonic() - started
         results.append(result)
+        if tracker is not None:
+            tracker.complete(key, ok=result.ok, skipped=result.skipped)
     report_path = merge_resolver.save_verify_report(
         project_root, task.id, results[:-1], results[-1]
     )
@@ -832,6 +1198,8 @@ def _checks_op(ctx: WebContext, task: Task) -> dict[str, Any]:
     }
     if measured:
         merge_resolver.save_check_timings(project_root, task.id, measured)
+    if tracker is not None:
+        tracker.finish(all(c.ok for c in results))
     return {
         "ok": all(c.ok for c in results),
         "failed": merge_resolver.failed_names(results),
@@ -1055,6 +1423,7 @@ def register_merge_routes(app: web.Application) -> None:
     the module cycle away: this module imports the guards/context from
     web.py at load time)."""
     app.router.add_get("/tasks/{task_id}/merge", get_merge_state)
+    app.router.add_get("/merge/candidates", get_merge_candidates)
     app.router.add_get("/tasks/{task_id}/merge/files", get_merge_files)
     app.router.add_get("/tasks/{task_id}/merge/files/{path:.+}", get_merge_file)
     app.router.add_put("/tasks/{task_id}/merge/files/{path:.+}", put_merge_file)

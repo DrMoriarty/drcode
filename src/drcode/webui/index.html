@@ -271,6 +271,11 @@
         <button id="merge-close" type="button" aria-label="close merge screen">×</button>
       </div>
       <div id="merge-summary"></div>
+      <!-- The live progress panel of the long ops (prepare / checks):
+           one line per stage + the percent/ETA footer, filled from the
+           server's merge_progress WS frames (the TUI prepare/funnel
+           panel's counterpart) — hidden while no op streams. -->
+      <div id="merge-progress" hidden aria-label="merge progress"></div>
       <div id="merge-actions">
         <button id="merge-prepare" type="button">prepare</button>
         <button id="merge-resolver" type="button">auto-resolve</button>
@@ -280,6 +285,18 @@
         <button id="merge-ff" type="button">ff-merge</button>
       </div>
       <div id="merge-checks-result"></div>
+      <!-- The check-details viewer (the TUI CheckDetailsScreen parity):
+           the raw output of one verification check; opened by clicking
+           the check's line in #merge-checks-result, closed without
+           touching any state. -->
+      <div id="merge-check-details" hidden aria-label="check details">
+        <div id="merge-check-details-head">
+          <span id="merge-check-details-title"></span>
+          <button id="merge-check-details-close" type="button"
+                  aria-label="close check details">×</button>
+        </div>
+        <pre id="merge-check-details-output"></pre>
+      </div>
       <ul id="merge-files" aria-label="merge files"></ul>
       <div id="merge-file-view" hidden aria-label="merge file detail">
         <div id="merge-file-head">
@@ -295,6 +312,19 @@
         </div>
         <ul id="merge-hunks"></ul>
       </div>
+    </div>
+    <!-- The unmerged-branches list (the TUI Ctrl+M parity): the SAME
+         in-main overlay pattern as #merge-panel — shown when the merge
+         entry finds MORE than one candidate task; one row per task
+         (id, title, branch, merge state), a click opens that task's
+         merge screen. -->
+    <div id="merge-candidates" hidden aria-label="unmerged task branches">
+      <div id="merge-candidates-head">
+        <span id="merge-candidates-title">unmerged task branches</span>
+        <button id="merge-candidates-close" type="button"
+                aria-label="close unmerged list">×</button>
+      </div>
+      <ul id="merge-candidates-list" aria-label="unmerged candidates"></ul>
     </div>
     <div id="todo-panel" hidden aria-label="selected task todos">
       <div id="todo-head">

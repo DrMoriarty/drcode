@@ -150,14 +150,18 @@
  *     collapses the others); a successful submit closes it and selects
  *     the created task, so the same area turns into that task's run
  *     view; clicking a task in the sidebar collapses it too;
- *   openMerge / closeMerge / applyMergeFrame — the routing seams to the
- *     MERGE SCREEN (M3), whose logic lives in merge.js (window.DRMerge
+ *   openMerge / openMergeList / closeMerge / applyMergeFrame — the
+ *     routing seams to the MERGE SCREEN (M3) and its unmerged-branches
+ *     list, whose logic lives in merge.js (window.DRMerge
  *     in the browser, require("./merge.js") in the headless harness):
- *     the header toolbar's "merge" button routes to the screen, the reducer's
- *     `merge_state` case patches the open screen from the server's
- *     post-mutation frames (no polling), and the screen's irreversible
- *     mains (commit / abort / ff) go through the SAME confirm gate —
- *     confirmResolve dispatches the merge-* kinds back into merge.js;
+ *     the header toolbar's "merge" button runs the candidate sweep (one
+ *     candidate → its screen, several → the list, none → a toast), the
+ *     reducer's `merge_state` case patches the open screen from the
+ *     server's post-mutation frames and its `merge_progress` case feeds
+ *     the live per-stage panel of the long ops (no polling), and the
+ *     screen's irreversible mains (commit / abort / ff) go through the
+ *     SAME confirm gate — confirmResolve dispatches the merge-* kinds
+ *     back into merge.js;
  *   openSettings / closeSettings / applySettingsFrame — the routing
  *     seams to the SETTINGS SCREEN (S4), whose logic lives in
  *     settings.js (window.DRSettings / require("./settings.js")): the
@@ -193,8 +197,9 @@
    * browser it is loaded as window.DRMerge (the boot shim of index.html
    * loads it BEFORE app.js, with async=false preserving the order), in
    * the headless node harness it comes in through the CommonJS require.
-   * app.js only hosts the seams: the state slice, the `merge_state`
-   * frame case of the reducer, the confirm-gate kinds and the exports. */
+   * app.js only hosts the seams: the state slice, the `merge_state` /
+   * `merge_progress` frame cases of the reducer, the confirm-gate kinds
+   * and the exports. */
   var mergeMod = (function () {
     try {
       if (typeof require === "function") { return require("./merge.js"); }
@@ -491,6 +496,12 @@
     if (ev === "merge_state" && mergeMod) {
       return mergeMod.applyMergeFrame(state, frame);
     }
+    // The long merge ops' stage stream (prepare / checks): one
+    // merge_progress frame per stage boundary feeds the live per-stage
+    // panel — same non-block addressing as merge_state.
+    if (ev === "merge_progress" && mergeMod) {
+      return mergeMod.applyMergeProgressFrame(state, frame);
+    }
     // The settings screen's live feed (S4): settings_changed carries the
     // fresh masked settings (+ the models projection after a PUT),
     // goals_changed / principles_changed the fresh registries. Like the
@@ -673,6 +684,19 @@
     return p;
   }
 
+  function openMergeListVia(mod, state, rest) {
+    /* The routing seam to the unmerged-branches list (merge.js): the
+     * candidate sweep decides the route — one candidate opens its merge
+     * screen directly, several open the list, none toasts. The overlay
+     * re-render collapses the losers (settings/create) like every
+     * open. */
+    var p = mod && mod.openMergeList
+      ? mod.openMergeList(state, rest)
+      : Promise.resolve(null);
+    renderOverlays(state);
+    return p;
+  }
+
   function openSettingsVia(mod, state, rest) {
     /* The routing seam to the settings screen (settings.js): a no-op
      * when the module did not load. */
@@ -694,6 +718,7 @@
     /* Re-render every overlay from the shared state.view key: the
      * winners show, the losers collapse. */
     if (state.dom.renderMerge) { state.dom.renderMerge(state); }
+    if (state.dom.renderMergeCandidates) { state.dom.renderMergeCandidates(state); }
     if (state.dom.renderSettings) { state.dom.renderSettings(state); }
     state.dom.renderCreate(state);
     return state;
@@ -4080,6 +4105,9 @@
       renderMerge: function (state) {
         if (mergeAdapter) { mergeAdapter.renderMerge(state); }
       },
+      renderMergeCandidates: function (state) {
+        if (mergeAdapter) { mergeAdapter.renderMergeCandidates(state); }
+      },
       renderSettings: function (state) {
         if (settingsAdapter) { settingsAdapter.renderSettings(state); }
       },
@@ -4502,10 +4530,11 @@
     if (tbMergeBtn) {
       tbMergeBtn.addEventListener("click", function (e) {
         e.preventDefault();
-        if (!state.selected) { return; }
-        // The merge screen (M3): route to it for this task (an
-        // explicit open — never fired on its own).
-        openMergeVia(mergeMod, state, rest, state.selected);
+        // The merge entry (the TUI Ctrl+M parity): the candidate sweep
+        // routes — one candidate straight into its merge screen, several
+        // into the unmerged list, none toasts. An explicit open — never
+        // fired on its own.
+        openMergeListVia(mergeMod, state, rest);
       });
     }
     var tbCancelBtn = document.getElementById("tb-cancel");
@@ -4980,7 +5009,7 @@
     if (mergeMod && mergeMod.wireMerge) {
       mergeMod.wireMerge(state, rest, function (kind, taskId) {
         askConfirm(state, kind, taskId);
-      });
+      }, function () { renderOverlays(state); });
     }
     // The settings screen's wiring (its static fields, tab buttons,
     // save buttons and the delegated clicks of the dynamic lists). The
@@ -5142,6 +5171,9 @@
     // merge screen (M3 — the logic lives in merge.js)
     openMerge: function (state, rest, taskId) {
       return openMergeVia(mergeMod, state, rest, taskId);
+    },
+    openMergeList: function (state, rest) {
+      return openMergeListVia(mergeMod, state, rest);
     },
     closeMerge: function (state) {
       if (mergeMod) { return mergeMod.closeMerge(state); }

@@ -849,8 +849,12 @@
   function setTaskFilter(state, rest, patch) {
     /* Merge the patch into the filter state; a status/kind change
      * re-fetches the list with the new query params (a refetch with
-     * the same params as the in-state list would be a no-op anyway),
-     * a text change only re-renders. */
+     * the same params as the in-state list would be a no-op anyway)
+     * and re-renders the sidebar, a text change re-renders ONLY the
+     * dialog's results: the text is the dialog's private dimension —
+     * visibleTasks ignores it, so the sidebar's visible set cannot
+     * change and the full rebuild per keystroke would make it flash
+     * and drop its scroll position behind the open modal. */
     var f = state.filters;
     var serverChanged =
       (patch.status !== undefined && patch.status !== f.status) ||
@@ -858,8 +862,12 @@
     if (patch.text !== undefined) { f.text = patch.text; }
     if (patch.status !== undefined) { f.status = patch.status; }
     if (patch.kind !== undefined) { f.kind = patch.kind; }
-    state.dom.renderTasks(state);
-    if (serverChanged && rest) { loadTasks(state, rest); }
+    if (serverChanged) {
+      state.dom.renderTasks(state);
+      if (rest) { loadTasks(state, rest); }
+    } else if (patch.text !== undefined) {
+      state.dom.renderTaskSearch(state);
+    }
     return state;
   }
 

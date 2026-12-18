@@ -1538,6 +1538,17 @@ function findById(id) {
 // app.js, which is CommonJS by construction — module.exports).
 (async () => {
 const st = app.createState(app.browserDom());
+// Render counters: the search dialog's keystrokes must re-render only
+// the dialog (renderTaskSearch), never the sidebar (renderTasks) — a
+// full sidebar rebuild per keystroke makes it flash and drop its scroll
+// in a real browser. The wrappers are swapped in once, right after the
+// state exists; the renderers are looked up on st.dom at call time.
+const renders = { tasks: 0, taskSearch: 0 };
+{
+  const t = st.dom.renderTasks, s = st.dom.renderTaskSearch;
+  st.dom.renderTasks = (x) => { renders.tasks += 1; return t(x); };
+  st.dom.renderTaskSearch = (x) => { renders.taskSearch += 1; return s(x); };
+}
 // The scenario (frames, or the interleaved sequence) runs below.
 
 // The REST-mock transport: canned §5 responses per method + path regex,
@@ -1967,6 +1978,7 @@ process.stdout.write(JSON.stringify({
     settings: st.settings || null,
   },
   calls: calls,
+  renders: renders,
 }));
 })();
 """
@@ -4715,6 +4727,52 @@ async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
     # the sidebar is back to the full list
     assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
     # the close with only the client-side text filter active: no refetch
+    assert [c["path"] for c in dom["calls"]] == ["/tasks"]
+
+
+async def test_text_keystrokes_rebuild_only_the_dialog(
+    tmp_path: Path,
+) -> None:
+    # A text-only filter patch re-renders ONLY the dialog's results
+    # list: the text is the dialog's private dimension (visibleTasks
+    # ignores it), so the sidebar's DOM must stay untouched — the
+    # per-keystroke full rebuild made the sidebar behind the modal
+    # flash and drop its scroll position in a real browser (the node
+    # harness cannot see that, hence the explicit render counters).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha cache"),
+                        task_summary_payload("t2", title="Beta router"),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-text", "value": "A"}},
+            {"filter": {"id": "task-filter-text", "value": "ALP"}},
+        ],
+    )
+    # exactly ONE sidebar render (the initial loadTasks) — the two
+    # keystrokes went to the dialog only
+    assert dom["renders"]["tasks"] == 1
+    # the dialog re-rendered per keystroke (open + two filter steps)
+    assert dom["renders"]["taskSearch"] == 3
+    # the results narrowed per keystroke and stay narrowed
+    assert [r["children"][0]["text"] for r in search_rows(dom)] == ["#t1"]
+    # the sidebar keeps the full, unfiltered row set
+    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == [
+        "#t1", "#t2"
+    ]
+    # client-side only: a single request
     assert [c["path"] for c in dom["calls"]] == ["/tasks"]
 
 

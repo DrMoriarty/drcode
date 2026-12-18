@@ -1411,7 +1411,7 @@ const els = {
   "set-verification": Object.assign(new El("select"), { value: "" }),
   "set-gp-tester": Object.assign(new El("select"), { value: "" }),
   "set-gp-research": Object.assign(new El("select"), { value: "" }),
-  "set-task_isolation": Object.assign(new El("select"), { value: "" }),
+  "set-task_isolation": Object.assign(new El("input"), { checked: false }),
   "set-agent_creates_drafts": Object.assign(new El("input"), { checked: false }),
   "set-generate_task_titles": Object.assign(new El("input"), { checked: false }),
   "set-max_dev_rounds": Object.assign(new El("input"), { value: "" }),
@@ -1424,7 +1424,7 @@ const els = {
   "set-web_fetch_mode": Object.assign(new El("select"), { value: "" }),
   "set-web_fetch_allow_hosts": Object.assign(new El("input"), { value: "" }),
   "set-web_fetch_block_hosts": Object.assign(new El("input"), { value: "" }),
-  "set-code_index_mode": Object.assign(new El("select"), { value: "" }),
+  "set-code_index_mode": Object.assign(new El("input"), { checked: false }),
   "set-principles_mode": Object.assign(new El("select"), { value: "" }),
   "settings-skills": new El("ul"),
   // the skills editor's .set-block wrapper (the served markup's parent
@@ -7473,6 +7473,51 @@ async def test_settings_git_policy_patch_carries_both_roles(tmp_path: Path) -> N
     assert patch == {"git_policy": {"tester": "push", "research": "local"}}
 
 
+async def test_settings_boolenum_checkboxes_patch_enum_strings(tmp_path: Path) -> None:
+    """The two-valued enum settings (task_isolation off/worktree,
+    code_index_mode off/on) render as CHECKBOXES, but the PATCH still
+    travels in the server's enum vocabulary: checked → the on-value
+    ("worktree" / "on"), unchecked → "off" — and an untouched checkbox
+    sends nothing."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"check": {"id": "set-task_isolation", "on": True}},
+            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"check": {"id": "set-code_index_mode", "on": True}},
+            {"click": "settings-save"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    patches = calls_to(dom, "PATCH", r"^/settings$")
+    # two tabs with real diffs → two PATCHes, each with its own field
+    assert len(patches) == 2
+    assert patches[0]["body"] == {"task_isolation": "worktree"}
+    assert patches[1]["body"] == {"code_index_mode": "on"}
+
+    # unchecking both back returns them to the base "off" — nothing
+    # travels at all
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"check": {"id": "set-task_isolation", "on": True}},
+            {"check": {"id": "set-task_isolation", "on": False}},
+            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"check": {"id": "set-code_index_mode", "on": True}},
+            {"check": {"id": "set-code_index_mode", "on": False}},
+            {"click": "settings-save"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    assert calls_to(dom, "PATCH", r"^/settings$") == []
+
+
 async def test_settings_masked_secret_is_never_sent_back(tmp_path: Path) -> None:
     dom = run_webui(
         tmp_path,
@@ -8108,6 +8153,24 @@ async def test_settings_dirty_highlight_tracks_edits_per_field(
     assert "set-dirty" not in fields["set-agent_creates_drafts"]["class"]
     assert "set-dirty" in fields["set-generate_task_titles"]["class"]
 
+    # the boolenum checkboxes (the enum-valued settings rendered as
+    # checkboxes): the same one class, on while the checked state
+    # differs from the base enum string
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"check": {"id": "set-task_isolation", "on": True}},
+            {"check": {"id": "set-task_isolation", "on": False}},
+            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"check": {"id": "set-code_index_mode", "on": True}},
+        ],
+        routes=settings_routes(),
+    )
+    fields = dom["settings"]["fields"]
+    assert "set-dirty" not in fields["set-task_isolation"]["class"]
+    assert "set-dirty" in fields["set-code_index_mode"]["class"]
+
 
 async def test_settings_dirty_highlight_clears_after_apply_and_save(
     tmp_path: Path,
@@ -8369,13 +8432,16 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'id="set-completed_retention"',
         'id="set-verification"',
         'id="set-gp-tester"',
-        'id="set-task_isolation"',
+        # the two-valued enums render as checkboxes (checked = the
+        # on-value: worktree / on)
+        'id="set-task_isolation" type="checkbox"',
         'id="set-agent_creates_drafts"',
         # the agents tab
         'id="set-subagents_coder"',
-        'id="set-web_fetch_mode"',
-        'id="set-code_index_mode"',
-        'id="set-principles_mode"',
+        # the multi-valued enums STAY selects
+        '<select id="set-web_fetch_mode">',
+        'id="set-code_index_mode" type="checkbox"',
+        '<select id="set-principles_mode">',
         'id="settings-skills"',
         # github / notifications
         'id="set-github_enabled"',

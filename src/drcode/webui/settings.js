@@ -153,16 +153,21 @@
   var GOAL_TYPES = ["idea", "goal", "milestone"];
 
   /* The three ProjectSettings tabs: id → draft key (dotted for the
-   * nested git_policy), kind → the value codec. The models tab, the
-   * skills editor and the goal/principle editors render dynamically
-   * (see the renderers) — they are not part of this table. */
+   * nested git_policy), kind → the value codec. Two-valued enum fields
+   * (task_isolation off/worktree, code_index_mode off/on) use kind
+   * "boolenum" with def.on — the on-side enum string — rendering as a
+   * CHECKBOX: checked ⇔ def.on, unchecked ⇔ the server's "off"; the
+   * draft keeps the server's string shape, so the PATCH body is the
+   * plain enum either way. The models tab, the skills editor and the
+   * goal/principle editors render dynamically (see the renderers) —
+   * they are not part of this table. */
   var TAB_FIELDS = {
     project: [
       { id: "set-completed_retention", key: "completed_retention", kind: "text" },
       { id: "set-verification", key: "verification", kind: "text" },
       { id: "set-gp-tester", key: "git_policy.tester", kind: "text" },
       { id: "set-gp-research", key: "git_policy.research", kind: "text" },
-      { id: "set-task_isolation", key: "task_isolation", kind: "text" },
+      { id: "set-task_isolation", key: "task_isolation", kind: "boolenum", on: "worktree" },
       { id: "set-agent_creates_drafts", key: "agent_creates_drafts", kind: "bool" },
       { id: "set-generate_task_titles", key: "generate_task_titles", kind: "bool" },
       { id: "set-max_dev_rounds", key: "max_dev_rounds", kind: "num" },
@@ -175,7 +180,7 @@
       { id: "set-web_fetch_mode", key: "web_fetch_mode", kind: "text" },
       { id: "set-web_fetch_allow_hosts", key: "web_fetch_allow_hosts", kind: "hosts" },
       { id: "set-web_fetch_block_hosts", key: "web_fetch_block_hosts", kind: "hosts" },
-      { id: "set-code_index_mode", key: "code_index_mode", kind: "text" },
+      { id: "set-code_index_mode", key: "code_index_mode", kind: "boolenum", on: "on" },
       { id: "set-principles_mode", key: "principles_mode", kind: "text" },
     ],
     github: [
@@ -221,9 +226,11 @@
   /* The canonical form a diff compares: numbers through Number (an
    * empty / junk input counts as UNCHANGED — the int fields have no
    * "cleared" state on the server), host lists as arrays, booleans
-   * strict. */
-  function canon(kind, v) {
+   * strict, boolenums as checked-vs-on. */
+  function canon(def, v) {
+    var kind = def.kind;
     if (kind === "bool") { return !!v; }
+    if (kind === "boolenum") { return v === def.on; }
     if (kind === "num") {
       var n = typeof v === "number" ? v : parseInt(v, 10);
       return isNaN(n) ? null : n;
@@ -273,7 +280,7 @@
     if (!s.draft || !s.base) { return false; }
     var v = draftGet(s.draft, def);
     if (def.kind === "secret" && v === SECRET_MASK) { return false; }
-    return !eq(canon(def.kind, v), canon(def.kind, draftGet(s.base, def)));
+    return !eq(canon(def, v), canon(def, draftGet(s.base, def)));
   }
 
   function modelsFieldChanged(state, fname, role) {
@@ -503,7 +510,7 @@
       var value = draftGet(s.draft, def);
       if (def.kind === "secret" && value === SECRET_MASK) { return; }
       var dotted = def.key.indexOf("git_policy.") === 0;
-      if (!eq(canon(def.kind, value), canon(def.kind, draftGet(s.base, def)))) {
+      if (!eq(canon(def, value), canon(def, draftGet(s.base, def)))) {
         if (dotted) { gpChanged = true; }
         else { patch[def.key] = value; }
       }
@@ -1031,7 +1038,9 @@
       });
       if (!def || !s.draft) { return; }
       draftSet(s.draft, def,
-        def.kind === "bool" ? !!elNode.checked : elNode.value);
+        def.kind === "bool" ? !!elNode.checked
+          : def.kind === "boolenum" ? (elNode.checked ? def.on : "off")
+          : elNode.value);
       // The immediate highlight: toggled right here, so returning a
       // field to its original value clears the class without waiting
       // for a render.
@@ -1073,6 +1082,7 @@
           if (!node || !s.draft) { return; }
           var v = draftGet(s.draft, def);
           if (def.kind === "bool") { node.checked = !!v; }
+          else if (def.kind === "boolenum") { node.checked = v === def.on; }
           else { node.value = v == null ? "" : String(v); }
           setDirty(node, fieldChanged(state, def));
         });

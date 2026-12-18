@@ -21,6 +21,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -336,6 +337,83 @@ def _create_report_task(
         + warning
         + _send_task_input_hint()
     )
+
+
+def _check_background(deps: Any, job_id: str, kill: bool = False) -> str:
+    """The check_background tool body (see agent_build for registration).
+
+    Three outcomes:
+    - finished job → the result (exit code + capped output tail), and the
+      handle is consumed;
+    - still running → the task is PARKED (the attempt is marked unfinished,
+      exactly like an abort pause): the model ends its turn, and the job's
+      completion wake delivers the summary into pending_input and re-queues
+      the task — the run resumes with the full history, no polling requests
+      were spent;
+    - kill=True → SIGKILL the job's whole process group now; the ordinary
+      completion path then delivers a killed-job summary.
+
+    An unknown handle degrades to a plain explanatory result (never a
+    retry loop: there is no listing tool to recover the id with)."""
+    from . import background_jobs
+
+    job = background_jobs.get_job(deps.task_id, job_id)
+    if job is None:
+        return (
+            f"unknown background job handle '{job_id}' for this task — it "
+            "was already consumed, replaced by a newer job, or belongs to "
+            "a previous session; start a new command with "
+            "run_bash(background=True) if you need a fresh job"
+        )
+    if kill:
+        if job.finished:
+            return _consume_finished(deps, job)
+        background_jobs.kill(job)
+        return (
+            f"kill signal sent to background job {job_id} (process group "
+            f"{job.process.pid}); its completion summary (exit code + "
+            "output tail) is delivered like a normal finish — end your "
+            "turn if you have nothing else to do"
+        )
+    if not job.finished:
+        task = deps.manager.get(deps.task_id)
+        if task.status is TaskStatus.ACTIVE and not task.unfinished:
+            # Park: the run ends after this tool result; the wake resumes it.
+            task.unfinished = True
+            task.touch()
+            deps.manager.storage.save(task)
+            parked_note = (
+                " The task is now parked: END YOUR TURN now and do not call "
+                "any more tools — when the job finishes, its result (exit "
+                "code + output tail) is delivered automatically and the run "
+                "resumes from your full history. Do NOT sleep-poll or call "
+                "check_background again."
+            )
+        else:
+            parked_note = ""
+        return (
+            f"background job {job_id} is still running (started "
+            f"{int(time.monotonic() - job.started_at)}s ago); output so far "
+            f"streams into {job.output_path}.{parked_note}"
+        )
+    return _consume_finished(deps, job)
+
+
+def _consume_finished(deps: Any, job: Any) -> str:
+    """Return a finished job's result to a live run: consume the handle and
+    strip the pending-input copy the wake may already have queued — the
+    model has the output NOW, a queued duplicate would deliver it twice."""
+    from . import background_jobs
+
+    text = background_jobs.result_reply(job)
+    if job.delivered:
+        try:
+            task = deps.manager.get(deps.task_id)
+            task.pending_input[:] = [e for e in task.pending_input if e.text != text]
+            deps.manager.storage.save(task)
+        except Exception:  # noqa: BLE001, S110 - a dedup must never fail the check
+            pass
+    return text
 
 
 def _send_task_input_hint() -> str:

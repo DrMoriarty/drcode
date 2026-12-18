@@ -2586,29 +2586,12 @@ async def _check_command_async(
         ) from None
 
 
-async def run_bash(
-    root: Path,
-    command: str,
-    timeout: float | None = None,
-    *,
-    extra_writable: Path | None = None,
-    task_id: str | None = None,
-    web_fetch_available: bool = False,
-    network_unrestricted: bool = False,
-    local_network_allow: LocalNetworkAllow | None = None,
-    hard_sandbox: bool = False,
-    sandbox_plan: sandbox_os.WriteSandboxPlan | None = None,
-) -> str:
-    await _check_command_async(
-        root,
-        command,
-        extra_writable,
-        web_fetch_available=web_fetch_available,
-        network_unrestricted=network_unrestricted,
-        local_network_allow=local_network_allow,
-        hard_sandbox=hard_sandbox,
-    )
-    effective = clamp_bash_timeout(timeout)
+def _build_child_env(
+    root: Path, extra_writable: Path | None, task_id: str | None
+) -> dict[str, str]:
+    """The sanitized child environment shared by both run_bash paths
+    (foreground and background): TMPDIR redirection, the task identity
+    variables and the user-config sandbox."""
     env = sanitized_env()
     if extra_writable is not None:
         # The child process's temporary files land in the task's scratch
@@ -2636,6 +2619,71 @@ async def run_bash(
         env.pop("DRCODE_TASK_ID", None)
         env.pop("DRCODE_WORKTREE", None)
         env.pop("DRCODE_USER_CONFIG_DIR", None)
+    return env
+
+
+async def run_bash(
+    root: Path,
+    command: str,
+    timeout: float | None = None,
+    *,
+    extra_writable: Path | None = None,
+    task_id: str | None = None,
+    web_fetch_available: bool = False,
+    network_unrestricted: bool = False,
+    local_network_allow: LocalNetworkAllow | None = None,
+    hard_sandbox: bool = False,
+    sandbox_plan: sandbox_os.WriteSandboxPlan | None = None,
+    background: bool = False,
+    background_wake: Any = None,
+) -> str:
+    await _check_command_async(
+        root,
+        command,
+        extra_writable,
+        web_fetch_available=web_fetch_available,
+        network_unrestricted=network_unrestricted,
+        local_network_allow=local_network_allow,
+        hard_sandbox=hard_sandbox,
+    )
+    env = _build_child_env(root, extra_writable, task_id)
+    if background:
+        # Detached long-lived command: return a handle at once — the output
+        # streams into a scratch file, the completion wake (injected by the
+        # pipeline layer) delivers exit code + tail into the task's pending
+        # input. The timeout machinery does not apply (that is the point);
+        # the process group stays under this module's guards and is killed
+        # by the background-jobs machinery at completion, never here.
+        if task_id is None:
+            raise ValueError(
+                "background mode needs a task context: the job's output "
+                "file and its restart-orphan manifest live in the task's "
+                "scratch directory"
+            )
+        from . import background_jobs
+
+        spawn_kwargs: dict[str, Any] = child_priority_kwargs()
+        if sandbox_plan is not None and sandbox_plan.preexec is not None:
+            spawn_kwargs = _sandboxed_priority_kwargs(sandbox_plan.preexec)
+        try:
+            _, text = await background_jobs.spawn(
+                task_id,
+                command,
+                env,
+                root,
+                wake=background_wake,
+                sandbox_plan=sandbox_plan,
+                spawn_kwargs=spawn_kwargs,
+            )
+        except BaseException:
+            # Fail-closed: a spawn failure must not leave the hard-sandbox
+            # plan's profile file behind (the foreground path cleans up in
+            # its finally — mirror that here).
+            if sandbox_plan is not None:
+                sandbox_plan.cleanup()
+            raise
+        return text
+    effective = clamp_bash_timeout(timeout)
     # OS write sandbox (hard_sandbox chain): `sandbox_plan` is built by the
     # caller (tool_runtime) from `hard_sandbox` — None means the flag is off
     # or the platform has no mechanism (the static guard above still ran).
@@ -2643,13 +2691,13 @@ async def run_bash(
     # Landlock rides in the preexec chain. The plan's profile file is removed
     # once the child is done; a spawn failure under a plan fails the call
     # (fail-closed — see sandbox_os).
-    spawn_kwargs: dict[str, Any] = child_priority_kwargs()
+    fg_spawn_kwargs: dict[str, Any] = child_priority_kwargs()
     child_argv: list[str] | None = None
     if sandbox_plan is not None:
         if sandbox_plan.command_argv is not None:
             child_argv = [*sandbox_plan.command_argv, command]
         elif sandbox_plan.preexec is not None:
-            spawn_kwargs = _sandboxed_priority_kwargs(sandbox_plan.preexec)
+            fg_spawn_kwargs = _sandboxed_priority_kwargs(sandbox_plan.preexec)
     try:
         if child_argv is not None:
             proc = await asyncio.create_subprocess_exec(
@@ -2664,7 +2712,7 @@ async def run_bash(
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                **spawn_kwargs,
+                **fg_spawn_kwargs,
             )
         else:
             proc = await asyncio.create_subprocess_shell(
@@ -2674,7 +2722,7 @@ async def run_bash(
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                **spawn_kwargs,
+                **fg_spawn_kwargs,
             )
         try:
             stdout, stderr = await asyncio.wait_for(

@@ -21,6 +21,20 @@ NOT implement it yourself: hand it over to a coding agent via create_bug_report
 or create_feature_request, putting the chosen solution and the relevant
 file/line references into the task description, then end your turn.
 
+# Background shell commands: run_bash(background=true)
+
+A command that will outlive a minute (long builds, full doc generations,
+watchers) must NOT run as an ordinary run_bash call — and must NOT be
+wait-pollled with `sleep` loops: every poll is a full LLM request. Start it
+with `run_bash(background=true)`: the call returns a handle immediately and
+the output streams into a scratch file. When you need the outcome, call
+`check_background(job_id=...)` ONCE: on a still-running job the task parks —
+end your turn right away, and the result (exit code + output tail; the full
+output stays in the scratch file) is delivered automatically as a new
+message, resuming the run with your full history at zero polling cost. Only
+one background job per task may run at a time; kill a job with
+`check_background(job_id=..., kill=true)`.
+
 You can also create new tasks in the backlog with create_bug_report (a bug report),
 create_feature_request (a feature request) and create_research_task (another
 research/documentation task). STRICT RULE: create a task only

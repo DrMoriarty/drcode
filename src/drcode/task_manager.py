@@ -62,6 +62,23 @@ RemovalListener = Callable[[str], None]
 CompletionListener = Callable[[Task, TaskStatus, str], None]
 
 
+def _kill_task_background_jobs(task_id: str) -> None:
+    """Kill the task's running background shell job, if any (deferred
+    import: keeps background_jobs off the TUI cold-start path).
+
+    Called at every completion transition (mark_done, the no-verification
+    completion, cancel): the run that owned the handle is gone — nobody
+    will ever check it again, and the detached process (with its whole
+    group) must not outlive the task. Best-effort and non-raising, like
+    every cleanup here."""
+    try:
+        from .background_jobs import kill_task_jobs
+
+        kill_task_jobs(task_id)
+    except Exception:  # noqa: BLE001, S110 - a cleanup job must never crash anything
+        pass
+
+
 def _remove_scratch_background(task: Task, storage: Storage | None = None) -> None:
     """remove_scratch off the UI thread when one is under us: the
     completion paths run on the Textual event loop, and deleting a large
@@ -1404,6 +1421,7 @@ class TaskManager:
         )
         if task.status is TaskStatus.COMPLETED:
             task.completed_at = _now()
+            _kill_task_background_jobs(task.id)
             _remove_scratch_background(task, self.storage)
         task.touch()
         self._save_changed(task, old, origin)
@@ -1480,6 +1498,7 @@ class TaskManager:
         task.status = TaskStatus.COMPLETED
         task.completed_at = _now()
         task.unfinished = False
+        _kill_task_background_jobs(task.id)
         _remove_scratch_background(task, self.storage)
         task.touch()
         self._save_changed(task, old, "system")
@@ -1531,6 +1550,7 @@ class TaskManager:
         task.completed_at = _now()
         task.review_pending = False
         task.review_rejections = 0
+        _kill_task_background_jobs(task.id)
         _remove_scratch_background(task, self.storage)
         self._fire_removed(task_id)
         task.touch()
@@ -1597,6 +1617,7 @@ class TaskManager:
         task.unfinished = False
         task.review_rejections = 0
         task.fix_rounds = 0
+        _kill_task_background_jobs(task_id)
         _remove_scratch_background(task, self.storage)
         task.touch()
         self._save_changed(task, old, origin)
@@ -1715,3 +1736,27 @@ class TaskManager:
         task.clarification = None
         task.touch()
         self._save_changed(task, TaskStatus.AWAITING_CLARIFICATION, "system")
+
+    def requeue_background_result(self, task_id: str) -> bool:
+        """A background job delivered its result into pending_input while no
+        live run owns the task (its run ended — it parked on the job via
+        check_background, or was winding down when the wake fired): re-queue
+        the task at the head so promote_next lifts the run with the full
+        history — the same move requeue_answered_clarification makes for an
+        answer that arrived while its run was finishing. Returns whether the
+        re-queue happened.
+
+        The caller owns the no-live-run guarantee (the wake checks the
+        pipeline's run registry; the epilogue runs after its own run's
+        release): re-queueing an ACTIVE task WITH a live run would start a
+        second run on top of it."""
+        task = self.get(task_id)
+        if task.status is not TaskStatus.ACTIVE:
+            return False
+        if not task.pending_input:
+            return False
+        task.status = TaskStatus.QUEUED
+        task.queue_head = True
+        task.touch()
+        self._save_changed(task, TaskStatus.ACTIVE, "system")
+        return True

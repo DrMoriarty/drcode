@@ -26,6 +26,7 @@ from pydantic_ai.usage import RunUsage
 from . import agent_model, task_search, tools
 from .agent_tools import (
     InputDeliveryHooks,
+    _check_background,
     _commit_tracked_files,
     _create_goal,
     _create_principle,
@@ -278,6 +279,13 @@ class AgentDeps:
     # per-turn deps rebuild and a mid-run compaction pause, dying with the
     # run. None = plain uncached reads (the historical behavior).
     read_cache: ReadCache | None = None
+    # Completion callback for the run's background shell jobs (see
+    # drcode.background_jobs and core.pipeline_agent_run._background_wake):
+    # called with (job, summary) when a job's process exits — delivers the
+    # summary into the task's pending input and re-queues a task parked on
+    # the job. None = probe builds without a live pipeline: jobs still run
+    # and stay readable through check_background, nothing wakes.
+    background_wake: Callable[[Any, str], None] | None = None
 
 
 @dataclass
@@ -998,15 +1006,46 @@ def build_agent(
             "The command is killed after `timeout` seconds (default 120); "
             "pass a\nlarger timeout for long-running commands (builds, test "
             "suites) —\nvalues above 3600 (60 minutes) are clamped to 3600.\n"
+            "background=true detaches the command instead: the call returns "
+            "a\nhandle IMMEDIATELY (timeout is ignored), the output streams "
+            "into\na scratch file, and when the job finishes its summary "
+            "(exit\ncode + output tail) is delivered automatically — a run "
+            "that\nchecked the handle parks until then and resumes with the "
+            "full\nhistory, so a minutes- or hours-long command costs zero "
+            "polling\nrequests. One running background job per task; check or "
+            "kill\nit via check_background.\n"
             "rm/mv/cp are only allowed with paths inside the project root or "
             f"your\nscratch directory {scratch}.\n"
             f"{_network_desc(web_fetch_available=research_web_fetch is not None, network_unrestricted=network_unrestricted, local_network_allow=local_network_allow)}"
         )
     )
     async def run_bash(
-        ctx: RunContext[AgentDeps], command: str, timeout: int | None = None
+        ctx: RunContext[AgentDeps],
+        command: str,
+        timeout: int | None = None,
+        background: bool = False,
     ) -> str:
-        return await _run_bash_logged(ctx.deps, ctx.deps.root, command, timeout)
+        return await _run_bash_logged(
+            ctx.deps, ctx.deps.root, command, timeout, background=background
+        )
+
+    @agent.tool
+    async def check_background(
+        ctx: RunContext[AgentDeps], job_id: str, kill: bool = False
+    ) -> str:
+        """Check or kill a background shell job started with
+        run_bash(background=true). `job_id` is the handle the start call
+        returned (e.g. "bg-1a2b3c4d"). On a FINISHED job this returns the
+        result: exit code plus the output tail (full output stays in the
+        scratch file printed alongside). On a STILL-RUNNING job the task
+        parks: end your turn immediately after this call — the job's
+        completion is delivered automatically (exit code + output tail in
+        a new message) and the run resumes from your full history, so you
+        never spend a request on sleep-polling. kill=true SIGKILLs the
+        job's whole process group now; its completion summary is still
+        delivered afterwards. Only one background job per task may run at
+        a time."""
+        return await _run_tool(_check_background, ctx.deps, job_id, kill)
 
     # Self-managed todo checklist: registered for FEATURE agents only.
     # Bug tasks (minimal-change mandate in the bug prompt), research tasks

@@ -13,6 +13,7 @@ what).
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import subprocess
 import threading
@@ -21,6 +22,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -2520,3 +2522,214 @@ async def test_tasks_search_limit_caps_the_response(
         headers=auth_headers(),
     )
     assert resp.status == 400
+
+
+# -- image attachments over REST ----------------------------------------------
+
+
+def _png_bytes(size: int = 16) -> bytes:
+    """A structurally-shaped PNG payload (magic + filler + IEND): the
+    attachment contract validates the MEDIA TYPE, not the pixels."""
+    return b"\x89PNG\r\n\x1a\n" + b"\x00" * size + b"IEND"
+
+
+def _png_b64(size: int = 16) -> str:
+    return base64.b64encode(_png_bytes(size)).decode()
+
+
+async def test_create_with_attachments_rides_first_message(
+    client: TestClient, manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The creation form's staged images (inline base64 on POST /tasks)
+    fold into the FIRST message's references — the TUI's _submit_new_form
+    order: bytes saved, references attached, THEN the advance scheduled
+    (no window where the run consumes the first message unattached)."""
+    calls = recorded_calls(hooks)
+    resp = await client.post(
+        "/tasks",
+        headers=auth_headers(),
+        json={
+            "text": "fix the bug",
+            "attachments": [{"filename": "shot.png", "data_base64": _png_b64()}],
+        },
+    )
+    assert resp.status == 201
+    body = await resp.json()
+    task_id = body["task"]["id"]
+    task = manager.get(task_id)
+    refs = task.pending_input[0].attachments
+    assert len(refs) == 1
+    assert refs[0].media_type == "image/png"
+    assert refs[0].filename.endswith(".png")
+    # The bytes are in the task's attachment directory — where the TUI writes.
+    ref = refs[0]
+    assert (manager.storage.attachment_root(task_id) / ref.filename).is_file()
+    # The advance fires from the same single request (after the fold).
+    assert calls == ["advance"]
+
+
+async def test_create_with_attachment_paths_loads_server_side(
+    client: TestClient, manager: TaskManager, tmp_path: Path
+) -> None:
+    """The pasted-path parity: `attachment_paths` are loaded by the SERVER
+    (it owns the filesystem the TUI reads) and fold into the first
+    message exactly like the base64 branch."""
+    img = tmp_path / "shot.png"
+    img.write_bytes(_png_bytes())
+    resp = await client.post(
+        "/tasks",
+        headers=auth_headers(),
+        json={"text": "fix", "attachment_paths": [str(img)]},
+    )
+    assert resp.status == 201
+    task_id = (await resp.json())["task"]["id"]
+    task = manager.get(task_id)
+    refs = task.pending_input[0].attachments
+    assert [a.media_type for a in refs] == ["image/png"]
+    assert (manager.storage.attachment_root(task_id) / refs[0].filename).is_file()
+
+    # A bad path is a plain 400 and creates nothing.
+    resp = await client.post(
+        "/tasks",
+        headers=auth_headers(),
+        json={"text": "fix", "attachment_paths": [str(tmp_path / "nope.png")]},
+    )
+    assert resp.status == 400
+
+
+async def test_upload_multipart_refs_ride_next_input(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """The chat flow: multipart upload → references → the references ride
+    the NEXT POST /tasks/{id}/input (the TUI's save_staged → send order)."""
+    task = manager.create("Chat", "chat body")
+    data = aiohttp.FormData()
+    data.add_field("files", _png_bytes(), filename="clip.png", content_type="image/png")
+    resp = await client.post(
+        f"/tasks/{task.id}/attachments", headers=auth_headers(), data=data
+    )
+    assert resp.status == 201
+    refs = (await resp.json())["attachments"]
+    assert len(refs) == 1
+    assert refs[0]["media_type"] == "image/png"
+    assert (manager.storage.attachment_root(task.id) / refs[0]["filename"]).is_file()
+
+    resp = await client.post(
+        f"/tasks/{task.id}/input",
+        headers=auth_headers(),
+        json={"text": "look at this", "attachments": refs},
+    )
+    assert resp.status == 200
+    fresh = manager.get(task.id)
+    assert [e.text for e in fresh.pending_input] == ["chat body", "look at this"]
+    assert fresh.pending_input[1].attachments[0].filename == refs[0]["filename"]
+
+
+async def test_upload_target_first_is_fresh_creation_only(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """target=first folds into the task's FIRST message; once the first
+    message is consumed (no pending input left to ride) the same request
+    is a 409 — the fresh-creation-only contract of the TUI's form."""
+    fresh = manager.create("Fresh", "fresh body")
+    resp = await client.post(
+        f"/tasks/{fresh.id}/attachments",
+        headers=auth_headers(),
+        json={
+            "target": "first",
+            "files": [{"filename": "a.png", "data_base64": _png_b64()}],
+        },
+    )
+    assert resp.status == 201
+    body = await resp.json()
+    stored = manager.get(fresh.id).pending_input[0].attachments
+    assert len(stored) == 1
+    assert stored[0].media_type == "image/png"
+    assert stored[0].filename.endswith(".png")
+    assert "task" in body  # the merged summary rides the first-target reply
+
+    consumed = manager.create("Old", "old body")
+    consumed.pending_input = []
+    manager.storage.save(consumed)
+    resp = await client.post(
+        f"/tasks/{consumed.id}/attachments",
+        headers=auth_headers(),
+        json={
+            "target": "first",
+            "files": [{"filename": "a.png", "data_base64": _png_b64()}],
+        },
+    )
+    assert resp.status == 409
+    # Nothing was written behind the refusal.
+    consumed_root = manager.storage.attachment_root(consumed.id)
+    assert not consumed_root.exists() or not any(consumed_root.iterdir())
+
+
+async def test_upload_limits_refuse_and_write_nothing(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """The TUI's staging limits over REST: more than 6 per message, an
+    image over 5 MB and an unsupported type are all plain 400s — and a
+    refused request leaves the attachment directory untouched."""
+    task = manager.create("Limited", "body")
+    url = f"/tasks/{task.id}/attachments"
+    headers = auth_headers()
+
+    too_many = await client.post(
+        url,
+        headers=headers,
+        json={
+            "files": [
+                {"filename": f"i{n}.png", "data_base64": _png_b64()} for n in range(7)
+            ]
+        },
+    )
+    assert too_many.status == 400
+
+    big = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * (5 * 1024 * 1024)).decode()
+    oversized = await client.post(
+        url,
+        headers=headers,
+        json={"files": [{"filename": "big.png", "data_base64": big}]},
+    )
+    assert oversized.status == 400
+
+    unsupported = await client.post(
+        url,
+        headers=headers,
+        json={"files": [{"filename": "doc.pdf", "data_base64": _png_b64()}]},
+    )
+    assert unsupported.status == 400
+
+    refused_root = manager.storage.attachment_root(task.id)
+    assert not refused_root.exists() or not any(refused_root.iterdir())
+
+
+async def test_input_attachment_refs_are_validated(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """A fabricated reference (a filename that was never uploaded to THIS
+    task, or a traversal attempt) is a 400 — references are never
+    accepted blind."""
+    task = manager.create("Guarded", "body")
+    headers = auth_headers()
+
+    fabricated = await client.post(
+        f"/tasks/{task.id}/input",
+        headers=headers,
+        json={
+            "text": "hi",
+            "attachments": [{"filename": "nope.png", "media_type": "image/png"}],
+        },
+    )
+    assert fabricated.status == 400
+
+    traversal = await client.post(
+        f"/tasks/{task.id}/input",
+        headers=headers,
+        json={
+            "text": "hi",
+            "attachments": [{"filename": "../other.png", "media_type": "image/png"}],
+        },
+    )
+    assert traversal.status == 400

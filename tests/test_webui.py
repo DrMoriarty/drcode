@@ -503,6 +503,15 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-text"',
         'id="task-title"',
         'id="task-kind"',
+        # the staged-image attach surface (the TUI chips parity): the
+        # chips strips + attach pickers under BOTH editors
+        'id="task-create-attach"',
+        'id="task-create-chips"',
+        'id="task-create-attach-btn"',
+        'id="task-create-attach-file"',
+        'id="task-input-chips"',
+        'id="task-input-attach-btn"',
+        'id="task-input-attach-file"',
         'id="task-input-text"',
         'id="task-input-send"',
         'id="task-retype-kind"',
@@ -572,6 +581,8 @@ async def test_index_carries_the_create_panel_in_the_main_area(
         'id="task-title"',
         'id="task-kind"',
         'id="task-create-hold"',
+        'id="task-create-attach"',
+        'id="task-create-chips"',
         'id="task-create-goal"',
         'id="task-create-goal-select"',
         'id="task-create"',
@@ -726,6 +737,13 @@ async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None
         "wireForms",
         "renderTasks",
         "task_status",
+        # the staged-image attach surface (the TUI chips parity)
+        "stageAttachment",
+        "removeStagedAttachment",
+        "renderAttachChips",
+        "stagedCreateFields",
+        "stagedUploadRefs",
+        "ATTACH_MAX_BYTES",
     ):
         assert marker in body, marker
 
@@ -1430,6 +1448,16 @@ const els = {
   "task-create-hold": Object.assign(new El("input"), { checked: false }),
   "task-input-form": new El("div"),
   "task-input-text": Object.assign(new El("input"), { value: "" }),
+  // the staged-image attach surface (the TUI chips parity): the chips
+  // strips under both editors + the attach buttons and hidden file
+  // inputs (the pickers are never driven in the harness — staging goes
+  // through the exported stageAttachment)
+  "task-create-attach-btn": new El("button"),
+  "task-create-attach-file": Object.assign(new El("input"), { value: "" }),
+  "task-create-chips": new El("div"),
+  "task-input-attach-btn": new El("button"),
+  "task-input-attach-file": Object.assign(new El("input"), { value: "" }),
+  "task-input-chips": Object.assign(new El("div"), { hidden: true }),
   // the pending clarification's answer block (everything inside renders
   // fresh per renderClarify)
   "clarify-panel": Object.assign(new El("div"), { hidden: true }),
@@ -1862,6 +1890,19 @@ for (const step of seq) {
     // A form submit against one of the wired forms (create / input).
     els[step.submit].fire("submit");
     await tick();
+  } else if (step.stage !== undefined) {
+    // A staged-image interaction: app.stageAttachment validates + stages
+    // (the same entry shape a picker / drop / paste produces; a preset
+    // data_base64 skips the harness-less FileReader).
+    const s = step.stage;
+    app.stageAttachment(st, s.bucket, s.entry);
+    await tick();
+  } else if (step.stageRemove !== undefined) {
+    // A chip-click removal (the same walk the delegated handler does):
+    // removeStagedAttachment on the named bucket/index.
+    const r = step.stageRemove;
+    app.removeStagedAttachment(st, r.bucket, r.idx);
+    await tick();
   } else if (step.start !== undefined) {
     // Launch a control op WITHOUT awaiting it (the in-flight window).
     const o = step.start;
@@ -1988,6 +2029,27 @@ process.stdout.write(JSON.stringify({
   depsListHidden: els["task-deps-list"].hidden,
   deps: dump(els["task-deps-list"]),
   createDeps: dump(els["task-create-deps-list"]),
+  attach: {
+    createChips: dump(els["task-create-chips"]),
+    inputChips: dump(els["task-input-chips"]),
+    inputHidden: els["task-input-chips"].hidden === true,
+    createStaged: st.createStaged.map((e) => ({
+      kind: e.kind,
+      name: e.name,
+      media_type: e.media_type,
+      path: e.path || null,
+      size: e.size === undefined ? null : e.size,
+      b64: e.data_base64 || null,
+    })),
+    chatStaged: st.chatStaged.map((e) => ({
+      kind: e.kind,
+      name: e.name,
+      media_type: e.media_type,
+      path: e.path || null,
+      size: e.size === undefined ? null : e.size,
+      b64: e.data_base64 || null,
+    })),
+  },
   createDepAddOptions: dump(els["task-create-dep-add"]).children,
   createGoal: {
     options: dump(els["task-create-goal-select"]).children.map((o) => o.value),
@@ -3207,6 +3269,325 @@ async def test_create_task_validation_error_degrades_to_error_toast(
     assert toast["class"] == "toast error"
     assert toast["children"][0]["text"] == "create failed"
     assert toast["children"][1]["text"] == "unknown kind 'nope'"
+
+
+# -- staged image attachments (the TUI chips parity) ---------------------------
+
+
+@requires_node
+async def test_stage_attachment_rules_and_chips(tmp_path: Path) -> None:
+    """The staging rules mirror the TUI's stage_attachment: unsupported
+    types and oversized images are refused with a toast (never staged),
+    duplicates are a warning, valid files and project paths stage into
+    chips under the editor — a chip click un-stages."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "openCreate", "args": []}},
+            # an unsupported type is refused
+            {
+                "stage": {
+                    "bucket": "create",
+                    "entry": {"kind": "file", "name": "notes.pdf", "size": 10},
+                }
+            },
+            # an oversized image is refused (the 5 MB cap)
+            {
+                "stage": {
+                    "bucket": "create",
+                    "entry": {
+                        "kind": "file",
+                        "name": "big.png",
+                        "size": 6 * 1024 * 1024,
+                    },
+                }
+            },
+            # a valid file and a project path stage
+            {
+                "stage": {
+                    "bucket": "create",
+                    "entry": {
+                        "kind": "file",
+                        "name": "shot.png",
+                        "size": 2048,
+                        "data_base64": "aGk=",
+                    },
+                }
+            },
+            {
+                "stage": {
+                    "bucket": "create",
+                    "entry": {"kind": "path", "path": "docs/plan.jpg"},
+                }
+            },
+            # the same file again is a warning, not a second chip
+            {
+                "stage": {
+                    "bucket": "create",
+                    "entry": {
+                        "kind": "file",
+                        "name": "shot.png",
+                        "size": 2048,
+                        "data_base64": "aGk=",
+                    },
+                }
+            },
+        ],
+    )
+    chips = dom["attach"]["createChips"]["children"]
+    assert [c["text"] for c in chips] == ["shot.png · 2 KB", "docs/plan.jpg · path"]
+    assert chips[0]["action"]["op"] == "attach-remove"
+    assert [t["class"] for t in dom["toasts"]] == [
+        "toast error",
+        "toast error",
+        "toast warning",
+    ]
+    assert [
+        {"kind": e["kind"], "name": e["name"], "media_type": e["media_type"]}
+        for e in dom["attach"]["createStaged"]
+    ] == [
+        {"kind": "file", "name": "shot.png", "media_type": "image/png"},
+        {"kind": "path", "name": "docs/plan.jpg", "media_type": "image/jpeg"},
+    ]
+
+    # The chip click un-stages (the delegated click walk).
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "openCreate", "args": []}},
+            {"op": {"op": "wireForms"}},
+            {
+                "stage": {
+                    "bucket": "create",
+                    "entry": {
+                        "kind": "file",
+                        "name": "shot.png",
+                        "size": 10,
+                        "data_base64": "aGk=",
+                    },
+                }
+            },
+            {
+                "clickIn": {
+                    "id": "task-create-chips",
+                    "op": "attach-remove",
+                    "match": {"idx": 0},
+                }
+            },
+        ],
+    )
+    assert dom["attach"]["createStaged"] == []
+    assert dom["attach"]["createChips"]["children"] == []
+
+
+@requires_node
+async def test_stage_attachment_six_per_message_cap(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "openCreate", "args": []}},
+            *[
+                {
+                    "stage": {
+                        "bucket": "create",
+                        "entry": {
+                            "kind": "file",
+                            "name": f"i{n}.png",
+                            "size": n + 1,
+                            "data_base64": "aGk=",
+                        },
+                    }
+                }
+                for n in range(7)
+            ],
+        ],
+    )
+    assert len(dom["attach"]["createStaged"]) == 6
+    assert dom["toasts"][-1]["class"] == "toast error"
+
+
+@requires_node
+async def test_create_submit_rides_staged_attachments_inline(tmp_path: Path) -> None:
+    """The creation form's staged set rides the POST /tasks payload INLINE
+    (base64 `attachments` + `attachment_paths`) — the TUI's
+    fresh-creation-only first-message contract; the bucket clears on
+    success and survives a failure for a retry."""
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks$",
+                status=201,
+                json_={"task": task_summary_payload("t9", "With images")},
+            )
+        ],
+        sequence=[
+            {"op": {"op": "openCreate", "args": []}},
+            {
+                "stage": {
+                    "bucket": "create",
+                    "entry": {
+                        "kind": "file",
+                        "name": "shot.png",
+                        "size": 5,
+                        "data_base64": "aGk=",
+                    },
+                }
+            },
+            {
+                "stage": {
+                    "bucket": "create",
+                    "entry": {"kind": "path", "path": "docs/plan.png"},
+                }
+            },
+            {"set": {"id": "task-text", "value": "do a thing"}},
+            {"op": {"op": "wireForms"}},
+            {"submit": "task-form"},
+        ],
+    )
+    (call,) = [c for c in dom["calls"] if c["method"] == "POST"]
+    assert call["path"] == "/tasks"
+    assert call["body"]["text"] == "do a thing"
+    assert call["body"]["attachments"] == [
+        {"filename": "shot.png", "media_type": "image/png", "data_base64": "aGk="}
+    ]
+    assert call["body"]["attachment_paths"] == ["docs/plan.png"]
+    assert dom["attach"]["createStaged"] == []
+
+    # A failed create (400) keeps the staged set — the panel stays open.
+    dom = run_webui(
+        tmp_path,
+        routes=[route("POST", r"^/tasks$", status=400, json_={"error": "bad kind"})],
+        sequence=[
+            {"op": {"op": "openCreate", "args": []}},
+            {
+                "stage": {
+                    "bucket": "create",
+                    "entry": {
+                        "kind": "file",
+                        "name": "shot.png",
+                        "size": 5,
+                        "data_base64": "aGk=",
+                    },
+                }
+            },
+            {"set": {"id": "task-text", "value": "do a thing"}},
+            {"op": {"op": "wireForms"}},
+            {"submit": "task-form"},
+        ],
+    )
+    assert len(dom["attach"]["createStaged"]) == 1
+
+
+@requires_node
+async def test_chat_staged_uploads_then_rides_next_input(tmp_path: Path) -> None:
+    """The chat flow: staged images upload through POST /tasks/{id}/attachments
+    on send and the returned references ride the POST /tasks/{id}/input body
+    (the TUI's save_staged → manager.send order); the bucket clears on
+    success and follows the selection (a new selection starts empty)."""
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "POST",
+                r"^/tasks/t1/attachments$",
+                status=201,
+                json_={
+                    "attachments": [{"filename": "u1.png", "media_type": "image/png"}]
+                },
+            ),
+            route(
+                "POST",
+                r"^/tasks/t1/input$",
+                status=200,
+                json_={"task": task_summary_payload("t1", "Chat task")},
+            ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+        ],
+        sequence=[
+            {
+                "frame": frame(
+                    "task_created",
+                    task="t1",
+                    title="Chat task",
+                    kind="bug",
+                    origin="rest",
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {
+                "stage": {
+                    "bucket": "chat",
+                    "entry": {
+                        "kind": "file",
+                        "name": "clip.png",
+                        "size": 5,
+                        "data_base64": "aGk=",
+                    },
+                }
+            },
+            {"set": {"id": "task-input-text", "value": "look at this"}},
+            {"op": {"op": "wireForms"}},
+            {"submit": "task-input-form"},
+        ],
+    )
+    calls = dom["calls"]
+    upload = next(c for c in calls if c["path"].endswith("/attachments"))
+    assert upload["method"] == "POST"
+    assert upload["body"] == {
+        "files": [
+            {"filename": "clip.png", "media_type": "image/png", "data_base64": "aGk="}
+        ]
+    }
+    sent = next(c for c in calls if c["path"].endswith("/input"))
+    assert sent["body"]["text"] == "look at this"
+    assert sent["body"]["attachments"] == [
+        {"filename": "u1.png", "media_type": "image/png"}
+    ]
+    assert dom["attach"]["chatStaged"] == []
+
+    # The chat bucket follows the selection: staging on t1, then
+    # selecting t2 clears it.
+    dom = run_webui(
+        tmp_path,
+        routes=[route("GET", r"^/tasks/t[12]$", json_={"todos": []})],
+        sequence=[
+            {
+                "frame": frame(
+                    "task_created",
+                    task="t1",
+                    title="One",
+                    kind="bug",
+                    origin="rest",
+                )
+            },
+            {
+                "frame": frame(
+                    "task_created",
+                    task="t2",
+                    title="Two",
+                    kind="bug",
+                    origin="rest",
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {
+                "stage": {
+                    "bucket": "chat",
+                    "entry": {
+                        "kind": "file",
+                        "name": "clip.png",
+                        "size": 5,
+                        "data_base64": "aGk=",
+                    },
+                }
+            },
+            {"op": {"op": "selectTask", "args": ["t2"]}},
+        ],
+    )
+    assert dom["attach"]["chatStaged"] == []
+    assert dom["attach"]["inputHidden"] is True
 
 
 @requires_node
@@ -4775,6 +5156,7 @@ async def test_double_submit_create_form_sends_one_post(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "wireForms"}},
             {"set": {"id": "task-text", "value": "do a thing"}},
+            {"op": {"op": "wireForms"}},
             {"submit": "task-form"},
             {"wait": 5},
             {"submit": "task-form"},  # in flight -> swallowed
@@ -4855,6 +5237,7 @@ async def test_create_submit_selects_the_created_task(tmp_path: Path) -> None:
             {"op": {"op": "wireForms"}},
             {"click": "task-new-open"},
             {"set": {"id": "task-text", "value": "do a thing"}},
+            {"op": {"op": "wireForms"}},
             {"submit": "task-form"},
             {"wait": 50},
         ],
@@ -4914,6 +5297,7 @@ async def test_create_panel_deps_ride_the_post_payload(tmp_path: Path) -> None:
             {"click": "task-create-dep-add-btn"},
             {"clickIn": {"id": "task-create-deps-list", "op": "create-dep-remove"}},
             {"set": {"id": "task-text", "value": "do a thing"}},
+            {"op": {"op": "wireForms"}},
             {"submit": "task-form"},
             {"wait": 50},
         ],
@@ -4960,6 +5344,7 @@ async def test_create_panel_goal_rides_the_post_payload(tmp_path: Path) -> None:
             {"click": "task-new-open"},
             {"filter": {"id": "task-create-goal-select", "value": "g2"}},
             {"set": {"id": "task-text", "value": "do a thing"}},
+            {"op": {"op": "wireForms"}},
             {"submit": "task-form"},
         ],
     )
@@ -5012,6 +5397,7 @@ async def test_create_submit_without_goal_sends_no_goal_id(tmp_path: Path) -> No
             {"op": {"op": "wireForms"}},
             {"click": "task-new-open"},
             {"set": {"id": "task-text", "value": "do a thing"}},
+            {"op": {"op": "wireForms"}},
             {"submit": "task-form"},
         ],
     )
@@ -5090,6 +5476,7 @@ async def test_create_submit_without_hold_sends_no_hold_field(
             {"op": {"op": "wireForms"}},
             {"click": "task-new-open"},
             {"set": {"id": "task-text", "value": "do a thing"}},
+            {"op": {"op": "wireForms"}},
             {"submit": "task-form"},
             {"wait": 50},
         ],
@@ -5365,8 +5752,10 @@ async def test_text_query_is_a_debounced_server_search(tmp_path: Path) -> None:
             route(
                 "GET",
                 r"^/tasks/search\?q=ALP$",
-                json_={"hits": [search_hit_payload("t1", title="Alpha cache")],
-                       "total": 1},
+                json_={
+                    "hits": [search_hit_payload("t1", title="Alpha cache")],
+                    "total": 1,
+                },
             ),
             route(
                 "GET",
@@ -5492,8 +5881,10 @@ async def test_text_keystrokes_debounce_into_one_request(
             route(
                 "GET",
                 r"^/tasks/search\?q=ALP$",
-                json_={"hits": [search_hit_payload("t1", title="Alpha cache")],
-                       "total": 1},
+                json_={
+                    "hits": [search_hit_payload("t1", title="Alpha cache")],
+                    "total": 1,
+                },
             ),
         ],
         sequence=[
@@ -5627,9 +6018,7 @@ async def test_search_dialog_paginates_server_hits_with_a_cursor(
     # The server may return more than the 30-row page (the TUI display
     # cap): the dialog shows the first page and a "show more" cursor —
     # one click reveals the rest WITHOUT a second request.
-    hits = [
-        search_hit_payload(f"t{i:02d}", title=f"Alpha {i}") for i in range(35)
-    ]
+    hits = [search_hit_payload(f"t{i:02d}", title=f"Alpha {i}") for i in range(35)]
     dom = run_webui(
         tmp_path,
         routes=[
@@ -6082,8 +6471,7 @@ async def test_search_pick_selects_task_and_closes(tmp_path: Path) -> None:
             route(
                 "GET",
                 r"^/tasks/search\?q=Alp$",
-                json_={"hits": [search_hit_payload("t1", title="Alpha")],
-                       "total": 1},
+                json_={"hits": [search_hit_payload("t1", title="Alpha")], "total": 1},
             ),
         ],
         sequence=[

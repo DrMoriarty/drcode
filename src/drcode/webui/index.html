@@ -192,6 +192,26 @@
       </div>
       <form id="task-form">
         <textarea id="task-text" rows="5" placeholder="Describe a task…" aria-label="new task text"></textarea>
+        <!-- The staged image attachments of the NOT-YET-CREATED task
+             (the TUI's new-task-form chips parity, actions_forms.py):
+             the staged set rides the POST /tasks payload INLINE
+             (`attachments` base64 / `attachment_paths` project paths)
+             and folds into the FIRST message's references — the
+             fresh-creation-only contract. A chip click un-stages; the
+             button / a drop on the textarea / a paste of image data or
+             an image path stage. -->
+        <div id="task-create-attach">
+          <div id="task-create-chips" class="attach-chips"
+               aria-label="staged task images"></div>
+          <div class="attach-row">
+            <button id="task-create-attach-btn" type="button"
+                    aria-label="attach image">attach image</button>
+            <input id="task-create-attach-file" type="file" hidden multiple
+                   accept="image/png,image/jpeg,image/webp,image/gif"
+                   aria-label="attach image file">
+            <span class="attach-hint">png / jpg / webp / gif · up to 5 MB · 6 per message</span>
+          </div>
+        </div>
         <div class="form-row">
           <input id="task-title" placeholder="title (optional)" aria-label="new task title">
           <!-- The kind select mirrors the TUI's new-task form
@@ -294,9 +314,21 @@
          below stays for the free-text override. -->
     <div id="clarify-panel" hidden aria-label="pending clarification"></div>
     <form id="task-input-row">
+      <!-- The staged image attachments of the NEXT message to the
+           selected task (the TUI's chat-editor chips parity): uploaded
+           through POST /tasks/{id}/attachments on send, the returned
+           references ride the input POST. Hidden while empty; a chip
+           click un-stages; the button / a drop / a paste stage. -->
+      <div id="task-input-chips" class="attach-chips" hidden
+           aria-label="staged chat images"></div>
       <div id="task-input-form">
         <input id="task-input-text" placeholder="send input to the selected task…"
                aria-label="task input text">
+        <button id="task-input-attach-btn" type="button"
+                aria-label="attach image" title="attach image">📎</button>
+        <input id="task-input-attach-file" type="file" hidden multiple
+               accept="image/png,image/jpeg,image/webp,image/gif"
+               aria-label="attach image file">
         <button id="task-input-send" type="submit">Send</button>
       </div>
     </form>

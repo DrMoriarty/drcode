@@ -26,6 +26,12 @@ Endpoint map (§5):
 `PATCH /tasks/{id}`         edit condition (`text`), re-type (`kind`),
                             replace dependencies (`depends_on`)
 `POST /tasks/{id}/input`    queue user input (the TUI's Enter semantics)
+`POST /tasks/{id}/attachments`
+                            stage image attachments (the TUI staging
+                            parity: multipart file parts or JSON base64 /
+                            project paths; `target=first` rides the task's
+                            first message — fresh creation only, `target=next`
+                            returns the references for the next input)
 `POST /tasks/{id}/hold`     park / resume (`{"on": true|false}`)
 `POST /tasks/{id}/done`     finish by hand (the Ctrl+D semantics)
 `POST /tasks/{id}/cancel`   cancel (the Ctrl+X power-action semantics)
@@ -106,6 +112,8 @@ and wires the TaskManager status listeners into the hub.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import sys
 from collections.abc import Awaitable, Callable
@@ -114,6 +122,7 @@ from pathlib import Path
 from typing import Any
 
 from aiohttp import web
+from aiohttp.multipart import BodyPartReader
 
 from ..context_layout import (
     AGENT_DEV,
@@ -125,7 +134,7 @@ from ..context_layout import (
 )
 from ..mcp.reads import ProjectView, _clarification_payload
 from ..mcp.reads import get_task as _get_task_json
-from ..models import Task, TaskEvent, TaskKind, TaskStatus
+from ..models import ImageAttachment, Task, TaskEvent, TaskKind, TaskStatus
 from ..settings import ProjectSettings, ProjectSettingsStore
 from ..task_env import TaskEnvironment
 from ..task_manager import TaskManager
@@ -140,6 +149,13 @@ from ..task_search import _unmerged_ids as _probe_unmerged_ids
 from ..task_search import annotate_unmerged as _annotate_search_unmerged
 from ..task_search import search_tasks as _archive_search
 from ..transcript import last_context_tokens
+from ..tui.attachments import (
+    MAX_IMAGE_BYTES,
+    MAX_STAGED_IMAGES,
+    SUPPORTED_EXTENSIONS,
+    SUPPORTED_MEDIA_TYPES,
+    load_staged_file,
+)
 from . import auth
 from .blocks import StreamHub
 from .stream_ws import make_ws_handler
@@ -878,6 +894,15 @@ async def create_task(request: web.Request) -> web.Response:
     title = body.get("title")
     if title is not None and not isinstance(title, str):
         raise ValueError("title must be a string")
+    # The creation-form attachments (the TUI's _submit_new_form parity):
+    # inline base64 files and/or project paths, validated BEFORE anything
+    # is created — a bad payload is a plain 400 with no task left behind.
+    staged: list[_StagedUpload] = []
+    if "attachments" in body:
+        staged = _staged_from_json_files(body["attachments"])
+    if "attachment_paths" in body:
+        staged = staged + _staged_from_paths(body["attachment_paths"])
+    _check_staged(staged)
     try:
         task = ctx.manager.create(
             title or "",
@@ -892,6 +917,17 @@ async def create_task(request: web.Request) -> web.Response:
         # Dependency/goal validation happens BEFORE anything is stored —
         # surface the message as a plain 400.
         raise ValueError(str(e)) from None
+    # The bytes are written and the references folded into the FIRST
+    # message BEFORE the advance is scheduled — the pipeline cannot
+    # consume the first message unattached (the race the TUI avoids by
+    # the same create→save→fold order inside one synchronous submit).
+    if staged and task.pending_input:
+        refs = [
+            ctx.manager.storage.save_attachment(task.id, s.data, s.media_type)
+            for s in staged
+        ]
+        task.pending_input[0].attachments.extend(refs)
+        ctx.manager.storage.save(task)
     ctx.hooks.schedule_advance()
     warning: str | None = None
     overlaps = find_file_overlaps(
@@ -987,7 +1023,11 @@ async def patch_task(request: web.Request) -> web.Response:
 async def send_input(request: web.Request) -> web.Response:
     """POST /tasks/{id}/input — queue user input in EVERY status (the
     TUI's Enter semantics: a mid-flight comment supersedes the run, an
-    answer re-queues at the head, a completed task re-enters the queue)."""
+    answer re-queues at the head, a completed task re-enters the queue).
+    `attachments` carries the image references returned by
+    POST /tasks/{id}/attachments (the two-step chat flow: upload → send,
+    the TUI's save_staged → manager.send order) — they ride the message
+    being queued here."""
     ctx: WebContext = request.app[CTX_KEY]
     body = await _json_body(request)
     task_id = request.match_info["task_id"]
@@ -995,8 +1035,13 @@ async def send_input(request: web.Request) -> web.Response:
     if not text:
         raise ValueError("text must not be empty")
     task = _require_known(ctx, task_id)
+    refs = (
+        _attachment_refs(ctx, task_id, body["attachments"])
+        if "attachments" in body
+        else []
+    )
     was_active = task.status is TaskStatus.ACTIVE
-    ctx.manager.send(task_id, text)
+    ctx.manager.send(task_id, text, attachments=refs or None)
     if was_active:
         # The comment interrupts the run: supersede it (the TUI's
         # run_agent on the exclusive per-task group), then re-advance.
@@ -1004,6 +1049,247 @@ async def send_input(request: web.Request) -> web.Response:
     ctx.hooks.schedule_advance()
     fresh = ctx.manager.get(task_id)
     return web.json_response({"task": task_summary(fresh, ctx.manager)})
+
+
+# -- image attachments (the TUI staging contract over REST) -----------------------
+#
+# The FR #407e1959 shape: the image BYTES are written to the task's
+# attachment directory through ``Storage.save_attachment`` and only the
+# references ride into the task metadata (``PendingInput.attachments``).
+# The staging limits are the TUI's own (MAX_IMAGE_BYTES / MAX_STAGED_IMAGES
+# in ``tui/attachments.py``, the mirrors of the pipeline's per-prompt caps),
+# so an oversized upload is refused at the door with the same message shape.
+
+#: The JSON-body headroom of the whole application: six 5 MB images ride
+#: base64 (~6.8 MB each) plus the metadata — far above aiohttp's 1 MB default.
+ATTACH_CLIENT_MAX_SIZE = 64 * 1024 * 1024
+
+
+@dataclass
+class _StagedUpload:
+    """One uploaded image between validation and ``save_attachment`` —
+    the REST counterpart of the TUI's ``StagedImage``."""
+
+    filename: str
+    media_type: str
+    data: bytes
+
+
+def _attachment_media_type(filename: str, content_type: str | None) -> str | None:
+    """The stored media type of an uploaded image: an explicitly declared
+    supported content type wins, otherwise the filename's extension decides
+    (browsers label drag-dropped files ``octet-stream`` freely)."""
+    if content_type and content_type in SUPPORTED_MEDIA_TYPES:
+        return content_type
+    return SUPPORTED_EXTENSIONS.get(Path(filename).suffix.lower())
+
+
+def _unsupported_type_error(filename: str) -> ValueError:
+    supported = ", ".join(sorted(SUPPORTED_EXTENSIONS))
+    suffix = Path(filename).suffix or "?"
+    return ValueError(f"Unsupported image type '{suffix}' — supported: {supported}")
+
+
+def _check_staged(staged: list[_StagedUpload], *, already: int = 0) -> None:
+    """The TUI's ``stage_attachment`` limits: at most MAX_STAGED_IMAGES per
+    message (counting the references already on the target entry) and
+    MAX_IMAGE_BYTES per image."""
+    if len(staged) + already > MAX_STAGED_IMAGES:
+        raise ValueError(f"At most {MAX_STAGED_IMAGES} images per message")
+    for image in staged:
+        if len(image.data) > MAX_IMAGE_BYTES:
+            raise ValueError(
+                f"Image '{image.filename}' is too large ({len(image.data)} bytes)"
+                f" — the limit is {MAX_IMAGE_BYTES} bytes (5 MB)"
+            )
+
+
+def _staged_from_json_files(files: Any) -> list[_StagedUpload]:
+    """The base64 branch of a JSON upload body: ``files`` = a list of
+    ``{filename, media_type?, data_base64}`` objects (the web client's
+    FileReader output). The media type falls back to the filename's
+    extension — same rule as the multipart branch."""
+    if not isinstance(files, list) or not files:
+        raise ValueError(
+            "files must be a non-empty list of {filename, media_type, data_base64}"
+        )
+    staged: list[_StagedUpload] = []
+    for item in files:
+        if not isinstance(item, dict):
+            raise ValueError(  # noqa: TRY004 — REST contract: bad shape = 400
+                "each file must be an object {filename, media_type, data_base64}"
+            )
+        filename = str(item.get("filename") or "image").strip() or "image"
+        raw = item.get("data_base64")
+        if not isinstance(raw, str) or not raw:
+            raise ValueError(
+                f"file {filename!r}: data_base64 must be a non-empty string"
+            )
+        try:
+            data = base64.b64decode(raw, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError(
+                f"file {filename!r}: data_base64 is not valid base64"
+            ) from None
+        declared = str(item.get("media_type") or "").strip() or None
+        media = (
+            declared
+            if declared in SUPPORTED_MEDIA_TYPES
+            else _attachment_media_type(filename, declared)
+        )
+        if media is None:
+            raise _unsupported_type_error(filename)
+        staged.append(_StagedUpload(filename=filename, media_type=media, data=data))
+    return staged
+
+
+def _staged_from_paths(paths: Any) -> list[_StagedUpload]:
+    """The project-path branch (the TUI AttachPathScreen parity): the
+    SERVER loads the image files itself — the requester is the same trusted
+    loopback user the TUI serves. A bad path is a plain 400, nothing is
+    staged (``load_staged_file`` carries the user-facing message)."""
+    if not isinstance(paths, list) or not paths:
+        raise ValueError("paths must be a non-empty list of image file paths")
+    staged: list[_StagedUpload] = []
+    for raw in paths:
+        try:
+            image = load_staged_file(str(raw))
+        except ValueError as e:
+            raise ValueError(str(e)) from None
+        staged.append(_StagedUpload(image.filename, image.media_type, image.data))
+    return staged
+
+
+async def _staged_from_multipart(
+    request: web.Request,
+) -> tuple[list[_StagedUpload], str]:
+    """The multipart branch: every FILE part is staged (the field name is
+    not enforced — browsers send ``files``, curl anything); regular form
+    fields carry ``target``. Each file is read capped at MAX_IMAGE_BYTES so
+    an oversized upload never buffers past the limit."""
+    staged: list[_StagedUpload] = []
+    target = "next"
+    reader = await request.multipart()
+    assert reader is not None  # guarded by the multipart/ content-type check
+    async for part in reader:
+        if not isinstance(part, BodyPartReader):
+            continue
+        if part.filename is None:
+            if part.name == "target":
+                target = (await part.text()).strip() or "next"
+            continue
+        data = bytearray()
+        while True:
+            chunk = await part.read_chunk(1 << 16)
+            if not chunk:
+                break
+            data.extend(chunk)
+            if len(data) > MAX_IMAGE_BYTES:
+                raise ValueError(
+                    f"Image '{part.filename}' is too large — the limit is 5 MB"
+                )
+        media = _attachment_media_type(part.filename, part.headers.get("Content-Type"))
+        if media is None:
+            raise _unsupported_type_error(part.filename)
+        staged.append(_StagedUpload(part.filename, media, bytes(data)))
+    return staged, target
+
+
+def _attachment_refs(ctx: WebContext, task_id: str, raw: Any) -> list[ImageAttachment]:
+    """The ``attachments`` field of POST /tasks/{id}/input: references to
+    files ALREADY uploaded through POST /tasks/{id}/attachments (the
+    two-step chat flow: upload → send, the TUI's save_staged → manager.send
+    order). A reference naming a file that is not in the task's own
+    attachment directory is a 400 — references are never fabricated; the
+    filename is basename-normalized so a traversal attempt cannot name a
+    file outside the task's attachment directory."""
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(
+            "attachments must be a non-empty list of {filename, media_type} references"
+        )
+    if len(raw) > MAX_STAGED_IMAGES:
+        raise ValueError(f"At most {MAX_STAGED_IMAGES} images per message")
+    root = ctx.manager.storage.attachment_root(task_id)
+    refs: list[ImageAttachment] = []
+    for item in raw:
+        if not isinstance(item, dict) or not str(item.get("filename", "")).strip():
+            raise ValueError("each attachment reference needs a filename")
+        wanted = str(item["filename"])
+        filename = Path(wanted).name
+        if filename != wanted or filename.startswith("."):
+            raise ValueError(f"invalid attachment filename: {wanted!r}")
+        media = str(item.get("media_type") or "").strip() or SUPPORTED_EXTENSIONS.get(
+            Path(filename).suffix.lower()
+        )
+        if media not in SUPPORTED_MEDIA_TYPES:
+            raise ValueError(
+                f"attachment {filename!r}: unsupported media type {media!r}"
+            )
+        if not (root / filename).is_file():
+            raise ValueError(
+                f"attachment {filename!r} was not uploaded yet — "
+                f"POST /tasks/{task_id}/attachments first"
+            )
+        refs.append(ImageAttachment(filename=filename, media_type=media))
+    return refs
+
+
+@_json_errors
+async def upload_attachments(request: web.Request) -> web.Response:
+    """POST /tasks/{id}/attachments — stage image attachments on a task.
+    The body is multipart/form-data with file parts (the button /
+    drag-n-drop flow) or JSON (``files`` base64 / ``paths`` project paths —
+    the paste-a-path parity). The bytes go where the TUI writes them (the
+    task's attachment directory), the response carries the references.
+
+    ``target`` decides where the references ride:
+    - ``next`` (default): nowhere yet — the client attaches them to its
+      next POST /tasks/{id}/input (``attachments``).
+    - ``first``: the task's FIRST message — the fresh-creation-only
+      contract of the TUI's new-task form; refused (409) when the first
+      message is already consumed (no pending input left to ride)."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    if request.content_type.startswith("multipart/"):
+        staged, target = await _staged_from_multipart(request)
+    else:
+        body = await _json_body(request)
+        target = str(body.get("target", "next"))
+        if "files" in body:
+            staged = _staged_from_json_files(body["files"])
+        elif "paths" in body:
+            staged = _staged_from_paths(body["paths"])
+        else:
+            raise ValueError("pass image files (multipart, or JSON files/paths)")
+    if target not in ("first", "next"):
+        raise ValueError("target must be 'first' or 'next'")
+    first_entry = task.pending_input[0] if task.pending_input else None
+    if target == "first" and first_entry is None:
+        raise _Denied(
+            task,
+            "attachments ride the FIRST message only (fresh creation) — it is "
+            "already consumed; attach to your next POST /tasks/{id}/input instead",
+        )
+    if not staged:
+        raise ValueError("no image files staged — attach at least one")
+    already = len(first_entry.attachments) if first_entry is not None else 0
+    _check_staged(staged, already=already)
+    refs = [
+        ctx.manager.storage.save_attachment(task_id, s.data, s.media_type)
+        for s in staged
+    ]
+    payload: dict[str, Any] = {
+        "attachments": [
+            {"filename": r.filename, "media_type": r.media_type} for r in refs
+        ],
+    }
+    if target == "first":
+        assert first_entry is not None  # the target=first gate above
+        first_entry.attachments.extend(refs)
+        ctx.manager.storage.save(task)
+        payload["task"] = task_summary(ctx.manager.get(task_id), ctx.manager)
+    return web.json_response(payload, status=201)
 
 
 @_json_errors
@@ -1283,7 +1569,9 @@ def _wire_task_status_listeners(manager: TaskManager, hub: StreamHub) -> None:
 def make_app(ctx: WebContext) -> web.Application:
     """The aiohttp application: the guard middleware + the §5 routes +
     the /ws stream channel."""
-    app = web.Application(middlewares=[guard_middleware])
+    app = web.Application(
+        middlewares=[guard_middleware], client_max_size=ATTACH_CLIENT_MAX_SIZE
+    )
     app[CTX_KEY] = ctx  # type: ignore[assignment]
     app.router.add_get("/tasks", list_tasks)
     app.router.add_post("/tasks", create_task)
@@ -1303,6 +1591,7 @@ def make_app(ctx: WebContext) -> web.Application:
     app.router.add_get("/tasks/{task_id}/context", get_task_context)
     app.router.add_patch("/tasks/{task_id}", patch_task)
     app.router.add_post("/tasks/{task_id}/input", send_input)
+    app.router.add_post("/tasks/{task_id}/attachments", upload_attachments)
     app.router.add_post("/tasks/{task_id}/hold", set_hold)
     app.router.add_post("/tasks/{task_id}/done", mark_done)
     app.router.add_post("/tasks/{task_id}/cancel", cancel_task)

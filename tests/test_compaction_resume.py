@@ -29,6 +29,7 @@ from tests.network_mocks import (
     api_error,
     event_texts,
     function_model,
+    last_user_text,
     text_response,
     wait_until,
 )
@@ -352,6 +353,143 @@ async def test_summarizer_failure_degrades_to_uncompressed_run(
             app._compaction_cooldown_tick(task)
         assert app._compaction_gate_open(task)
         assert any("re-armed after cooldown" in t for t in event_texts(task))
+
+
+# -- summarizer context-overflow recovery (single-shot) -------------------------------
+
+
+def _overflow_error(input_tokens: int | None) -> Exception:
+    """The gateway's deterministic context-overflow 400 (the #927c97e0
+    incident shape): a ModelRequestRejectedError whose message matches the
+    overflow markers, with the `status_code` attached duck-typed the way
+    `_http_status_of` reads it. `input_tokens` rides as the OpenAI-style
+    counts when the body carries them."""
+    from pydantic_ai.exceptions import ModelRequestRejectedError
+
+    counts = (
+        ""
+        if input_tokens is None
+        else f" However, you requested {input_tokens + 1000} tokens "
+        f"({input_tokens} in the messages, 1000 in the completion)."
+    )
+    error = ModelRequestRejectedError(
+        model_name="mock-model",
+        message="Requested token count exceeds the model's maximum context "
+        f"length of 10000 tokens.{counts}",
+    )
+    # `_http_status_of` reads the status duck-typed off the attribute (the
+    # real gateway error carries it; pydantic-ai's class does not declare
+    # it, hence the ignore).
+    error.status_code = 400  # type: ignore[attr-defined]
+    return error
+
+
+def _transcript_task(app: DrCodeApp, prompt: str) -> Any:
+    """A task whose transcript is the given prompt plus one small response
+    (for direct _summarize_history calls; the fill figures are irrelevant
+    here — the summarizer is invoked directly)."""
+    from pydantic_ai.messages import (
+        ModelRequest,
+        ModelResponse,
+        TextPart,
+        UserPromptPart,
+    )
+    from pydantic_ai.usage import RequestUsage
+
+    task = app.manager.create("docs", "", kind=TaskKind.RESEARCH)
+    task.messages = serialize_messages(
+        [
+            ModelRequest(parts=[UserPromptPart(prompt)]),
+            ModelResponse(
+                parts=[TextPart("partial work")],
+                usage=RequestUsage(input_tokens=500, output_tokens=8),
+            ),
+        ]
+    )
+    return task
+
+
+async def test_summarizer_overflow_retries_single_shot_with_clamped_reserve(
+    project_root: Path, configured_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deterministic context-overflow 400 on the single-shot summarizer
+    call with a SMALL actual input: the completion reserve is clamped to
+    (window − actual input − safety margin) and the SAME single-shot prompt
+    is retried with it — the #927c97e0 incident (179757 input + 100000
+    reserve > the 262144 window) instead of map-reduce or the mechanical
+    floor."""
+    monkeypatch.setenv("DRCODE_MAX_CONTEXT_TOKENS", "10000")
+    monkeypatch.setenv("DRCODE_MAX_TOKENS", "4000")
+
+    seen: list[tuple[str, int | None]] = []
+
+    def summarizer(messages: list, info: Any) -> Any:
+        assert info.model_settings is not None
+        seen.append((last_user_text(messages), info.model_settings.get("max_tokens")))
+        if len(seen) == 1:
+            raise _overflow_error(input_tokens=6000)
+        return text_response("THE SUMMARY BODY")
+
+    monkeypatch.setattr(
+        agent_model,
+        "build_model",
+        lambda cfg, announce_wait=None: function_model(summarizer),
+    )
+
+    app = DrCodeApp(project_root)
+    task = _transcript_task(app, "word " * 400)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        summary = await app._summarize_history(task, task.messages)
+
+    assert summary == "THE SUMMARY BODY"
+    # Two calls of the SAME single-shot prompt (no map-reduce): the first
+    # with the configured 4000, the retry with the clamped reserve.
+    assert [prompt for prompt, _ in seen] == [seen[0][0], seen[0][0]]
+    assert seen[0][1] == 4000
+    assert seen[1][1] == 10_000 - 6000 - DrCodeApp._OVERFLOW_RETRY_MARGIN_TOKENS
+
+
+async def test_summarizer_overflow_falls_through_to_map_reduce(
+    project_root: Path, configured_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A context-overflow 400 whose actual input leaves NO sensible
+    completion reserve (window − input − margin is under the minimum
+    meaningful summary): the existing map-reduce branch takes over — no
+    doomed single-shot retry, and the summary still lands."""
+    monkeypatch.setenv("DRCODE_MAX_CONTEXT_TOKENS", "10000")
+    monkeypatch.setenv("DRCODE_MAX_TOKENS", "4000")
+
+    calls = {"single": 0, "map": 0, "reduce": 0}
+
+    def summarizer(messages: list, info: Any) -> Any:
+        prompt = last_user_text(messages)
+        if "<partial-summaries>" in prompt:
+            calls["reduce"] += 1
+            return text_response("FINAL MERGED SUMMARY")
+        if calls["map"] == 0 and calls["single"] == 0:
+            calls["single"] += 1
+            # 10000 − 9800 − margin < the minimum meaningful reserve.
+            raise _overflow_error(input_tokens=9800)
+        calls["map"] += 1
+        return text_response(f"PARTIAL {calls['map']}")
+
+    monkeypatch.setattr(
+        agent_model,
+        "build_model",
+        lambda cfg, announce_wait=None: function_model(summarizer),
+    )
+
+    app = DrCodeApp(project_root)
+    task = _transcript_task(app, "long task " * 800)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        summary = await app._summarize_history(task, task.messages)
+
+    assert summary == "FINAL MERGED SUMMARY"
+    # One single-shot attempt (rejected), then the slice + the merge.
+    assert calls == {"single": 1, "map": 1, "reduce": 1}
+    assert any("map-reduce" in t for t in event_texts(task))
 
 
 # -- role resolution --------------------------------------------------------------------

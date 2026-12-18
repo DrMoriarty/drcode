@@ -1420,15 +1420,21 @@ async def test_compaction_overflow_fallback_trims_mechanically(
     scripted: ScriptedState,
     wide_compaction: None,
 ) -> None:
-    """The estimate said the prompt fits, but the gateway rejected the
-    summary request anyway with a deterministic context-overflow 400
-    (the _is_context_overflow_error classification): compaction falls back
-    to the mechanical floor instead of failing."""
+    """The estimate said the prompt fits, but the gateway rejected EVERY
+    summarizer request with a deterministic context-overflow 400 (the
+    _is_context_overflow_error classification): after the clamped-reserve
+    retry AND the map-reduce branch overflow too, compaction falls back to
+    the mechanical floor instead of failing."""
     from drcode.compaction import extract_previous_summary
 
     task = _seed_transcript(net_app_small_ctx, "long task " * 200)
+    overflow = http_error(400, "This model's maximum context length is 262144 tokens")
     scripted.steps = [
-        http_error(400, "This model's maximum context length is 262144 tokens")
+        overflow,  # single-shot summarizer
+        overflow,  # the clamped-reserve retry (no counts in the body → the
+        #             conservative fallback estimate still leaves a reserve
+        #             against the widened 200k window)
+        overflow,  # the map-reduce slice call
     ]
 
     async with net_app_small_ctx.run_test() as pilot:

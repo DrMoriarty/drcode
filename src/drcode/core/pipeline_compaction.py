@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -856,6 +857,7 @@ class PipelineCompactionLayer(CoreState):
         task_id: str | None = None,
         role: AgentRole = AgentRole.COMPACTION,
         system_prompt: str | None = None,
+        max_tokens: int | None = None,
     ) -> str:
         """One compaction model call: run the tool-less summarizer and
         record its usage into the session totals and the persistent
@@ -867,6 +869,11 @@ class PipelineCompactionLayer(CoreState):
         `system_prompt` overrides the bundled compaction.txt — the
         pre-compaction gloss pass runs the same streaming agent on the
         precompact system prompt.
+
+        `max_tokens` overrides the COMPACTION role's configured per-response
+        output cap — the single-shot overflow retry clamps it to what the
+        window still affords (see _overflow_retry_max_tokens); None keeps
+        the configured value.
 
         The single funnel for every summarizer call (map, reduce and plain
         rounds alike), so the format normalization happens exactly once:
@@ -884,8 +891,11 @@ class PipelineCompactionLayer(CoreState):
         call queued behind the provider's max_parallel_requests cap reports
         the wait as a service event in that task's chat (the compaction
         rounds reuse the caller's role for the wording, hence `role`)."""
+        config = self.resolved_config(AgentRole.COMPACTION)
+        if max_tokens is not None:
+            config = config.model_copy(update={"max_tokens": max_tokens})
         agent = build_compaction_agent(
-            self.resolved_config(AgentRole.COMPACTION),
+            config,
             announce_wait=self._wait_announcer(task_id, role),
             system_prompt=system_prompt,
         )
@@ -1011,6 +1021,67 @@ class PipelineCompactionLayer(CoreState):
             for p in partials
         ]
 
+    # Overflow recovery of the single-shot summarizer (see
+    # _summarize_history): a fixed safety margin discounted from the window
+    # alongside the actual input (chars/4 slack, chat framing the gateway
+    # counts but the estimate does not), the smallest output reserve still
+    # worth a single-shot retry (below it a summary of a near-window
+    # history would be uselessly cramped — map-reduce summarizes in fitting
+    # slices instead), and the inflation applied to the chars/4 fallback
+    # estimate when the error body carries no counts (the heuristic
+    # systematically under-estimates code/JSON by ~10%; the retry must not
+    # land on the same overflow again).
+    _OVERFLOW_RETRY_MARGIN_TOKENS = 1024
+    _MIN_OVERFLOW_SUMMARY_TOKENS = 2048
+    _OVERFLOW_ESTIMATE_INFLATION = 1.25
+
+    # Body fragments of a context-overflow 400 carrying the ACTUAL input
+    # size — the very reason the chars/4 pre-flight is not trusted here.
+    # OpenAI-style: "... you requested 279757 tokens (179757 in the
+    # messages, 100000 in the completion)"; Anthropic-style: "... prompt
+    # contains at least 65537 input tokens".
+    _OVERFLOW_INPUT_PATTERNS = (
+        re.compile(r"(\d[\d,]*)\s+in the messages", re.IGNORECASE),
+        re.compile(r"(\d[\d,]*)\s+input tokens", re.IGNORECASE),
+    )
+
+    @classmethod
+    def _overflow_retry_max_tokens(
+        cls,
+        error_text: str,
+        prompt: str,
+        system_prompt: str,
+        config: Config,
+    ) -> int | None:
+        """The clamped completion reserve for the single-shot overflow
+        retry, or None when no sensible reserve fits (→ map-reduce).
+
+        The actual input size is parsed from the error body when it carries
+        the counts, else estimated conservatively (chars/4 inflated by
+        _OVERFLOW_ESTIMATE_INFLATION); the reserve is the window minus that
+        input minus the fixed safety margin, never ABOVE the configured
+        max_tokens (clamping only shrinks the reserve, never raises it)."""
+        window = config.max_context_tokens
+        if window <= 0:
+            return None
+        input_tokens = None
+        for pattern in cls._OVERFLOW_INPUT_PATTERNS:
+            match = pattern.search(error_text)
+            if match:
+                input_tokens = int(match.group(1).replace(",", ""))
+                break
+        if input_tokens is None:
+            input_tokens = int(
+                (estimate_tokens(prompt) + estimate_tokens(system_prompt))
+                * cls._OVERFLOW_ESTIMATE_INFLATION
+            )
+        reserve = min(
+            window - input_tokens - cls._OVERFLOW_RETRY_MARGIN_TOKENS, config.max_tokens
+        )
+        if reserve < cls._MIN_OVERFLOW_SUMMARY_TOKENS:
+            return None
+        return reserve
+
     async def _summarize_history(
         self,
         task: Task,
@@ -1044,6 +1115,18 @@ class PipelineCompactionLayer(CoreState):
         the window (a tiny window the slice budget's floor exceeds), raises
         `_ChunkingImpossible` — the deterministic signal for the caller to
         apply the mechanical floor instead of calling the model.
+
+        A single-shot call the gateway rejected with a deterministic
+        context-overflow 400 (the chars/4 pre-flight systematically
+        under-estimates code/JSON by ~10%) does NOT give up on LLM
+        summarization: the actual input size is taken from the error body
+        (or estimated conservatively) and the call is retried with the
+        completion reserve clamped to what the window still affords; when
+        even the clamped reserve is too small for a meaningful summary (or
+        the retry overflows again), the existing map-reduce branch takes
+        over — for BOTH consumers of this method (the background worker
+        and the blocking gate; the gate's mechanical floor stays the last
+        line for a map-reduce that overflows too).
 
         The project setting `compaction_split_giant_prompt` forces the
         pre-compaction route for a history past `GIANT_PROMPT_TOKENS`
@@ -1111,7 +1194,44 @@ class PipelineCompactionLayer(CoreState):
                 facts=facts,
             )
         if prompt_fits_context(prompt, system_prompt, compaction_cfg):
-            return await self._run_summarizer(prompt, task.id, self._task_role(task))
+            try:
+                return await self._run_summarizer(
+                    prompt, task.id, self._task_role(task)
+                )
+            except Exception as e:
+                if not _is_context_overflow_error(e):
+                    raise
+                # The chars/4 pre-flight under-shot and the gateway
+                # rejected the summary request deterministically. Recover
+                # without abandoning LLM summarization: retry single-shot
+                # with the completion reserve clamped to what the window
+                # still affords (see _overflow_retry_max_tokens); when no
+                # sensible reserve fits — or the retry overflowed again —
+                # fall through to the map-reduce branch below, whose
+                # slices are budgeted against the same window. Any
+                # remaining failure keeps the callers' existing
+                # degradation semantics (mechanical floor / retry-later /
+                # background latch).
+                clamped = self._overflow_retry_max_tokens(
+                    str(e), prompt, system_prompt, compaction_cfg
+                )
+                if clamped is not None:
+                    self._show_event(
+                        task,
+                        "The summarizer request overflowed the model's "
+                        f"window — retrying single-shot with the output "
+                        f"reserve clamped to {clamped} tokens…",
+                    )
+                    try:
+                        return await self._run_summarizer(
+                            prompt,
+                            task.id,
+                            self._task_role(task),
+                            max_tokens=clamped,
+                        )
+                    except Exception as retry_error:
+                        if not _is_context_overflow_error(retry_error):
+                            raise
         window_budget = slice_budget_tokens(
             compaction_cfg,
             anchor,

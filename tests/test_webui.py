@@ -1552,6 +1552,10 @@ const els = {
   "goal-move-down": new El("button"),
   "goal-done": new El("button"),
   "goal-archive": new El("button"),
+  // the editor's «new task» exit (the TUI GoalScreen R/T parity — the
+  // create panel opens with the edited goal preset; wired in app.js
+  // through the wireSettings hook seam)
+  "goal-task-btn": new El("button"),
   "goal-save": new El("button"),
   "goal-edit-cancel": new El("button"),
 };
@@ -1888,6 +1892,12 @@ process.stdout.write(JSON.stringify({
     title: els["task-create-title"].textContent,
     newBtnClass: els["task-new-open"].className,
     holdChecked: els["task-create-hold"].checked === true,
+    // the kind select's live value (the «new task from goal» flow
+    // presets it to research — the POST body asserts the ride-through)
+    kind: els["task-kind"].value,
+    // the condition box (the «no stub text pre-filled» assertion of the
+    // goal-preset flow reads it empty; undefined → null, JSON drops it)
+    text: els["task-text"].value === undefined ? null : els["task-text"].value,
   },
   header: {
     visible: !els["task-header"].hidden,
@@ -8704,6 +8714,109 @@ async def test_goal_editor_done_button_mirrors_status(tmp_path: Path) -> None:
     )
     assert dom["settings"]["goalEditor"]["doneLabel"] == "undone"
     assert calls_to(dom, "PATCH", r"^/goals/g1$")[0]["body"] == {"status": "active"}
+
+
+@requires_node
+async def test_goal_task_button_opens_create_form_with_goal_preset(
+    tmp_path: Path,
+) -> None:
+    """The goals window's editor «new task» button (the TUI GoalScreen's
+    R/T parity): closes the window and opens the EXISTING create panel
+    with the edited goal preselected as the binding and kind=research —
+    the form TEXT stays empty (the TUI's R pre-loads the «Цель: …
+    Задание:» stub into the chat input; the web user writes it)."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"clickIn": {"id": "goals-modal-list", "op": "goal-edit"}},
+            {"click": "goal-task-btn"},
+        ],
+        routes=settings_routes(),
+    )
+    # The goals window closed, the create panel took the main area.
+    assert dom["goalsModal"]["visible"] is False
+    assert dom["create"]["visible"] is True
+    assert dom["state"]["view"] == "create"
+    # The edited goal is preselected as the binding (the sidebar tree
+    # seeded the goal select — an unknown goal would be clamped away),
+    # and kind=research is the preset (the TUI R parity).
+    assert dom["createGoal"]["selected"] == "g1"
+    assert dom["state"]["createGoalId"] == "g1"
+    assert dom["create"]["kind"] == "research"
+    # The condition box is empty — no stub text is pre-filled.
+    assert not dom["create"]["text"]
+
+
+@requires_node
+async def test_goal_task_preset_rides_the_create_submit(tmp_path: Path) -> None:
+    """The preset binding + kind survive to the POST: submitting the
+    goal-preset form creates a research task attached to the goal (the
+    server's fresh-creation goal_id contract), the panel closes and the
+    created task is selected."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"clickIn": {"id": "goals-modal-list", "op": "goal-edit"}},
+            {"click": "goal-task-btn"},
+            {"set": {"id": "task-text", "value": "Цель: Road\n\nЗадание: …"}},
+            {"submit": "task-form"},
+        ],
+        routes=settings_routes()
+        + [
+            route(
+                "POST",
+                r"^/tasks$",
+                json_={"task": task_summary_payload("t9", kind="research",
+                                                   goal_id="g1")},
+            ),
+            route("GET", r"^/tasks/t9$", json_={"todos": []}),
+            route("GET", r"^/tasks/t9/messages$", json_={"messages": []}),
+        ],
+    )
+    posts = calls_to(dom, "POST", r"^/tasks$")
+    assert posts == [
+        {
+            "method": "POST",
+            "path": "/tasks",
+            "body": {
+                "text": "Цель: Road\n\nЗадание: …",
+                "kind": "research",
+                "goal_id": "g1",
+            },
+        }
+    ]
+    # The success path: the panel closed (the binding cleared with it —
+    # the fresh-open discipline) and the created task is selected.
+    assert dom["create"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+    assert dom["state"]["createGoalId"] == ""
+    assert dom["state"]["selected"] == "t9"
+
+
+@requires_node
+async def test_goal_task_button_without_goal_is_a_noop(tmp_path: Path) -> None:
+    """With no goal opened in the editor (the button only renders inside
+    the hidden editor block, but a stray click must stay harmless) the
+    hook is not fired: no create panel, no modal flip."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"click": "goal-task-btn"},
+        ],
+        routes=settings_routes(),
+    )
+    assert dom["create"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+    assert dom["goalsModal"]["visible"] is True
 
 
 @requires_node

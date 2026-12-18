@@ -472,7 +472,9 @@
        reparent/archive + the up/down sibling reorder — the web
        counterpart of the TUI goal tree's Ctrl+Up/Down, applied to the
        flat list's order within ONE parent; the title is the row's
-       display line — the server's POST/PATCH /goals accept those).
+       display line — the server's POST/PATCH /goals accept those) and
+       the editor's «new task» exit (the TUI GoalScreen's R/T parity:
+       the create panel opens with the edited goal preset).
        The SAME .modal-backdrop/.modal-box pattern as #principles-modal. -->
   <div id="goals-modal" hidden aria-label="goals">
     <div class="modal-backdrop" id="goals-backdrop"></div>
@@ -507,6 +509,14 @@
           <button id="goal-move-down" type="button" aria-label="move goal down">↓</button>
           <button id="goal-done" type="button">done</button>
           <button id="goal-archive" type="button">archive</button>
+          <!-- The «new task» exit (the TUI GoalScreen's R/T parity):
+               hands the edited goal to the app-level hook — the create
+               panel opens with the goal binding + kind=research preset
+               (the «Цель: … Задание:» stub TEXT is deliberately not
+               pre-filled, the user writes it into the empty condition
+               box). Wired in app.js (the create panel's owner) through
+               the wireSettings hook seam. -->
+          <button id="goal-task-btn" type="button">new task</button>
         </div>
         <div class="dep-add-row">
           <button id="goal-save" type="button">save</button>

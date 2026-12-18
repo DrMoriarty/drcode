@@ -653,13 +653,24 @@
     return state;
   }
 
-  function openCreate(state) {
+  function openCreate(state, preset) {
     // Every open starts the dependency selection and the goal binding
-    // from scratch: the panel is a fresh task, not a resumable draft.
+    // from scratch: the panel is a fresh task, not a resumable draft —
+    // UNLESS the caller presets a goal (the goals window's editor
+    // «new task» button, the TUI GoalScreen's R/T parity): the edited
+    // goal rides in as the binding and kind=research is preselected.
+    // The «Цель: … Задание:» stub TEXT is deliberately NOT pre-filled
+    // (the TUI's R pre-loads the chat input; the web form stays empty —
+    // the user writes the task text themselves).
     state.createDeps = [];
-    state.createGoalId = "";
+    state.createGoalId = (preset && preset.goalId) || "";
     state.view = "create";
-    return renderOverlays(state);
+    renderOverlays(state);
+    if (preset && preset.kind) {
+      var kindEl = document.getElementById("task-kind");
+      if (kindEl) { kindEl.value = preset.kind; }
+    }
+    return state;
   }
 
   function closeCreate(state) {
@@ -4081,9 +4092,20 @@
       });
     }
     // The settings screen's wiring (its static fields, tab buttons,
-    // save buttons and the delegated clicks of the dynamic lists).
+    // save buttons and the delegated clicks of the dynamic lists). The
+    // hook seam hands the goals window's editor «new task» button back
+    // to THIS module (the create panel's owner): settings.js must never
+    // require app.js, so the click travels as a callback.
     if (settingsMod && settingsMod.wireSettings) {
-      settingsMod.wireSettings(state, rest);
+      settingsMod.wireSettings(state, rest, {
+        openCreateFromGoal: function (goalId) {
+          if (!goalId) { return; }
+          if (settingsMod.closeGoalsModal) {
+            settingsMod.closeGoalsModal(state);
+          }
+          openCreate(state, { goalId: goalId, kind: "research" });
+        },
+      });
     }
     // The header entry point into the settings screen. Opening one
     // overlay collapses the others (the create panel included).

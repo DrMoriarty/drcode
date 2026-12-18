@@ -111,7 +111,11 @@
  *   applyGoalsFrame /
  *   applyPrinciplesFrame
  *   settingsDom()                    — the real-DOM adapter (renderSettings)
- *   wireSettings(state, rest)        — the browser wiring (listeners)
+ *   wireSettings(state, rest, hooks) — the browser wiring (listeners);
+ *                                      hooks.openCreateFromGoal(goalId)
+ *                                      is the app-level seam the goal
+ *                                      editor's «new task» button fires
+ *                                      (the create panel lives in app.js)
  */
 
 (function () {
@@ -1466,7 +1470,7 @@
 
   // -- browser wiring -------------------------------------------------------------------
 
-  function wireSettings(state, rest) {
+  function wireSettings(state, rest, hooks) {
     var s = state.settings;
 
     function staticBtn(id, fn) {
@@ -1607,6 +1611,16 @@
     });
     staticBtn("goal-move-down", function () {
       if (s.editingGoal) { moveGoal(state, rest, s.editingGoal, false); }
+    });
+    // The editor's «new task» exit (the TUI GoalScreen's R/T parity):
+    // hands the edited goal to the app-level hook — app.js owns the
+    // create panel (and this module must never require app.js), so the
+    // hook closes this window and opens the panel with the goal
+    // binding + kind=research preset. No goal in the editor → no-op.
+    staticBtn("goal-task-btn", function () {
+      if (s.editingGoal && hooks && hooks.openCreateFromGoal) {
+        hooks.openCreateFromGoal(s.editingGoal);
+      }
     });
     // The goals window's own dismissers (the ctx-modal discipline):
     // × and the backdrop close WITHOUT saving (an in-progress edit is

@@ -1324,8 +1324,9 @@
 
   /* Click on the header's context counter → GET /tasks/{id}/context and
    * the modal opens: one tab per agent that took part in the task
-   * (development / testing / resolver — the tab of the agent the header
-   * counter measures is selected by default), each showing the ≈ token
+   * (development / testing / resolver — agents without a transcript are
+   * hidden, the tab of the agent the header counter measures is
+   * selected by default), each showing the ≈ token
    * layout of that agent's transcript (system prompt pieces when the
    * server could reconstruct them, user prompts, tool results, …), the
    * exact API usage and the heaviest tool results. Escape/backdrop/×
@@ -1374,7 +1375,9 @@
         var agents = (payload && payload.agents) || [];
         var withData = agents.filter(function (a) { return a.message_count > 0; });
         var pick = null;
-        agents.forEach(function (a) { if (pick === null && a.agent === hint) { pick = a.agent; } });
+        // Only agents WITH a transcript are tab candidates (tabs without
+        // data are hidden), so the header hint counts only then too.
+        withData.forEach(function (a) { if (pick === null && a.agent === hint) { pick = a.agent; } });
         if (pick === null && withData.length) { pick = withData[0].agent; }
         if (pick === null && agents.length) { pick = agents[0].agent; }
         fresh.tab = pick;
@@ -2645,20 +2648,25 @@
 
     function renderCtxModal(state) {
       /* The context modal: visibility, the task-titled head, one tab
-       * button per agent of the /context payload (the delegated clicks
-       * land on #ctx-tabs) and the selected agent's report body. No
-       * data yet (the fetch is in flight) → the explicit loading row. */
+       * button per agent of the /context payload that actually has a
+       * transcript (agents without data — the task's untouched agents —
+       * are hidden; the delegated clicks land on #ctx-tabs) and the
+       * selected agent's report body. No data yet (the fetch is in
+       * flight) → the explicit loading row. */
       if (!ctxModalEl) { return; }
       var modal = state.ctxModal || { open: false };
       ctxModalEl.hidden = !modal.open;
       if (!modal.open) { return; }
       if (ctxTitleEl) { ctxTitleEl.textContent = "context · #" + modal.task; }
       var data = modal.data;
+      var agents = ((data && data.agents) || []).filter(function (a) {
+        return a.message_count > 0;
+      });
       if (ctxTabsEl) {
         while (ctxTabsEl.children.length) {
           ctxTabsEl.removeChild(ctxTabsEl.children[ctxTabsEl.children.length - 1]);
         }
-        ((data && data.agents) || []).forEach(function (agent) {
+        agents.forEach(function (agent) {
           var tab = el(
             "button",
             "ctx-tab" + (agent.agent === modal.tab ? " active" : ""),
@@ -2676,11 +2684,14 @@
         ctxBodyEl.appendChild(el("div", "ctx-loading", "loading…"));
         return;
       }
-      var agents = data.agents || [];
       var report = null;
       agents.forEach(function (a) { if (!report && a.agent === modal.tab) { report = a; } });
       if (!report) {
-        ctxBodyEl.appendChild(el("div", "ctx-empty", "(no agent selected)"));
+        ctxBodyEl.appendChild(el(
+          "div",
+          "ctx-empty",
+          agents.length ? "(no agent selected)" : "(no transcript yet)"
+        ));
         return;
       }
       var head = el("div", "ctx-head");

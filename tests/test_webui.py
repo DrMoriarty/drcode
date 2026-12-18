@@ -8454,8 +8454,9 @@ async def test_task_header_context_modal_opens_with_per_agent_tabs(
     tmp_path: Path,
 ) -> None:
     # The header's context counter opens ONE modal whose tabs are the
-    # task's agents; the default tab is the agent the header counter
-    # measures; a tab click swaps the body; ×/Escape close it.
+    # task's agents WITH a transcript (the resolver never ran → no tab);
+    # the default tab is the agent the header counter measures; a tab
+    # click swaps the body; ×/Escape close it.
     context = {
         "task": "t1",
         "cost_usd": 0.5,
@@ -8573,7 +8574,7 @@ async def test_task_header_context_modal_opens_with_per_agent_tabs(
     assert dom["ctxModal"]["visible"] is True
     assert dom["ctxModal"]["title"] == "context · #t1"
     tabs = dom["ctxModal"]["tabs"]["children"]
-    assert [t["text"] for t in tabs] == ["development", "testing", "resolver"]
+    assert [t["text"] for t in tabs] == ["development", "testing"]
     # The default tab: the agent the header counter measures (tester).
     assert tabs[1]["class"] == "ctx-tab active"
     body_text = ctx_body_text(dom)
@@ -8631,6 +8632,68 @@ async def test_task_header_context_modal_opens_with_per_agent_tabs(
             ],
         )
         assert dom["ctxModal"]["visible"] is False
+
+
+@requires_node
+async def test_context_modal_without_any_transcript_shows_empty_note(
+    tmp_path: Path,
+) -> None:
+    # A task no agent has worked on yet: every tab is hidden (no data),
+    # the body degrades to an explicit empty note instead of a report.
+    context = {
+        "task": "t1",
+        "cost_usd": 0.0,
+        "agents": [
+            {
+                "agent": agent,
+                "label": label,
+                "model_key": None,
+                "message_count": 0,
+                "tool_calls": 0,
+                "compacted": False,
+                "requests": 0,
+                "usage": {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                },
+                "last_cache_read": 0,
+                "last_cache_write": 0,
+                "system": None,
+                "components": [],
+                "heaviest": [],
+            }
+            for agent, label in (
+                ("dev", "development"),
+                ("tester", "testing"),
+                ("resolver", "resolver"),
+            )
+        ],
+    }
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route("GET", r"^/tasks/t1/context$", json_=context),
+            route("GET", r"^/tasks/t1$", json_=task_detail_payload("t1", [])),
+            route("GET", r"^/tasks/t1/header$", json_=header_payload("queued")),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {
+                "frame": frame(
+                    "task_created", task="t1", title="T", kind="feature", origin="rest"
+                )
+            },
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"wait": 0},
+            {"click": "th-ctx"},
+            {"wait": 0},
+        ],
+    )
+    assert dom["ctxModal"]["visible"] is True
+    assert dom["ctxModal"]["tabs"]["children"] == []
+    assert "(no transcript yet)" in ctx_body_text(dom)
 
 
 @requires_node

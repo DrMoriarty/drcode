@@ -469,8 +469,10 @@
        form (title/type/parent/description/notes), the full goals
        registry tree (one row per goal: edit/done-undone/archive ops)
        and the goal editor (description/notes + done/undone toggle +
-       reparent/archive; the title is the row's display line — the
-       server's POST/PATCH /goals accept those).
+       reparent/archive + the up/down sibling reorder — the web
+       counterpart of the TUI goal tree's Ctrl+Up/Down, applied to the
+       flat list's order within ONE parent; the title is the row's
+       display line — the server's POST/PATCH /goals accept those).
        The SAME .modal-backdrop/.modal-box pattern as #principles-modal. -->
   <div id="goals-modal" hidden aria-label="goals">
     <div class="modal-backdrop" id="goals-backdrop"></div>
@@ -501,6 +503,8 @@
         <div class="dep-add-row">
           <select id="goal-edit-parent" aria-label="goal parent"></select>
           <button id="goal-reparent" type="button">move under</button>
+          <button id="goal-move-up" type="button" aria-label="move goal up">↑</button>
+          <button id="goal-move-down" type="button" aria-label="move goal down">↓</button>
           <button id="goal-done" type="button">done</button>
           <button id="goal-archive" type="button">archive</button>
         </div>

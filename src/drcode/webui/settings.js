@@ -92,8 +92,9 @@
  *   saveModels(state, rest)          — the PUT (validated draft)
  *   addSkill / removeSkill           — the skills_enabled editor
  *   startGoalEdit / saveGoalEdit /   — the goal editor + create +
- *   reparentGoal / archiveGoal /       reparent / archive (PATCHes)
- *   createGoal / cancelGoalEdit
+ *   reparentGoal / moveGoal /         reparent / sibling reorder /
+ *   archiveGoal / createGoal /        archive (PATCHes)
+ *   cancelGoalEdit
  *   openGoalsModal / closeGoalsModal — the standalone goals window
  *                                      (the sidebar's Goals section
  *                                      entries; the ONLY goals surface
@@ -767,6 +768,32 @@
       });
       toast(state, "information", "goal moved",
         "#" + goalId + (parentId ? " → #" + parentId : " → top level"));
+      await loadGoals(state, rest);
+      return goal;
+    } catch (e) {
+      toast(state, "error", "move failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "goal-patch:" + goalId);
+    }
+  }
+
+  async function moveGoal(state, rest, goalId, up) {
+    /* The sibling reorder (the TUI goal tree's Ctrl+Up/Down): a PATCH
+     * {move: "up"|"down"} — the server's GoalStore.move swaps the goal
+     * with its NEIGHBOR within the same parent group (past-the-end is a
+     * server-side no-op) and the refetched registry re-renders the
+     * modal's flat list in the new order. Reparenting stays the parent
+     * selector's job — move and parent_id are mutually exclusive at the
+     * API, so a reorder body NEVER carries a parent_id. */
+    if (!goalId || !rest) { return null; }
+    if (!opClaim(state, "goal-patch:" + goalId)) { return null; }
+    try {
+      var goal = await rest("PATCH", "/goals/" + goalId, {
+        move: up ? "up" : "down",
+      });
+      toast(state, "information", up ? "goal moved up" : "goal moved down",
+        "#" + goalId);
       await loadGoals(state, rest);
       return goal;
     } catch (e) {
@@ -1572,6 +1599,15 @@
     staticBtn("goal-done", function () {
       if (s.editingGoal) { toggleGoalDone(state, rest, s.editingGoal); }
     });
+    // The editor's sibling reorder (the TUI goal tree's Ctrl+Up/Down
+    // counterpart): the same op the row-less editor drives for the
+    // goal it holds — {move: up/down}, never a reparent.
+    staticBtn("goal-move-up", function () {
+      if (s.editingGoal) { moveGoal(state, rest, s.editingGoal, true); }
+    });
+    staticBtn("goal-move-down", function () {
+      if (s.editingGoal) { moveGoal(state, rest, s.editingGoal, false); }
+    });
     // The goals window's own dismissers (the ctx-modal discipline):
     // × and the backdrop close WITHOUT saving (an in-progress edit is
     // discarded — the same semantics as the settings modal's Escape).
@@ -1642,6 +1678,7 @@
     cancelGoalEdit: cancelGoalEdit,
     saveGoalEdit: saveGoalEdit,
     reparentGoal: reparentGoal,
+    moveGoal: moveGoal,
     archiveGoal: archiveGoal,
     toggleGoalDone: toggleGoalDone,
     createGoal: createGoal,

@@ -1548,6 +1548,8 @@ const els = {
   "goal-edit-notes": Object.assign(new El("textarea"), { value: "" }),
   "goal-edit-parent": Object.assign(new El("select"), { value: "" }),
   "goal-reparent": new El("button"),
+  "goal-move-up": new El("button"),
+  "goal-move-down": new El("button"),
   "goal-done": new El("button"),
   "goal-archive": new El("button"),
   "goal-save": new El("button"),
@@ -8705,6 +8707,73 @@ async def test_goal_editor_done_button_mirrors_status(tmp_path: Path) -> None:
 
 
 @requires_node
+async def test_goal_move_buttons_patch_sibling_reorder(tmp_path: Path) -> None:
+    """The editor's up/down buttons are the web counterpart of the TUI
+    goal tree's Ctrl+Up/Down: a PATCH {move: "up"|"down"} — the sibling
+    reorder WITHIN one parent. The body never carries a parent_id (the
+    API's mutual exclusion: reparent stays the parent selector's job),
+    and the refetched registry re-renders the modal's flat list in the
+    new sibling order (the same tree GET /goals serves)."""
+    tree = [goal_payload("g1"), goal_payload("g3", "Beta")]
+    moved = [goal_payload("g3", "Beta"), goal_payload("g1")]
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"clickIn": {"id": "goals-modal-list", "op": "goal-edit"}},
+            {"click": "goal-move-up"},
+            {"click": "goal-move-down"},
+        ],
+        # The refetches read the server's post-move truth: request #1 is
+        # the open's reseed (original order), #3 and #5 land after the
+        # up/down PATCHes (the moved sibling order) — the PATCHes are
+        # the even counts in between.
+        routes=[
+            route("GET", r"^/settings/models$", json_=models_payload()),
+            route("GET", r"^/principles$", json_={"principles": []}),
+            route("GET", r"^/settings$", json_=settings_payload()),
+            route("GET", r"^/goals$", nth=1, json_={"goals": tree}),
+            route("GET", r"^/goals$", nth=3, json_={"goals": moved}),
+            route("GET", r"^/goals$", nth=5, json_={"goals": moved}),
+            route("PATCH", r"^/goals/g1$", json_=goal_payload("g1")),
+        ],
+    )
+    patches = calls_to(dom, "PATCH", r"^/goals/g1$")
+    assert [p["body"] for p in patches] == [{"move": "up"}, {"move": "down"}]
+    # Neither body carries a parent_id — the buttons never reparent.
+    for p in patches:
+        assert "parent_id" not in p["body"]
+    # The registry is refetched after each reorder (the display tree is
+    # the source the rows render from) and the final rows carry the
+    # server's post-move sibling order — the flat list reordered within
+    # the one parent, #g3 now ahead of #g1.
+    assert len(calls_to(dom, "GET", r"^/goals$")) == 3
+    rows = dom["settings"]["goals"]["children"]
+    assert rows[0]["children"][0]["text"].startswith("#g3")
+    assert rows[1]["children"][0]["text"].startswith("#g1")
+
+
+@requires_node
+async def test_goal_move_buttons_without_a_selection_send_nothing(
+    tmp_path: Path,
+) -> None:
+    """No goal opened in the editor — the up/down buttons are inert (the
+    TUI binding's gate: the reorder applies to the SELECTED goal)."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"click": "goal-move-up"},
+            {"click": "goal-move-down"},
+        ],
+        routes=settings_routes(),
+    )
+    assert not calls_to(dom, "PATCH", r"^/goals/")
+
+
+@requires_node
 async def test_principles_window_opens_from_sidebar_utility_row(
     tmp_path: Path,
 ) -> None:
@@ -9250,6 +9319,7 @@ async def test_settings_js_served(client: TestClient) -> None:
         "applySettingsFrame",
         "applyGoalsFrame",
         "applyPrinciplesFrame",
+        "moveGoal",
         "settings_changed",
         "goals_changed",
         "principles_changed",
@@ -9317,6 +9387,8 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         # no settings-tab markup for either)
         'id="goal-new-title"',
         'id="goal-editor"',
+        'id="goal-move-up"',
+        'id="goal-move-down"',
         # the standalone goals window (the sidebar's Goals section
         # modal — the shared chrome + create form + tree + editor)
         'id="goals-modal"',

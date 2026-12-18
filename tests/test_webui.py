@@ -1372,7 +1372,6 @@ const els = {
   // the header's deps-column toggle (the session-scoped hide of
   // #task-deps; the click handler flips state.depsHidden)
   "deps-toggle": new El("button"),
-  "settings-refresh": new El("button"),
   "settings-close": new El("button"),
   "tab-project": new El("button"),
   "tab-agents": new El("button"),
@@ -1461,6 +1460,9 @@ const SETTINGS_REMOVED_IDS = [
   "prin-editor", "prin-edit-body", "prin-edit-status", "prin-save",
   "prin-edit-cancel",
   "tab-goals", "settings-tab-goals", "settings-goals",
+  // the header's refresh button (removed — openSettings reloads
+  // /settings, /settings/models and /goals on every open anyway)
+  "settings-refresh",
 ];
 const SETTINGS_FIELD_IDS = [
   "set-completed_retention", "set-verification", "set-gp-tester",
@@ -8008,7 +8010,6 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'aria-modal="true"',
         'aria-labelledby="settings-title"',
         'id="settings-open"',
-        'id="settings-refresh"',
         'id="settings-close"',
         'id="tab-project"',
         'id="tab-agents"',
@@ -8067,6 +8068,9 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'id="tab-goals"',
         'id="settings-tab-goals"',
         'id="settings-goals"',
+        # the header's refresh button (removed — openSettings reloads
+        # /settings, /settings/models and /goals on every open anyway)
+        'id="settings-refresh"',
     ):
         assert gone not in body, gone
 

@@ -2094,7 +2094,6 @@ body.drc-strip-live #app {
   margin-right: auto;
 }
 
-#settings-refresh,
 #settings-close,
 #settings-open,
 #deps-toggle {
@@ -2108,7 +2107,6 @@ body.drc-strip-live #app {
   cursor: pointer;
 }
 
-#settings-refresh:hover { color: var(--text); border-color: var(--accent); }
 #settings-close:hover { color: var(--text); border-color: var(--error); }
 #settings-open:hover,
 #deps-toggle:hover { color: var(--text); border-color: var(--accent); }

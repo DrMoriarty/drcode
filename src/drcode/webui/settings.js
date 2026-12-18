@@ -1314,11 +1314,6 @@
         closeSettings(state);
       });
     }
-    staticBtn("settings-refresh", function () {
-      loadSettings(state, rest);
-      loadModels(state, rest);
-    });
-
     // The three settings tabs' save buttons.
     staticBtn("settings-save-project", function () {
       saveSettingsTab(state, rest, "project");

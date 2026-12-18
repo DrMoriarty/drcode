@@ -186,13 +186,16 @@
         <textarea id="task-text" rows="5" placeholder="Describe a task…" aria-label="new task text"></textarea>
         <div class="form-row">
           <input id="task-title" placeholder="title (optional)" aria-label="new task title">
+          <!-- The kind select mirrors the TUI's new-task form
+               (actions_forms.py: research→feature→bug cycle): only the
+               three user-facing kinds. The internal kinds (idea/goal/
+               milestone) stay server-side (goal creation, the agent's
+               service tasks) and are NOT offered here — the #th-kind
+               re-type picker below is a separate, untouched surface. -->
           <select id="task-kind" aria-label="new task kind">
-            <option value="feature">feature</option>
             <option value="bug">bug</option>
+            <option value="feature">feature</option>
             <option value="research">research</option>
-            <option value="idea">idea</option>
-            <option value="goal">goal</option>
-            <option value="milestone">milestone</option>
           </select>
           <!-- The create-on-hold toggle (the TUI's Ctrl+H parity,
                action_submit_new_task_hold): when checked the POST /tasks

@@ -565,6 +565,37 @@ async def test_index_carries_the_create_panel_in_the_main_area(
     assert main_col_start < panel_start < main_col_end
 
 
+async def test_create_form_kind_select_offers_only_the_tui_kinds(
+    client: TestClient,
+) -> None:
+    # The #task-kind selector of the create form mirrors the TUI's
+    # new-task kind cycle (actions_forms.py): exactly bug / feature /
+    # research. The internal kinds (idea / goal / milestone) stay
+    # server-side (goal creation, the agent's service tasks) and are
+    # NOT offered at creation; the #task-retype-kind picker is a
+    # separate surface and keeps its own option set.
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    select = re.search(r'<select id="task-kind".*?</select>', body, re.DOTALL)
+    assert select is not None
+    options = re.findall(r'<option value="([a-z]+)">', select.group(0))
+    assert options == ["bug", "feature", "research"]
+
+
+async def test_create_task_accepts_every_form_kind(client: TestClient) -> None:
+    # Submitting the create form with each of the three kinds the web
+    # form offers is accepted by the server (POST /tasks, 201) and the
+    # task is born with that kind.
+    for kind in ("bug", "feature", "research"):
+        resp = await client.post(
+            "/tasks", json={"text": f"a {kind} task", "kind": kind}, headers=AUTH
+        )
+        assert resp.status == 201, kind
+        summary = (await resp.json())["task"]
+        assert summary["kind"] == kind, kind
+
+
 async def test_index_deps_editor_lives_in_the_main_area(client: TestClient) -> None:
     # The selected task's dependency editor lives IN the task header
     # strip (#th-deps, before the right-pinned #th-ctx): the chips list

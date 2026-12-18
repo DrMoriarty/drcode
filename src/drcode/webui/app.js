@@ -2301,18 +2301,19 @@
        * the display tree (title + type/status badges, depth-classes
        * for the nesting indentation). No op buttons — editing lives
        * on the settings screen; the row carries a `goal-open` action
-       * the wiring routes there. An EMPTY registry hides the whole
-       * section (the .empty class — no "(no goals)" placeholder row),
-       * the collapsed state comes from the session-scoped
-       * state.catsCollapsed. Same minimal element surface as every
-       * other renderer here.
+       * the wiring routes there. The section is NEVER hidden (the
+       * TUI's never-hidden GOALS block — sidebar_view.py): an EMPTY
+       * registry keeps the head + the "+ add goal" row visible, so
+       * the first goal is creatable from the sidebar; the collapsed
+       * state comes from the session-scoped state.catsCollapsed.
        *
        * Under the tree — the TUI-parity utility rows (the
        * sidebar_view's "→ all goals…" / "+ add goal" pair): "all
        * goals" routes to the settings screen's goals tab (the full
        * registry list), "add goal" opens the same tab focused on the
        * creation form. The tree rows render first, exactly as
-       * before. */
+       * before; "→ all goals…" is gated on a non-empty tree (the
+       * TUI gates it on the registry), "+ add goal" renders ALWAYS. */
       if (!goalsEl) { return; }
       while (goalsEl.children.length) {
         goalsEl.removeChild(goalsEl.children[goalsEl.children.length - 1]);
@@ -2320,8 +2321,7 @@
       var rows = goalRows(state.goals, 0, []);
       var collapsed = !!state.catsCollapsed.goals;
       if (goalsSectionEl) {
-        goalsSectionEl.className =
-          (rows.length ? "" : "empty") + (collapsed ? " collapsed" : "");
+        goalsSectionEl.className = collapsed ? "collapsed" : "";
       }
       syncCatHead(goalsHeadEl, collapsed);
       rows.forEach(function (row) {
@@ -2335,17 +2335,18 @@
         goalsEl.appendChild(li);
       });
       // The utility rows sit under the tree (the TUI layout: both are
-      // members of the expanded section, below the goal lines) and show
-      // only WITH the tree: an empty registry hides the whole section
-      // (the .empty class above — no placeholder rows), so the rows
-      // would dangle invisibly in the DOM; the TUI gates "→ all
-      // goals…" on a non-empty registry the same way.
+      // members of the expanded section, below the goal lines).
+      // "→ all goals…" is gated on a non-empty tree exactly like the
+      // TUI (sidebar_view gates it on the registry); "+ add goal"
+      // renders ALWAYS — otherwise the first goal would be
+      // uncreatable from the sidebar (the GoalScreen would be
+      // unreachable with an empty registry).
       if (rows.length) {
         goalsEl.appendChild(
           goalUtilRow("goal-util goal-open-row", "→ all goals…", "goal-open"));
-        goalsEl.appendChild(
-          goalUtilRow("goal-util goal-add-row", "+ add goal", "goal-add"));
       }
+      goalsEl.appendChild(
+        goalUtilRow("goal-util goal-add-row", "+ add goal", "goal-add"));
     }
 
     function renderPrinciples(state) {

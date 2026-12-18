@@ -1196,13 +1196,14 @@ const els = {
   tasks: new El("div"),
   // the sidebar's read-only «Goals» section (the goal display tree)
   goals: new El("ul"),
-  // the «Goals» section shell + head (renderGoals syncs the empty /
-  // collapsed classes and the head chevron) and the «Principles»
+  // the «Goals» section shell + head (renderGoals syncs the
+  // collapsed class and the head chevron) and the «Principles»
   // section (the read-only registry listing). The heads carry the
   // chevron + title spans of the served markup (index.html); the
-  // sections start .empty, exactly like the page (renderGoals /
-  // renderPrinciples recompute the class from the data).
-  "goals-section": Object.assign(new El("section"), { _cls: "empty" }),
+  // principles section starts .empty like the page, the GOALS one
+  // never hides (renderGoals / renderPrinciples recompute the class
+  // from the data).
+  "goals-section": Object.assign(new El("section"), { _cls: "" }),
   "goals-head": makeHead("Goals"),
   "principles-section": Object.assign(new El("section"), { _cls: "empty" }),
   "principles-head": makeHead("Principles"),
@@ -6995,16 +6996,22 @@ async def test_sidebar_goal_utility_rows_route_like_tui(tmp_path: Path) -> None:
 
 @requires_node
 async def test_sidebar_goals_empty_state_and_failed_fetch(tmp_path: Path) -> None:
-    """An empty registry hides the whole «Goals» section (an empty
-    category is absent — no placeholder row); a failed GET /goals
+    """An empty registry keeps the «Goals» section VISIBLE (the TUI's
+    never-hidden GOALS block): the head + exactly one utility row
+    ("+ add goal" — the first goal must be creatable from the
+    sidebar), no tree rows, no "→ all goals…"; a failed GET /goals
     degrades into an error toast, the section stays empty."""
     dom = run_webui(
         tmp_path,
         ops=[{"op": "wireForms"}, {"op": "loadSidebarGoals"}],
         routes=[route("GET", r"^/goals$", json_={"goals": []})],
     )
-    assert dom["goals"]["children"] == []
-    assert "empty" in dom["sideSections"]["goals"].split()
+    rows = dom["goals"]["children"]
+    assert len(rows) == 1
+    assert rows[0]["class"] == "goal-util goal-add-row"
+    assert rows[0]["children"][0]["text"] == "+ add goal"
+    assert rows[0]["action"] == {"op": "goal-add"}
+    assert "empty" not in dom["sideSections"]["goals"].split()
 
     dom = run_webui(
         tmp_path,
@@ -7013,6 +7020,23 @@ async def test_sidebar_goals_empty_state_and_failed_fetch(tmp_path: Path) -> Non
     )
     assert dom["goals"]["children"] == []
     assert dom["toasts"][0]["children"][0]["text"] == "goals"
+
+    # the empty-registry "add goal" row is WORKING: the click opens the
+    # settings screen's goals tab, focused on the creation form (the
+    # TUI's add mode — the first goal is creatable from the sidebar).
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "loadSidebarGoals"}},
+            {"clickIn": {"id": "goals", "op": "goal-add"}},
+        ],
+        routes=settings_routes(goals=[]),
+    )
+    assert dom["settings"]["visible"] is True
+    assert dom["settings"]["tabs"]["goals"]["paneVisible"] is True
+    assert dom["active"]["tag"] == "INPUT"
+    assert dom["active"]["text"] == ""
 
 
 @requires_node

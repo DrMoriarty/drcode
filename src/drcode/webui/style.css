@@ -659,7 +659,9 @@ body.drc-strip-live #app {
 .collapsed .cat-list { display: none; }
 
 /* An EMPTY category is hidden entirely (no header, no rows) —
- * renderers stamp .empty on the section shell. */
+ * renderers stamp .empty on the section shell. The «Goals» section
+ * is EXEMPT (the TUI's never-hidden GOALS block): the head and the
+ * "+ add goal" row stay visible on an empty registry. */
 .empty { display: none; }
 
 #goals-section {

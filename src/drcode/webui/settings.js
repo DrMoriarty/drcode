@@ -13,6 +13,19 @@
  *   PUT   /settings/models       — the TUI-dialog Apply shape: every
  *                                  group present in the body REPLACES
  *                                  its stored counterpart
+ *   GET/PUT /settings/providers  — the user-level provider catalog
+ *                                  (~/.config/drcode/models.json), the
+ *                                  WHOLESALE save (api_key masked; the
+ *                                  "***" sentinel keeps the stored key)
+ *   POST /settings/providers/check        — the connection probe over
+ *                                  the DRAFT values (no save needed)
+ *   POST /settings/providers/fetch-models — the /models auto-discovery
+ *                                  over the DRAFT values (merged
+ *                                  client-side: fresh ids appended,
+ *                                  hand edits and prices preserved)
+ *   GET/PUT /settings/chains     — the per-role ordered fallback chains
+ *                                  (at most 3 references per role, no
+ *                                  subagent chain)
  *   GET/POST /goals, PATCH /goals/{id}      — the goals registry
  *   GET /principles, PATCH /principles/{id} — the principles registry
  *
@@ -53,6 +66,13 @@
  *     "named:provider/model" strings + full custom entries with the
  *     masked key) and saves with one PUT carrying every group — the
  *     exact draft shape the TUI dialog applies;
+ *   - the models tab also hosts the user-level provider catalog and
+ *     the fallback chains (the TUI catalog / chains screens' web
+ *     counterparts): the catalog is one draft list saved WHOLESALE by
+ *     the common footer, the chains are one draft map (role → ordered
+ *     refs) saved in one PUT; check / fetch act on the draft values
+ *     without saving; a masked api_key ("***") is echoed back as the
+ *     sentinel and the server keeps the stored plaintext key.
  *   - the goal/principle editors are one static block each, seeded on
  *     open (state.settings.goalDraft / prinDraft) and diffed on save.
  *
@@ -156,6 +176,10 @@
   var SKILL_ROLES = ["coder", "researcher", "tester"];
   var EFFORTS = ["minimal", "low", "medium", "high", "off"];
   var GOAL_TYPES = ["idea", "goal", "milestone"];
+  /* The fallback-chain roles (the TUI AgentChainsScreen's CHAIN_ROLES —
+   * the server's providers.py owns the definition; no subagent chain) */
+  var CHAIN_ROLES = ["coding", "research", "tester", "compaction", "resolver"];
+  var CHAIN_MAX = 3;
 
   /* The three ProjectSettings tabs: id → draft key (dotted for the
    * nested git_policy), kind → the value codec. Two-valued enum fields
@@ -350,6 +374,40 @@
     return false;
   }
 
+  function provFieldChanged(state, node) {
+    /* The catalog section's per-field comparison against the pBase
+     * snapshot: one provider field (fname → key) or one model-entry
+     * field (fmodel set). A provider/model with no base counterpart
+     * (freshly added) is dirty by definition. */
+    var s = state.settings;
+    if (!s.pDraft || !s.pBase) { return false; }
+    var cur = s.pDraft[node.fprov];
+    var base = s.pBase[node.fprov];
+    if (!cur) { return false; }
+    if (!base) { return true; }
+    if (node.fmodel !== undefined) {
+      var cm = (cur.models || [])[node.fmodel];
+      var bm = (base.models || [])[node.fmodel];
+      if (!cm || !bm) { return true; }
+      var key = node.fname === "pmid" ? "id"
+        : node.fname === "pmctx" ? "max_context_tokens"
+        : node.fname === "pmpct" ? "compaction_threshold"
+        : node.fname === "pmeff" ? "reasoning_effort"
+        : node.fname === "pmfav" ? "favorite" : null;
+      if (!key) { return false; }
+      return String(cm[key] == null ? "" : cm[key])
+        !== String(bm[key] == null ? "" : bm[key]);
+    }
+    var pkey = node.fname === "pname" ? "name"
+      : node.fname === "purl" ? "base_url"
+      : node.fname === "pkey" ? "api_key"
+      : node.fname === "phealth" ? "health_check_url"
+      : node.fname === "ppar" ? "max_parallel_requests" : null;
+    if (!pkey) { return false; }
+    return String(cur[pkey] == null ? "" : cur[pkey])
+      !== String(base[pkey] == null ? "" : base[pkey]);
+  }
+
   // -- state ---------------------------------------------------------------------
 
   function initSettingsState(state) {
@@ -366,6 +424,13 @@
       skills: {},            // skills_enabled working copy
       skillsBase: {},
       mDraft: null,          // the models tab's editable draft
+      pDraft: null,          // the provider catalog's editable draft
+      pBase: null,           // its seed (the masked dump, deep-copied)
+      chains: null,          // the chains draft {role: ["p/m", …]}
+      chainsBase: null,      // its seed
+      provStatus: null,      // the last check/fetch status line
+      provWarning: null,     // the store's load warning (corrupt file)
+      provReq: 0,            // the catalog/chains loads' ordinal
       editingGoal: null,     // the goal open in the static editor
       goalDraft: null,
       editingPrinciple: null,
@@ -438,7 +503,9 @@
     state.dom.renderSettings(state);
     var chain = Promise.resolve(null);
     chain = chain.then(function () { return loadSettings(state, rest); });
-    return chain.then(function () { return loadModels(state, rest); });
+    chain = chain.then(function () { return loadModels(state, rest); });
+    chain = chain.then(function () { return loadCatalog(state, rest); });
+    return chain;
   }
 
   function closeSettings(state) {
@@ -596,6 +663,8 @@
       return { tab: tab, patch: buildPatch(state, tab) };
     });
     var putModels = modelsDraftDiffers(state);
+    var putProviders = providersDraftDiffers(state);
+    var putChains = chainsDraftDiffers(state);
     for (var i = 0; i < staged.length; i++) {
       var item = staged[i];
       if (!Object.keys(item.patch).length) { continue; }
@@ -603,6 +672,8 @@
       if (!dump) { return; }
     }
     if (putModels && !(await saveModels(state, rest))) { return; }
+    if (putProviders && !(await saveProviders(state, rest))) { return; }
+    if (putChains && !(await saveChains(state, rest))) { return; }
     if (close) { closeSettings(state); }
   }
 
@@ -709,6 +780,296 @@
     } finally {
       opRelease(state, "models-save");
     }
+  }
+
+  // -- the provider catalog + fallback chains (the webui models tab's
+  //    second and third sections; the TUI ModelCatalogScreen /
+  //    AgentChainsScreen counterparts) ---------------------------------
+
+  function seedCatalogDrafts(state, provDump, chainsDump) {
+    var s = state.settings;
+    if (provDump) {
+      s.pDraft = copy(provDump.providers || []);
+      s.pBase = copy(provDump.providers || []);
+      s.provWarning = provDump.warning || null;
+    }
+    if (chainsDump) {
+      var chains = {};
+      CHAIN_ROLES.forEach(function (role) {
+        chains[role] = copy((chainsDump.chains || {})[role] || []);
+      });
+      s.chains = chains;
+      s.chainsBase = copy(chains);
+    }
+  }
+
+  async function loadCatalog(state, rest) {
+    /* The two reads behind the catalog + chains sections (one ordinal
+     * for the pair — they load together or not at all). */
+    if (!rest) { return null; }
+    if (!opClaim(state, "catalog-load")) { return null; }
+    var req = state.settings.provReq = (state.settings.provReq || 0) + 1;
+    try {
+      var prov = await rest("GET", "/settings/providers", null);
+      var chains = await rest("GET", "/settings/chains", null);
+      if (state.settings.provReq !== req || state.view !== "settings") { return null; }
+      seedCatalogDrafts(state, prov, chains);
+      state.dom.renderSettings(state);
+      return prov;
+    } catch (e) {
+      toast(state, "error", "catalog failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "catalog-load");
+    }
+  }
+
+  function providersDraftDiffers(state) {
+    var s = state.settings;
+    return !!s.pDraft && !eq(s.pDraft, s.pBase);
+  }
+
+  function chainsDraftDiffers(state) {
+    var s = state.settings;
+    return !!s.chains && !eq(s.chains, s.chainsBase);
+  }
+
+  function providersPutBody(state) {
+    /* The catalog draft → the PUT body: the WHOLE list travels (the
+     * TUI catalog screen's save). A provider without name or base_url
+     * is refused client-side (the server would 400) — null = abort.
+     * The masked api_key travels AS the sentinel: the server resolves
+     * "***" to the STORED key of the same-named provider. */
+    var s = state.settings;
+    var bad = null;
+    var providers = (s.pDraft || []).map(function (p) {
+      var name = String(p.name || "").trim();
+      var url = String(p.base_url || "").trim();
+      if (!name || !url) { bad = name || "(unnamed)"; }
+      var models = (p.models || []).filter(function (m) {
+        return String(m.id || "").trim();
+      }).map(function (m) {
+        /* The typed draft fields are coerced back into the shapes the
+         * server's pydantic validators accept: an unparsable context
+         * size falls back to the ModelEntry default, an empty compact %
+         * / effort is the explicit "inherit" (null), the favorite is
+         * clamped into its 0..3 tier scale. */
+        var out = copy(m);
+        var ctx = parseInt(m.max_context_tokens, 10);
+        out.max_context_tokens = isNaN(ctx) || ctx <= 0 ? 200000 : ctx;
+        out.compaction_threshold =
+          m.compaction_threshold === "" || m.compaction_threshold == null
+            ? null
+            : (parseInt(m.compaction_threshold, 10) || null);
+        out.reasoning_effort = m.reasoning_effort || null;
+        var fav = parseInt(m.favorite, 10);
+        out.favorite = isNaN(fav) ? 0 : (fav < 0 ? 0 : fav > 3 ? 3 : fav);
+        return out;
+      });
+      return {
+        name: name,
+        base_url: url,
+        api_key: p.api_key || "",
+        health_check_url: p.health_check_url || "",
+        max_parallel_requests:
+          parseInt(p.max_parallel_requests, 10) || 0,
+        models: models,
+      };
+    });
+    if (bad) {
+      toast(state, "error", "invalid provider",
+        bad + ": a provider needs name and base_url");
+      return null;
+    }
+    return { providers: providers };
+  }
+
+  async function saveProviders(state, rest) {
+    if (!rest || !state.settings.pDraft) { return null; }
+    var body = providersPutBody(state);
+    if (!body) { return null; }
+    if (!opClaim(state, "providers-save")) { return null; }
+    try {
+      var dump = await rest("PUT", "/settings/providers", body);
+      if (dump) {
+        seedCatalogDrafts(state, dump, null);
+        state.settings.provStatus = null;
+      }
+      toast(state, "information", "catalog saved", "");
+      state.dom.renderSettings(state);
+      return dump;
+    } catch (e) {
+      toast(state, "error", "catalog save failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "providers-save");
+    }
+  }
+
+  async function saveChains(state, rest) {
+    if (!rest || !state.settings.chains) { return null; }
+    if (!opClaim(state, "chains-save")) { return null; }
+    try {
+      var dump = await rest("PUT", "/settings/chains", {
+        chains: copy(state.settings.chains),
+      });
+      if (dump) { seedCatalogDrafts(state, null, dump); }
+      toast(state, "information", "chains saved", "");
+      state.dom.renderSettings(state);
+      return dump;
+    } catch (e) {
+      toast(state, "error", "chains save failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "chains-save");
+    }
+  }
+
+  function addProvider(state, name) {
+    var n = String(name || "").trim();
+    var s = state.settings;
+    if (!n) { return state; }
+    if (!s.pDraft) { return state; }
+    if (s.pDraft.some(function (p) { return p.name === n; })) {
+      toast(state, "error", "duplicate provider", n);
+      return state;
+    }
+    s.pDraft.push({
+      name: n, base_url: "", api_key: "", health_check_url: "",
+      max_parallel_requests: 0, models: [],
+    });
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  function removeProvider(state, pi) {
+    var s = state.settings;
+    if (!s.pDraft || !s.pDraft[pi]) { return state; }
+    s.pDraft.splice(pi, 1);
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  function addProviderModel(state, pi, modelId) {
+    var id = String(modelId || "").trim();
+    var p = state.settings.pDraft && state.settings.pDraft[pi];
+    if (!p || !id) { return state; }
+    if ((p.models || []).some(function (m) { return m.id === id; })) {
+      toast(state, "error", "duplicate model", p.name + "/" + id);
+      return state;
+    }
+    p.models.push({ id: id, max_context_tokens: 200000 });
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  function removeProviderModel(state, pi, mi) {
+    var p = state.settings.pDraft && state.settings.pDraft[pi];
+    if (!p || !p.models[mi]) { return state; }
+    p.models.splice(mi, 1);
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  async function checkProvider(state, rest, pi) {
+    /* The connection probe over the DRAFT values (no save): the web
+     * counterpart of the TUI's Check connection — with a model id the
+     * endpoint ladder runs, without one the /models reachability. */
+    var p = state.settings.pDraft && state.settings.pDraft[pi];
+    if (!p || !rest) { return null; }
+    var body = {
+      name: p.name || "",
+      base_url: p.base_url || "",
+      api_key: p.api_key || "",
+      health_check_url: p.health_check_url || "",
+    };
+    var model = (p.models || []).map(function (m) { return m.id; })
+      .filter(function (id) { return !!String(id || "").trim(); })[0];
+    if (model) { body.model = model; }
+    if (!opClaim(state, "prov-check")) { return null; }
+    try {
+      var res = await rest("POST", "/settings/providers/check", body);
+      state.settings.provStatus = res && res.ok
+        ? "✓ connection ok" +
+          (res.checked_url ? " (via " + res.checked_url + ")" : "") +
+          (res.models != null ? " — " + res.models + " models available" : "")
+        : "✗ connection failed: " + ((res && res.detail) || "unknown");
+    } catch (e) {
+      state.settings.provStatus = "✗ connection failed: " + (e.message || String(e));
+    } finally {
+      opRelease(state, "prov-check");
+    }
+    state.dom.renderSettings(state);
+    return state.settings.provStatus;
+  }
+
+  async function fetchProviderModels(state, rest, pi) {
+    /* The /models auto-discovery over the DRAFT values: the fetched
+     * list is merged into the draft — fresh ids appended, existing
+     * entries NEVER replaced except the price fields (a gateway that
+     * reports a price overwrites; a fetched None keeps the stored one)
+     * — the exact merge semantics of the TUI's Fetch models button. */
+    var p = state.settings.pDraft && state.settings.pDraft[pi];
+    if (!p || !rest) { return null; }
+    var body = {
+      name: p.name || "",
+      base_url: p.base_url || "",
+      api_key: p.api_key || "",
+    };
+    if (!opClaim(state, "prov-fetch")) { return null; }
+    try {
+      var res = await rest("POST", "/settings/providers/fetch-models", body);
+      var entries = (res && res.models) || [];
+      var fresh = 0;
+      entries.forEach(function (entry) {
+        var existing = (p.models || []).filter(function (m) {
+          return m.id === entry.id;
+        })[0];
+        if (!existing) {
+          p.models.push(entry);
+          fresh += 1;
+          return;
+        }
+        ["price_prompt", "price_completion", "price_cache_read"]
+          .forEach(function (field) {
+            if (entry[field] !== null && entry[field] !== undefined) {
+              existing[field] = entry[field];
+            }
+          });
+      });
+      state.settings.provStatus =
+        "✓ fetched " + entries.length + " models (" + fresh + " new)";
+    } catch (e) {
+      state.settings.provStatus = "✗ fetch failed: " + (e.message || String(e));
+    } finally {
+      opRelease(state, "prov-fetch");
+    }
+    state.dom.renderSettings(state);
+    return state.settings.provStatus;
+  }
+
+  function addChainRef(state, role, ref) {
+    var s = state.settings;
+    if (!s.chains || !ref) { return state; }
+    var list = s.chains[role] || [];
+    if (list.length >= CHAIN_MAX) {
+      toast(state, "error", "the " + role + " chain is full",
+        "at most " + CHAIN_MAX + " models per role");
+      return state;
+    }
+    if (list.indexOf(ref) >= 0) { return state; }
+    s.chains[role] = list.concat([ref]);
+    state.dom.renderSettings(state);
+    return state;
+  }
+
+  function removeChainRef(state, role, index) {
+    var s = state.settings;
+    var list = s.chains && s.chains[role];
+    if (!list || index < 0 || index >= list.length) { return state; }
+    s.chains[role] = list.slice(0, index).concat(list.slice(index + 1));
+    state.dom.renderSettings(state);
+    return state;
   }
 
   // -- the skills_enabled editor -------------------------------------------------------
@@ -1057,6 +1418,18 @@
       var mUntouched = !!s.mDraft && !!s.mBase && eq(s.mDraft, s.mBase);
       if (mUntouched) { seedModelsDraft(state, frame.models); }
     }
+    if (frame.providers) {
+      /* A providers PUT (this or another client) — re-seeded only while
+       * the catalog draft is untouched (mid-edit typing wins). */
+      var pUntouched = !!s.pDraft && !!s.pBase && eq(s.pDraft, s.pBase);
+      if (pUntouched) { seedCatalogDrafts(state, { providers: frame.providers }, null); }
+    }
+    if (frame.chains) {
+      var cUntouched = !!s.chains && !!s.chainsBase && eq(s.chains, s.chainsBase);
+      if (cUntouched) {
+        seedCatalogDrafts(state, null, { chains: frame.chains });
+      }
+    }
     state.dom.renderSettings(state);
     return state;
   }
@@ -1089,6 +1462,32 @@
       var s = state.settings;
       if (!elNode.fname) { return; }
       if (elNode.fname === "skill") { return; } // chips carry no draft value
+      if (elNode.fprov !== undefined) {
+        // A dynamically rendered provider-catalog field (the models
+        // tab's catalog section): writes into the pDraft list.
+        var pd = s.pDraft && s.pDraft[elNode.fprov];
+        if (!pd) { return; }
+        var pf = elNode.fname;
+        if (pf === "pname") { pd.name = elNode.value; }
+        else if (pf === "purl") { pd.base_url = elNode.value; }
+        else if (pf === "pkey") { pd.api_key = elNode.value; }
+        else if (pf === "phealth") { pd.health_check_url = elNode.value; }
+        else if (pf === "ppar") { pd.max_parallel_requests = numDraft(elNode.value); }
+        else if (elNode.fmodel !== undefined) {
+          // A model-entry field of the provider.
+          var pm = pd.models && pd.models[elNode.fmodel];
+          if (!pm) { return; }
+          if (pf === "pmid") { pm.id = elNode.value; }
+          else if (pf === "pmctx") { pm.max_context_tokens = numDraft(elNode.value); }
+          else if (pf === "pmpct") {
+            pm.compaction_threshold = elNode.value === "" ? null : numDraft(elNode.value);
+          }
+          else if (pf === "pmeff") { pm.reasoning_effort = elNode.value || null; }
+          else if (pf === "pmfav") { pm.favorite = numDraft(elNode.value) || 0; }
+        }
+        setDirty(elNode, provFieldChanged(state, elNode));
+        return;
+      }
       if (elNode.frole !== undefined) {
         // A dynamically rendered models-tab field.
         var d = s.mDraft;
@@ -1168,6 +1567,8 @@
     var prinModalStatusEl = document.getElementById("prin-modal-status");
     var goalNewParentEl = document.getElementById("goal-new-parent");
     var splitEl = document.getElementById("set-split_giant_prompt");
+    var provEl = document.getElementById("settings-providers");
+    var chainsEl = document.getElementById("settings-chains");
 
     function fillStatic(state) {
       var s = state.settings;
@@ -1477,6 +1878,197 @@
       });
     }
 
+    function clearList(listEl) {
+      while (listEl.children.length) {
+        listEl.removeChild(listEl.children[listEl.children.length - 1]);
+      }
+    }
+
+    function renderProviders(state) {
+      /* The catalog section: one draft row per provider (the
+       * connection fields + the check / fetch / delete ops) with its
+       * model entries (id / context / compaction % / effort /
+       * favorite) and an add-model row. The masked key travels as the
+       * sentinel; the whole list saves wholesale from the footer. */
+      if (!provEl) { return; }
+      clearList(provEl);
+      var s = state.settings;
+      var statusEl = document.getElementById("settings-prov-status");
+      if (statusEl) {
+        statusEl.textContent = s.provStatus || s.provWarning || "";
+        statusEl.className = "set-hint" +
+          ((s.provStatus || "").indexOf("✗") === 0 || s.provWarning
+            ? " err" : "");
+      }
+      if (!s.pDraft) {
+        provEl.appendChild(el("li", "muted", "(catalog not loaded)"));
+        return;
+      }
+      if (!s.pDraft.length) {
+        provEl.appendChild(el("li", "muted", "(no providers yet)"));
+      }
+      s.pDraft.forEach(function (p, pi) {
+        var li = el("li", "prov-row");
+        var head = el("div", "prov-head");
+        var name = el("input", "prov-name");
+        name.id = "prov-" + pi + "-name";
+        name.fname = "pname"; name.fprov = pi;
+        name.value = p.name || ""; name.placeholder = "name";
+        bind(name, state);
+        setDirty(name, provFieldChanged(state, name));
+        head.appendChild(name);
+        var url = el("input", "prov-url");
+        url.id = "prov-" + pi + "-url";
+        url.fname = "purl"; url.fprov = pi;
+        url.value = p.base_url || ""; url.placeholder = "base_url";
+        bind(url, state);
+        setDirty(url, provFieldChanged(state, url));
+        head.appendChild(url);
+        var key = el("input", "prov-key");
+        key.id = "prov-" + pi + "-key";
+        key.fname = "pkey"; key.fprov = pi;
+        key.value = p.api_key || ""; key.placeholder = "api key";
+        bind(key, state);
+        setDirty(key, provFieldChanged(state, key));
+        head.appendChild(key);
+        var par = el("input", "prov-par");
+        par.id = "prov-" + pi + "-par";
+        par.fname = "ppar"; par.fprov = pi;
+        par.value = p.max_parallel_requests == null ? "" : String(p.max_parallel_requests);
+        par.placeholder = "0 = ∞";
+        bind(par, state);
+        setDirty(par, provFieldChanged(state, par));
+        head.appendChild(par);
+        var checkBtn = el("button", "set-goal-btn", "check");
+        checkBtn.action = { op: "prov-check", pi: pi };
+        head.appendChild(checkBtn);
+        var fetchBtn = el("button", "set-goal-btn", "fetch");
+        fetchBtn.action = { op: "prov-fetch", pi: pi };
+        head.appendChild(fetchBtn);
+        var delBtn = el("button", "skill-remove", "×");
+        delBtn.action = { op: "prov-del", pi: pi };
+        head.appendChild(delBtn);
+        li.appendChild(head);
+        var modelsUl = el("ul", "prov-models");
+        (p.models || []).forEach(function (m, mi) {
+          var mrow = el("li", "prov-model-row");
+          var idInp = el("input", "prov-model-id");
+          idInp.id = "prov-" + pi + "-model-" + mi + "-id";
+          idInp.fname = "pmid"; idInp.fprov = pi; idInp.fmodel = mi;
+          idInp.value = m.id || ""; idInp.placeholder = "model id";
+          bind(idInp, state);
+          setDirty(idInp, provFieldChanged(state, idInp));
+          mrow.appendChild(idInp);
+          var ctxInp = el("input", "prov-model-ctx");
+          ctxInp.id = "prov-" + pi + "-model-" + mi + "-ctx";
+          ctxInp.fname = "pmctx"; ctxInp.fprov = pi; ctxInp.fmodel = mi;
+          ctxInp.value = m.max_context_tokens == null ? "" : String(m.max_context_tokens);
+          ctxInp.placeholder = "context";
+          bind(ctxInp, state);
+          setDirty(ctxInp, provFieldChanged(state, ctxInp));
+          mrow.appendChild(ctxInp);
+          var pctInp = el("input", "prov-model-pct");
+          pctInp.id = "prov-" + pi + "-model-" + mi + "-pct";
+          pctInp.fname = "pmpct"; pctInp.fprov = pi; pctInp.fmodel = mi;
+          pctInp.value = m.compaction_threshold == null ? "" : String(m.compaction_threshold);
+          pctInp.placeholder = "compact %";
+          bind(pctInp, state);
+          setDirty(pctInp, provFieldChanged(state, pctInp));
+          mrow.appendChild(pctInp);
+          var effSel = el("select", "prov-model-eff");
+          effSel.id = "prov-" + pi + "-model-" + mi + "-eff";
+          effSel.fname = "pmeff"; effSel.fprov = pi; effSel.fmodel = mi;
+          var inherit = el("option", "", "effort");
+          inherit.value = "";
+          effSel.appendChild(inherit);
+          EFFORTS.forEach(function (lv) {
+            var opt = el("option", "", lv);
+            opt.value = lv;
+            effSel.appendChild(opt);
+          });
+          effSel.value = m.reasoning_effort || "";
+          bind(effSel, state);
+          setDirty(effSel, provFieldChanged(state, effSel));
+          mrow.appendChild(effSel);
+          var favSel = el("select", "prov-model-fav");
+          favSel.id = "prov-" + pi + "-model-" + mi + "-fav";
+          favSel.fname = "pmfav"; favSel.fprov = pi; favSel.fmodel = mi;
+          [["0", "—"], ["1", "★"], ["2", "★★"], ["3", "★★★"]]
+            .forEach(function (pair) {
+              var opt = el("option", "", pair[1]);
+              opt.value = pair[0];
+              favSel.appendChild(opt);
+            });
+          favSel.value = String(m.favorite == null ? 0 : m.favorite);
+          bind(favSel, state);
+          setDirty(favSel, provFieldChanged(state, favSel));
+          mrow.appendChild(favSel);
+          var mDel = el("button", "skill-remove", "×");
+          mDel.action = { op: "prov-model-del", pi: pi, mi: mi };
+          mrow.appendChild(mDel);
+          modelsUl.appendChild(mrow);
+        });
+        li.appendChild(modelsUl);
+        var addRow = el("div", "dep-add-row");
+        var newModel = el("input", "prov-new-model");
+        newModel.id = "prov-" + pi + "-newmodel";
+        newModel.placeholder = "new model id";
+        addRow.appendChild(newModel);
+        var addBtn = el("button", "set-goal-btn", "add model");
+        addBtn.action = { op: "prov-model-add", pi: pi };
+        addRow.appendChild(addBtn);
+        li.appendChild(addRow);
+        provEl.appendChild(li);
+      });
+    }
+
+    function renderChains(state) {
+      /* The chains section: one row per role — the ordered refs as
+       * removable chips plus an add picker over every catalog ref. */
+      if (!chainsEl) { return; }
+      clearList(chainsEl);
+      var s = state.settings;
+      if (!s.chains) {
+        chainsEl.appendChild(el("li", "muted", "(chains not loaded)"));
+        return;
+      }
+      var allRefs = [];
+      (s.pDraft || []).forEach(function (p) {
+        (p.models || []).forEach(function (m) {
+          if (p.name && m.id) { allRefs.push(p.name + "/" + m.id); }
+        });
+      });
+      CHAIN_ROLES.forEach(function (role) {
+        var list = s.chains[role] || [];
+        var li = el("li", "chain-row");
+        li.appendChild(el("span", "set-role-label chain-label",
+          role + " · " + list.length + "/" + CHAIN_MAX));
+        list.forEach(function (ref, i) {
+          var chip = el("span", "skill-chip chain-ref");
+          chip.appendChild(el("span", "chain-ref-name", ref));
+          var btn = el("button", "skill-remove", "×");
+          btn.action = { op: "chain-remove", role: role, index: i };
+          chip.appendChild(btn);
+          li.appendChild(chip);
+        });
+        var sel = el("select", "chain-add-sel");
+        sel.id = "chain-" + role + "-sel";
+        var blank = el("option", "", "(add model)");
+        blank.value = "";
+        sel.appendChild(blank);
+        allRefs.forEach(function (ref) {
+          var opt = el("option", "", ref);
+          opt.value = ref;
+          sel.appendChild(opt);
+        });
+        li.appendChild(sel);
+        var addBtn = el("button", "set-goal-btn", "+");
+        addBtn.action = { op: "chain-add", role: role };
+        li.appendChild(addBtn);
+        chainsEl.appendChild(li);
+      });
+    }
+
     function renderSettings(state) {
       if (!panelEl) { return; }
       var open = state.view === "settings";
@@ -1493,6 +2085,8 @@
       fillStatic(state);
       renderSkills(state);
       renderModels(state);
+      renderProviders(state);
+      renderChains(state);
       renderGoals(state);
       renderPrinciples(state);
       fillGoalCreate(state);
@@ -1598,6 +2192,16 @@
       }
     });
 
+    // The provider catalog: the static add row (the per-provider ops
+    // are delegated over #settings-providers below).
+    staticBtn("settings-prov-add", function () {
+      var nameEl = document.getElementById("settings-prov-name");
+      if (nameEl) {
+        addProvider(state, nameEl.value);
+        nameEl.value = "";
+      }
+    });
+
     // The goals pane: the create row, the editor buttons and the
     // delegated tree-row actions (edit / archive).
     staticBtn("goal-create-btn", function () {
@@ -1698,9 +2302,30 @@
         else if (a.op === "goal-archive") { archiveGoal(state, rest, a.goal); }
         else if (a.op === "goal-done") { toggleGoalDone(state, rest, a.goal); }
         else if (a.op === "prin-edit") { startPrincipleEdit(state, a.principle); }
+        else if (a.op === "prov-del") { removeProvider(state, a.pi); }
+        else if (a.op === "prov-check") { checkProvider(state, rest, a.pi); }
+        else if (a.op === "prov-fetch") { fetchProviderModels(state, rest, a.pi); }
+        else if (a.op === "prov-model-add") {
+          var nm = document.getElementById("prov-" + a.pi + "-newmodel");
+          if (nm) {
+            addProviderModel(state, a.pi, nm.value);
+            nm.value = "";
+          }
+        }
+        else if (a.op === "prov-model-del") { removeProviderModel(state, a.pi, a.mi); }
+        else if (a.op === "chain-remove") { removeChainRef(state, a.role, a.index); }
+        else if (a.op === "chain-add") {
+          var selEl = document.getElementById("chain-" + a.role + "-sel");
+          if (selEl) {
+            addChainRef(state, a.role, selEl.value);
+            selEl.value = "";
+          }
+        }
       });
     }
     delegated("settings-skills");
+    delegated("settings-providers");
+    delegated("settings-chains");
     delegated("goals-modal-list");
     delegated("principles-modal-list");
   }
@@ -1719,6 +2344,19 @@
     saveSettingsTab: saveSettingsTab,
     saveModels: saveModels,
     saveAllSettings: saveAllSettings,
+    loadCatalog: loadCatalog,
+    saveProviders: saveProviders,
+    saveChains: saveChains,
+    providersDraftDiffers: providersDraftDiffers,
+    chainsDraftDiffers: chainsDraftDiffers,
+    addProvider: addProvider,
+    removeProvider: removeProvider,
+    addProviderModel: addProviderModel,
+    removeProviderModel: removeProviderModel,
+    checkProvider: checkProvider,
+    fetchProviderModels: fetchProviderModels,
+    addChainRef: addChainRef,
+    removeChainRef: removeChainRef,
     addSkill: addSkill,
     removeSkill: removeSkill,
     startGoalEdit: startGoalEdit,

@@ -914,8 +914,11 @@ WEB_SURFACE_FIELDS: list[tuple[str, object, object]] = [
     ("hard_sandbox", True, True),
     ("principles_mode", "on", "on"),
     # -- agent runtime (the TUI Agent-runtime dialog) -----------------------
-    ("local_network_allow", ["orb.local", "192.168.97.0/24"],
-     ["orb.local", "192.168.97.0/24"]),
+    (
+        "local_network_allow",
+        ["orb.local", "192.168.97.0/24"],
+        ["orb.local", "192.168.97.0/24"],
+    ),
     ("eviction_hint", True, True),
     ("auto_context_unloading", True, True),
     ("todo_tail", True, True),
@@ -1023,3 +1026,471 @@ def test_store_web_surface_fields_roundtrip(project_root: Path) -> None:
     assert loaded.compaction_resume_min_tokens == 30000
     assert loaded.stall_nudge is StallNudge.NEVER
     assert loaded.tool_batch_limit == 32
+
+
+# -- the user-level provider catalog + chains REST surface -----------------------------
+#
+# The web counterpart of the TUI ModelCatalogScreen / AgentChainsScreen:
+# GET|PUT /settings/providers (wholesale save, api_key masked to the
+# "***" sentinel — an echoed sentinel keeps the STORED key), POST
+# /settings/providers/check + /fetch-models (the connection probe and
+# the /models discovery over the DRAFT values, exercised here through
+# httpx.MockTransport — the suite never touches the real network) and
+# GET|PUT /settings/chains (the per-role ordered fallback chains, at
+# most 3 references per role). All of it rides the SAME UserModelsStore
+# the TUI writes (one file, atomic tmp+os.replace, .bak degradation).
+
+import httpx
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from drcode import agent_model
+from drcode.providers import (
+    ModelEntry,
+    Provider,
+    UserModelsConfig,
+    UserModelsStore,
+)
+from drcode.server.web import WebContext, make_app
+
+CATALOG_AUTH = {"Authorization": "Bearer test-token"}
+
+
+@pytest.fixture
+async def catalog_client(manager):
+    """The server app over a bare WebContext: the catalog surface needs
+    no settings wiring (the user-level store resolves its own path —
+    the conftest sandbox redirects it to the tmp config dir)."""
+    ctx = WebContext(token="test-token", manager=manager)
+    server = TestServer(make_app(ctx))
+    client = TestClient(server)
+    await client.start_server()
+    yield client
+    await client.close()
+
+
+def _catalog_path(user_config_dir) -> Path:
+    return user_config_dir / "models.json"
+
+
+def _seed_provider(user_config_dir, **over) -> None:
+    raw = {
+        "name": "p1",
+        "base_url": "http://x/v1",
+        "api_key": "sk-stored-1",
+        "models": [{"id": "m1", "max_context_tokens": 1000}],
+    }
+    raw.update(over)
+    UserModelsStore().save(UserModelsConfig(providers=[Provider.model_validate(raw)]))
+
+
+async def test_providers_get_masks_api_key(catalog_client, user_config_dir) -> None:
+    UserModelsStore().save(
+        UserModelsConfig(
+            providers=[
+                Provider(
+                    name="p1",
+                    base_url="http://x/v1",
+                    api_key="sk-secret",
+                    models=[ModelEntry(id="m1")],
+                ),
+                Provider(name="empty", base_url="http://y/v1", api_key=""),
+            ]
+        )
+    )
+    resp = await catalog_client.get("/settings/providers", headers=CATALOG_AUTH)
+    assert resp.status == 200
+    payload = await resp.json()
+    keys = {p["name"]: p["api_key"] for p in payload["providers"]}
+    # A non-empty key is masked; an empty one stays "" (the client can
+    # tell "unset" from "hidden") — the settings-secrets discipline.
+    assert keys == {"p1": "***", "empty": ""}
+    assert payload["warning"] is None
+
+
+async def test_providers_put_roundtrip_and_sentinel_keeps_stored_key(
+    catalog_client, user_config_dir
+) -> None:
+    _seed_provider(user_config_dir)
+    # A client echoing the GET dump back: the masked sentinel travels,
+    # the STORED plaintext key survives on disk.
+    resp = await catalog_client.put(
+        "/settings/providers",
+        headers=CATALOG_AUTH,
+        json={
+            "providers": [
+                {
+                    "name": "p1",
+                    "base_url": "http://x/v1",
+                    "api_key": "***",
+                    "models": [{"id": "m1", "max_context_tokens": 131072}],
+                }
+            ]
+        },
+    )
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["providers"][0]["api_key"] == "***"
+    disk = json.loads(_catalog_path(user_config_dir).read_text())
+    assert disk["providers"][0]["api_key"] == "sk-stored-1"
+    assert disk["providers"][0]["models"][0]["max_context_tokens"] == 131072
+    # An empty string IS a deliberate clear.
+    resp = await catalog_client.put(
+        "/settings/providers",
+        headers=CATALOG_AUTH,
+        json={
+            "providers": [
+                {"name": "p1", "base_url": "http://x/v1", "api_key": "", "models": []}
+            ]
+        },
+    )
+    assert resp.status == 200
+    disk = json.loads(_catalog_path(user_config_dir).read_text())
+    assert disk["providers"][0]["api_key"] == ""
+    # A NEW provider with a stray sentinel degrades to an empty key
+    # (nothing is stored under that name yet).
+    resp = await catalog_client.put(
+        "/settings/providers",
+        headers=CATALOG_AUTH,
+        json={
+            "providers": [{"name": "new", "base_url": "http://z/v1", "api_key": "***"}]
+        },
+    )
+    assert resp.status == 200
+    disk = json.loads(_catalog_path(user_config_dir).read_text())
+    assert disk["providers"][0]["api_key"] == ""
+
+
+async def test_providers_put_wholesale_keeps_chains(
+    catalog_client, user_config_dir
+) -> None:
+    """The provider list is replaced wholesale; the fallback chains are
+    PUT /settings/chains' property and survive untouched."""
+    _seed_provider(user_config_dir)
+    resp = await catalog_client.put(
+        "/settings/chains",
+        headers=CATALOG_AUTH,
+        json={"chains": {"coding": ["p1/m1", "p1/m2"]}},
+    )
+    assert resp.status == 200
+    resp = await catalog_client.put(
+        "/settings/providers",
+        headers=CATALOG_AUTH,
+        json={
+            "providers": [
+                {
+                    "name": "p1",
+                    "base_url": "http://x/v1",
+                    "api_key": "***",
+                    "models": [],
+                }
+            ]
+        },
+    )
+    assert resp.status == 200
+    resp = await catalog_client.get("/settings/chains", headers=CATALOG_AUTH)
+    assert (await resp.json())["chains"]["coding"] == ["p1/m1", "p1/m2"]
+
+
+async def test_providers_put_validates(catalog_client, user_config_dir) -> None:
+    cases = [
+        # duplicate names — the "<provider>/<model>" ref format breaks
+        (
+            {
+                "providers": [
+                    {"name": "dup", "base_url": "http://a/v1"},
+                    {"name": "dup", "base_url": "http://b/v1"},
+                ]
+            },
+            "duplicate provider name(s): dup",
+        ),
+        # a provider without base_url
+        (
+            {"providers": [{"name": "p", "base_url": ""}]},
+            "name and base_url must not be empty",
+        ),
+        # a slash in the name (the ref-format separator)
+        (
+            {"providers": [{"name": "a/b", "base_url": "http://x/v1"}]},
+            "must not contain",
+        ),
+        # not a list / unknown body key
+        ({"providers": "nope"}, "providers must be a list"),
+        ({"unknown": 1}, "unknown provider field(s): unknown"),
+    ]
+    for body, detail in cases:
+        resp = await catalog_client.put(
+            "/settings/providers", headers=CATALOG_AUTH, json=body
+        )
+        assert resp.status == 400, body
+        assert detail in (await resp.json())["error"]
+    # Nothing was written by any refused PUT.
+    assert not _catalog_path(user_config_dir).exists()
+
+
+def _mock_transport(handler) -> httpx.MockTransport:
+    return httpx.MockTransport(handler)
+
+
+@pytest.fixture
+def patched_probe(monkeypatch):
+    """Route the check endpoint's real probe_model through a
+    MockTransport (the network-mock discipline: only stubs travel)."""
+
+    def install(handler):
+        seen: dict[str, object] = {}
+
+        def transport_handler(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            seen["auth"] = request.headers.get("Authorization")
+            return handler(request)
+
+        real = agent_model.probe_model
+
+        async def patched(
+            model,
+            base_url,
+            api_key,
+            *,
+            timeout=5.0,
+            health_check_url="",
+            _transport=None,
+        ):
+            return await real(
+                model,
+                base_url,
+                api_key,
+                timeout=timeout,
+                health_check_url=health_check_url,
+                _transport=_mock_transport(transport_handler),
+            )
+
+        monkeypatch.setattr(agent_model, "probe_model", patched)
+        return seen
+
+    return install
+
+
+@pytest.fixture
+def patched_fetch(monkeypatch):
+    """The same seam for fetch_models."""
+
+    def install(handler):
+        seen: dict[str, object] = {}
+
+        def transport_handler(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            seen["auth"] = request.headers.get("Authorization")
+            return handler(request)
+
+        real = agent_model.fetch_models
+
+        async def patched(base_url, api_key, *, timeout=10.0, _transport=None):
+            return await real(
+                base_url,
+                api_key,
+                timeout=timeout,
+                _transport=_mock_transport(transport_handler),
+            )
+
+        monkeypatch.setattr(agent_model, "fetch_models", patched)
+        return seen
+
+    return install
+
+
+async def test_providers_check_probes_with_stored_key(
+    catalog_client, user_config_dir, patched_probe
+) -> None:
+    """With a model id the endpoint ladder runs (probe_model); the
+    mask sentinel in the draft body resolves to the STORED key."""
+    _seed_provider(user_config_dir)
+    seen = patched_probe(
+        lambda request: httpx.Response(
+            200, json={"data": [{"id": "m1"}]}, request=request
+        )
+    )
+    resp = await catalog_client.post(
+        "/settings/providers/check",
+        headers=CATALOG_AUTH,
+        json={
+            "name": "p1",
+            "base_url": "http://x/v1",
+            "api_key": "***",
+            "model": "m1",
+        },
+    )
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["ok"] is True
+    assert body["checked_url"]
+    assert seen["auth"] == "Bearer sk-stored-1"
+
+
+async def test_providers_check_reports_failure_as_result(
+    catalog_client, user_config_dir, patched_probe
+) -> None:
+    _seed_provider(user_config_dir)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    patched_probe(handler)
+    resp = await catalog_client.post(
+        "/settings/providers/check",
+        headers=CATALOG_AUTH,
+        json={"name": "p1", "base_url": "http://x/v1", "api_key": "***", "model": "m1"},
+    )
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["ok"] is False
+    assert "unavailable" in body["detail"]
+
+
+async def test_providers_check_without_model_counts_models(
+    catalog_client, user_config_dir, patched_fetch
+) -> None:
+    """The no-model branch (the TUI's fresh-provider check): a
+    reachability probe through the /models discovery."""
+    _seed_provider(user_config_dir)
+    patched_fetch(
+        lambda request: httpx.Response(
+            200,
+            json={"data": [{"id": "a"}, {"id": "b"}]},
+            request=request,
+        )
+    )
+    resp = await catalog_client.post(
+        "/settings/providers/check",
+        headers=CATALOG_AUTH,
+        json={"name": "p1", "base_url": "http://x/v1", "api_key": "***"},
+    )
+    body = await resp.json()
+    assert body == {"ok": True, "detail": "", "checked_url": "", "models": 2}
+
+
+async def test_providers_fetch_models_returns_entries(
+    catalog_client, user_config_dir, patched_fetch
+) -> None:
+    _seed_provider(user_config_dir)
+    patched_fetch(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "m2",
+                        "max_model_len": 4096,
+                        "pricing": {"prompt": "0.5", "completion": "1.0"},
+                    },
+                    {"id": "m1"},
+                ]
+            },
+            request=request,
+        )
+    )
+    resp = await catalog_client.post(
+        "/settings/providers/fetch-models",
+        headers=CATALOG_AUTH,
+        json={"name": "p1", "base_url": "http://x/v1", "api_key": "***"},
+    )
+    assert resp.status == 200
+    models = (await resp.json())["models"]
+    assert [m["id"] for m in models] == ["m2", "m1"]
+    assert models[0]["max_context_tokens"] == 4096
+    # The merge into the draft is the CLIENT's job: the catalog on disk
+    # is untouched by a discovery.
+    disk = json.loads(_catalog_path(user_config_dir).read_text())
+    assert [m["id"] for m in disk["providers"][0]["models"]] == ["m1"]
+
+
+async def test_providers_fetch_models_failure_is_400(
+    catalog_client, user_config_dir, patched_fetch
+) -> None:
+    _seed_provider(user_config_dir)
+    patched_fetch(lambda request: httpx.Response(401, json={}, request=request))
+    resp = await catalog_client.post(
+        "/settings/providers/fetch-models",
+        headers=CATALOG_AUTH,
+        json={"name": "p1", "base_url": "http://x/v1", "api_key": "***"},
+    )
+    assert resp.status == 400
+    assert "auth failed" in (await resp.json())["error"]
+
+
+async def test_chains_put_roundtrip_and_cap(catalog_client, user_config_dir) -> None:
+    resp = await catalog_client.put(
+        "/settings/chains",
+        headers=CATALOG_AUTH,
+        json={"chains": {"coding": ["a/1", "b/2"]}},
+    )
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["chains"]["coding"] == ["a/1", "b/2"]
+    assert body["max"] == 3
+    disk = json.loads(_catalog_path(user_config_dir).read_text())
+    assert disk["defaults"]["coding"] == ["a/1", "b/2"]
+    # A role absent from the map is untouched.
+    await catalog_client.put(
+        "/settings/chains",
+        headers=CATALOG_AUTH,
+        json={"chains": {"tester": ["t/1"]}},
+    )
+    resp = await catalog_client.get("/settings/chains", headers=CATALOG_AUTH)
+    chains = (await resp.json())["chains"]
+    assert chains["coding"] == ["a/1", "b/2"]
+    assert chains["tester"] == ["t/1"]
+    # An empty list clears the chain (absence, the loader's normal form).
+    await catalog_client.put(
+        "/settings/chains", headers=CATALOG_AUTH, json={"chains": {"coding": []}}
+    )
+    resp = await catalog_client.get("/settings/chains", headers=CATALOG_AUTH)
+    assert (await resp.json())["chains"]["coding"] == []
+
+
+async def test_chains_put_validates(catalog_client, user_config_dir) -> None:
+    cases = [
+        (
+            {"chains": {"coding": ["a/1", "b/2", "c/3", "d/4"]}},
+            "at most 3 models per role",
+        ),
+        ({"chains": {"subagent": ["a/1"]}}, "no user-level chain"),
+        ({"chains": {"wat": ["a/1"]}}, "unknown agent role"),
+        ({"chains": {"coding": "a/1"}}, "must be a list of references"),
+        ({"chains": {"coding": ["nopair"]}}, "invalid model slot"),
+        ({"chains": {"coding": [42]}}, 'must be a "provider/model" reference'),
+        ({"unknown": 1}, "unknown chain field(s): unknown"),
+    ]
+    for body, detail in cases:
+        resp = await catalog_client.put(
+            "/settings/chains", headers=CATALOG_AUTH, json=body
+        )
+        assert resp.status == 400, body
+        assert detail in (await resp.json())["error"]
+    assert not _catalog_path(user_config_dir).exists()
+
+
+async def test_providers_get_degrades_on_corrupt_file(
+    catalog_client, user_config_dir
+) -> None:
+    """A corrupt models.json never 500s: the store degrades to an empty
+    catalog and the warning is surfaced for the UI (principle 0c5910b6);
+    a PUT over the debris rebuilds the file."""
+    path = _catalog_path(user_config_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{corrupt json")
+    resp = await catalog_client.get("/settings/providers", headers=CATALOG_AUTH)
+    assert resp.status == 200
+    payload = await resp.json()
+    assert payload["providers"] == []
+    assert payload["warning"] and "ignored" in payload["warning"]
+    resp = await catalog_client.put(
+        "/settings/providers",
+        headers=CATALOG_AUTH,
+        json={"providers": [{"name": "p", "base_url": "http://x/v1"}]},
+    )
+    assert resp.status == 200
+    resp = await catalog_client.get("/settings/providers", headers=CATALOG_AUTH)
+    payload = await resp.json()
+    assert [p["name"] for p in payload["providers"]] == ["p"]
+    assert payload["warning"] is None

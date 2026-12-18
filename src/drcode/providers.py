@@ -461,6 +461,15 @@ class CustomModelEntry(BaseModel):
 # are a property of the USER'S MACHINE, not of any project.
 MAX_ROLE_DEFAULTS = 3
 
+# The roles the user-level fallback chains are edited for: every agent
+# role but the SUBAGENT pseudo-role (it has no user-level chain by
+# design — its empty slot means "inherit the parent run's model", see
+# `AgentRole`). The single definition the catalog UI (TUI and web)
+# consumes, so the two frontends cannot drift apart on the role set.
+CHAIN_ROLES: tuple[AgentRole, ...] = tuple(
+    role for role in AgentRole if role is not AgentRole.SUBAGENT
+)
+
 
 def _normalize_role_refs(value: object) -> list[ModelRef]:
     """Normalize one persisted defaults slot into an ordered ModelRef list.

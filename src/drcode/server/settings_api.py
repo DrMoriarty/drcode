@@ -85,15 +85,39 @@ fields of ``ProjectSettings`` (``role_max_tokens``,
 ``compaction_split_giant_prompt``). The PUT applies through the SAME
 persistence function the TUI dialog applies through
 (:func:`drcode.providers.apply_project_model_settings`), so both
-frontends cannot drift. Deliberately out of the models surface: the
-user-level catalog (``~/.config/drcode/models.json`` — plaintext api
-keys, outside this server's trust model), the agent chains and any
-provider connection test (network calls with keys — TUI-only).
+frontends cannot drift.
+
+The user-level PROVIDER CATALOG (``~/.config/drcode/models.json``) and
+the per-role fallback chains live on their own sub-surface too (the
+web counterpart of the TUI's ModelCatalogScreen / AgentChainsScreen):
+``GET|PUT /settings/providers`` (the whole provider list, wholesale —
+the same whole-catalog save the TUI screen performs through
+:class:`drcode.providers.UserModelsStore`, chains untouched),
+``POST /settings/providers/check`` (the connection probe over the
+DRAFT field values — unsaved edits are checkable, exactly like the
+TUI's Check connection button) and ``POST
+/settings/providers/fetch-models`` (the ``/models`` auto-discovery;
+the returned list is merged client-side, the merge semantics — fresh
+ids appended, prices overwritten — are the client's job, the server
+stays stateless), plus ``GET|PUT /settings/chains`` for the per-role
+ordered fallback chains (≤ ``MAX_ROLE_DEFAULTS`` references per role,
+the SUBAGENT pseudo-role excluded — it has no user-level chain).
+Both stores ride the SAME ``UserModelsStore`` the TUI writes — one
+file, one owner, no new store; the atomic tmp+``os.replace`` write and
+the corrupt-file ``.bak`` degradation are inherited, not reimplemented.
 
 Custom-model secrets: a GET masks a non-empty custom entry's
 ``api_key`` to ``SECRET_MASK`` (the same sentinel discipline as the
 settings secrets above); a PUT carrying the sentinel for a custom
 entry keeps the STORED key (an empty string is a deliberate clear).
+The SAME discipline covers the catalog providers: a GET masks every
+non-empty provider ``api_key``; a PUT (or a check/fetch body) carrying
+the sentinel for a provider name keeps the STORED key — a client
+echoing the GET dump back must not clobber the plaintext key it
+cannot see. The keys live in the user-level file in PLAINTEXT (the
+TUI's trust model, outside this server's scope) — the masking is the
+transport's only: the web client must not become the way a keystored
+page exfiltrates them.
 
 Degradation, not failure: a server shell without the settings
 infrastructure (tests over a bare ``WebContext``) refuses both endpoints
@@ -116,11 +140,16 @@ from ..mcp.endpoint import LOOPBACK_HOST, load_endpoint
 from ..models import GoalType, Principle, PrincipleStatus
 from ..principles import PrincipleStore
 from ..providers import (
+    CHAIN_ROLES,
+    MAX_ROLE_DEFAULTS,
     REASONING_EFFORT_LEVELS,
     REASONING_EFFORT_OFF,
     AgentRole,
     CustomModelEntry,
     ModelRef,
+    Provider,
+    UserModelsConfig,
+    UserModelsStore,
     apply_project_model_settings,
     coerce_reasoning_effort,
     load_project_custom_models,
@@ -131,9 +160,11 @@ from .web import CTX_KEY, ShellUnavailable, WebContext, _json_body, _json_errors
 
 __all__ = [
     "dump_model_settings",
+    "get_chains",
     "get_goals",
     "get_model_settings",
     "get_principles",
+    "get_providers",
     "get_settings",
     "get_statusbar",
     "mask_settings",
@@ -141,7 +172,11 @@ __all__ = [
     "patch_principle",
     "patch_settings",
     "post_goals",
+    "post_providers_check",
+    "post_providers_fetch_models",
+    "put_chains",
     "put_model_settings",
+    "put_providers",
     "register_registry_routes",
     "register_settings_routes",
     "statusbar_payload",
@@ -597,6 +632,312 @@ async def put_model_settings(request: web.Request) -> web.Response:
     return web.json_response(dumped)
 
 
+# -- the user-level provider catalog (the webui models tab's catalog +
+#    chains sections; the web counterpart of the TUI ModelCatalogScreen
+#    and AgentChainsScreen) ---------------------------------------------
+
+
+def _catalog() -> tuple[UserModelsStore, UserModelsConfig]:
+    """The user-level store + its current content (the corrupt-file
+    ``.bak`` degradation is the store's own — a broken models.json reads
+    as an empty catalog plus ``last_warning``, never a 500)."""
+    store = UserModelsStore()
+    return store, store.load()
+
+
+def _mask_provider(dump: dict[str, Any]) -> dict[str, Any]:
+    """One provider's JSON dump with the plaintext key masked (a
+    non-empty key becomes ``***``, an empty one stays ``""``)."""
+    if dump.get("api_key"):
+        dump["api_key"] = SECRET_MASK
+    return dump
+
+
+def dump_providers(
+    catalog: UserModelsConfig, warning: str | None = None
+) -> dict[str, Any]:
+    """The JSON projection ``GET /settings/providers`` returns: the whole
+    provider list (models included, keys masked) plus the store's load
+    warning (a corrupt-file degradation must be visible, not silent)."""
+    return {
+        "providers": [
+            _mask_provider(p.model_dump(mode="json")) for p in catalog.providers
+        ],
+        "warning": warning,
+    }
+
+
+def _resolve_body_key(
+    raw_name: Any, raw_key: Any, stored_by_name: dict[str, Provider]
+) -> str:
+    """The api_key of a check / fetch / PUT body: the mask sentinel means
+    "the STORED key of this provider" — the client echoes what the GET
+    gave it and must not clobber the plaintext it cannot see. An unknown
+    (or absent) name degrades to an empty key: a brand-new provider has
+    nothing stored yet, and a garbage sentinel must not 500."""
+    if raw_key != SECRET_MASK:
+        return str(raw_key) if raw_key is not None else ""
+    name = str(raw_name) if raw_name is not None else ""
+    stored = stored_by_name.get(name)
+    return stored.api_key if stored is not None else ""
+
+
+def _parse_providers(value: Any, stored_by_name: dict[str, Provider]) -> list[Provider]:
+    """The ``providers`` body list → validated Provider objects. Each
+    entry goes through the SAME pydantic model the store persists (the
+    name-slash / non-negative-parallel validators apply verbatim); a
+    validation failure is phrased for the transport (400), nothing is
+    written before the WHOLE list validates."""
+    if not isinstance(value, list):
+        raise ValueError(  # noqa: TRY004 - 400 transport mapping
+            "providers must be a list of provider objects"
+        )
+    out: list[Provider] = []
+    for i, raw in enumerate(value):
+        if not isinstance(raw, dict):
+            raise ValueError(  # noqa: TRY004 - 400 transport mapping
+                f"providers[{i}] must be a provider object"
+            )
+        raw = dict(raw)
+        raw["api_key"] = _resolve_body_key(
+            raw.get("name"), raw.get("api_key"), stored_by_name
+        )
+        try:
+            provider = Provider.model_validate(raw)
+        except ValidationError as e:
+            loci = "; ".join(
+                ".".join(str(part) for part in err["loc"]) + ": " + err["msg"]
+                for err in e.errors()
+            )
+            raise ValueError(
+                f"invalid provider {i} ({raw.get('name')!r}): {loci}"
+            ) from None
+        if not provider.name.strip() or not provider.base_url.strip():
+            raise ValueError("provider name and base_url must not be empty")
+        out.append(provider)
+    names = [p.name for p in out]
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    if duplicates:
+        raise ValueError("duplicate provider name(s): " + ", ".join(duplicates))
+    return out
+
+
+@_json_errors
+async def get_providers(request: web.Request) -> web.Response:
+    """GET /settings/providers — the masked catalog dump (the webui
+    catalog section renders from it); the store's load warning (a
+    corrupt-file degradation) rides along so the client can surface it."""
+    store, catalog = _catalog()
+    return web.json_response(dump_providers(catalog, warning=store.last_warning))
+
+
+@_json_errors
+async def put_providers(request: web.Request) -> web.Response:
+    """PUT /settings/providers — a WHOLESALE replacement of the provider
+    list (the TUI catalog screen's save: the user edits the whole file,
+    the chains ride along untouched). The body is ``{"providers":
+    [...]}``; every provider validates as the store's own ``Provider``
+    model, names must be unique, the mask sentinel keeps the stored key
+    of the same-named provider. The save is the store's atomic
+    tmp+``os.replace`` write with the previous version backed up to
+    ``.json.bak``."""
+    store, catalog = _catalog()
+    body = await _json_body(request)
+    unknown = sorted(set(body) - {"providers"})
+    if unknown:
+        raise ValueError(
+            "unknown provider field(s): "
+            + ", ".join(unknown)
+            + "; known fields are: providers"
+        )
+    stored_by_name = {p.name: p for p in catalog.providers}
+    providers = _parse_providers(body.get("providers"), stored_by_name)
+    # The chains are NOT editable here (PUT /settings/chains owns them):
+    # the stored defaults survive the wholesale provider replacement.
+    updated = catalog.model_copy(update={"providers": providers})
+    store.save(updated)
+    dumped = dump_providers(updated)
+    ctx: WebContext = request.app[CTX_KEY]
+    _broadcast_changed(ctx, "providers_changed", {"providers": dumped["providers"]})
+    return web.json_response(dumped)
+
+
+@_json_errors
+async def post_providers_check(request: web.Request) -> web.Response:
+    """POST /settings/providers/check — the connection probe over the
+    DRAFT field values (the web counterpart of the TUI's Check
+    connection button: unsaved edits are checkable). Body: ``base_url``
+    (required), optional ``name`` / ``api_key`` (the sentinel resolves
+    to the stored key) / ``health_check_url`` / ``model``. With a model
+    id the probe runs :func:`drcode.agent_model.probe_model` (the
+    endpoint ladder + the generation-ping fallback); without one it
+    falls back to a :func:`drcode.agent_model.fetch_models` reachability
+    check (the TUI's "no models yet" branch). A failed check is a
+    RESULT (``ok: false`` + detail, HTTP 200), not an error."""
+    from ..agent_model import ModelFetchError, fetch_models, probe_model
+
+    body = await _json_body(request)
+    base_url = str(body.get("base_url") or "").strip()
+    if not base_url:
+        raise ValueError("base_url is required (a non-empty string)")
+    _store, catalog = _catalog()
+    stored_by_name = {p.name: p for p in catalog.providers}
+    api_key = _resolve_body_key(body.get("name"), body.get("api_key"), stored_by_name)
+    health = str(body.get("health_check_url") or "").strip()
+    model = str(body.get("model") or "").strip()
+    if model:
+        ok, detail, checked = await probe_model(
+            model, base_url, api_key, health_check_url=health
+        )
+        return web.json_response(
+            {"ok": ok, "detail": detail, "checked_url": checked, "models": None}
+        )
+    try:
+        entries = await fetch_models(base_url, api_key)
+    except ModelFetchError as e:
+        return web.json_response(
+            {"ok": False, "detail": str(e), "checked_url": "", "models": None}
+        )
+    return web.json_response(
+        {
+            "ok": True,
+            "detail": "",
+            "checked_url": "",
+            "models": len(entries),
+        }
+    )
+
+
+@_json_errors
+async def post_providers_fetch_models(request: web.Request) -> web.Response:
+    """POST /settings/providers/fetch-models — the ``/models``
+    auto-discovery over the DRAFT field values (the web counterpart of
+    the TUI's Fetch models button). Body: ``base_url`` (required),
+    optional ``name`` / ``api_key`` (the sentinel resolves to the
+    stored key). Returns the discovered ``ModelEntry`` list; the client
+    merges it into its draft (fresh ids appended, hand edits and prices
+    preserved — the TUI merge semantics live client-side here, the
+    server stays stateless). A failed discovery is a 400 with the
+    fetcher's detail (nothing was changed)."""
+    from ..agent_model import ModelFetchError, fetch_models
+
+    body = await _json_body(request)
+    base_url = str(body.get("base_url") or "").strip()
+    if not base_url:
+        raise ValueError("base_url is required (a non-empty string)")
+    _store, catalog = _catalog()
+    stored_by_name = {p.name: p for p in catalog.providers}
+    api_key = _resolve_body_key(body.get("name"), body.get("api_key"), stored_by_name)
+    try:
+        entries = await fetch_models(base_url, api_key)
+    except ModelFetchError as e:
+        raise ValueError(f"fetch failed: {e}") from None
+    return web.json_response(
+        {"models": [entry.model_dump(mode="json") for entry in entries]}
+    )
+
+
+def dump_chains(catalog: UserModelsConfig) -> dict[str, Any]:
+    """The JSON projection ``GET /settings/chains`` returns: every
+    chain-editable role's ordered reference list (empty = unset) plus
+    the per-role length cap."""
+    return {
+        "chains": {
+            role.value: [str(ref) for ref in catalog.role_refs(role)]
+            for role in CHAIN_ROLES
+        },
+        "max": MAX_ROLE_DEFAULTS,
+    }
+
+
+@_json_errors
+async def get_chains(request: web.Request) -> web.Response:
+    """GET /settings/chains — the per-role ordered fallback chains (the
+    webui chains section renders from it)."""
+    _store, catalog = _catalog()
+    return web.json_response(dump_chains(catalog))
+
+
+@_json_errors
+async def put_chains(request: web.Request) -> web.Response:
+    """PUT /settings/chains — a per-role update of the ordered fallback
+    chains (the web counterpart of the AgentChainsScreen save). Body:
+    ``{"chains": {role: [refs...]}}`` — every role PRESENT in the map
+    replaces its stored chain (an empty list = clear the chain, absence
+    = untouched), every reference is a ``"provider/model"`` string (or a
+    ``{"provider", "model"}`` object). A chain longer than
+    ``MAX_ROLE_DEFAULTS`` is a 400 — the TUI refuses a full chain, so
+    must the API; references to providers missing from the catalog are
+    accepted (the resolution degrades and project files stay portable
+    between machines, the same policy the loader applies)."""
+    store, catalog = _catalog()
+    body = await _json_body(request)
+    unknown = sorted(set(body) - {"chains"})
+    if unknown:
+        raise ValueError(
+            "unknown chain field(s): "
+            + ", ".join(unknown)
+            + "; known fields are: chains"
+        )
+    raw_chains = body.get("chains")
+    if not isinstance(raw_chains, dict):
+        raise ValueError(  # noqa: TRY004 - 400 transport mapping
+            "chains must be an object keyed by agent role"
+        )
+    updates: dict[AgentRole, list[ModelRef]] = {}
+    for raw_role, raw_refs in raw_chains.items():
+        try:
+            role = AgentRole(str(raw_role))
+        except ValueError:
+            allowed = ", ".join(role.value for role in CHAIN_ROLES)
+            raise ValueError(
+                f"unknown agent role {raw_role!r}; the chains are edited for: {allowed}"
+            ) from None
+        if role not in CHAIN_ROLES:
+            raise ValueError(
+                f"the {role.value} role has no user-level chain "
+                "(it inherits the parent run's model)"
+            )
+        if not isinstance(raw_refs, list):
+            raise ValueError(  # noqa: TRY004 - 400 transport mapping
+                f"chains[{role.value}] must be a list of references"
+            )
+        if len(raw_refs) > MAX_ROLE_DEFAULTS:
+            raise ValueError(
+                f"chains[{role.value}] is full: at most {MAX_ROLE_DEFAULTS} "
+                "models per role (the primary + the fallbacks)"
+            )
+        refs: list[ModelRef] = []
+        for i, raw_ref in enumerate(raw_refs):
+            if isinstance(raw_ref, (str, dict)):
+                ref = _parse_slot(role, raw_ref)
+            else:
+                ref = None
+            if not isinstance(ref, ModelRef):
+                raise ValueError(  # noqa: TRY004 - 400 transport mapping
+                    f'chains[{role.value}][{i}] must be a "provider/model" reference'
+                )
+            if ref not in refs:
+                refs.append(ref)
+        updates[role] = refs
+    defaults = dict(catalog.defaults)
+    for role, refs in updates.items():
+        if refs:
+            defaults[role] = refs
+        else:
+            defaults.pop(role, None)
+    updated = catalog.model_copy(update={"defaults": defaults})
+    store.save(updated)
+    dumped = dump_chains(updated)
+    ctx: WebContext = request.app[CTX_KEY]
+    _broadcast_changed(
+        ctx,
+        "chains_changed",
+        {"chains": dumped["chains"], "max": dumped["max"]},
+    )
+    return web.json_response(dumped)
+
+
 def register_settings_routes(app: web.Application) -> None:
     """The /settings surface. Called from ``web.make_app`` (lazy import
     there keeps the settings_api → web import cycle away)."""
@@ -606,6 +947,16 @@ def register_settings_routes(app: web.Application) -> None:
     # the drcode.json slots + the per-role override fields.
     app.router.add_get("/settings/models", get_model_settings)
     app.router.add_put("/settings/models", put_model_settings)
+    # The user-level provider catalog + fallback chains (the webui
+    # models tab's second and third sections): the UserModelsStore
+    # needs no wiring (it resolves the user config dir dynamically, so
+    # every shell serves it as is).
+    app.router.add_get("/settings/providers", get_providers)
+    app.router.add_put("/settings/providers", put_providers)
+    app.router.add_post("/settings/providers/check", post_providers_check)
+    app.router.add_post("/settings/providers/fetch-models", post_providers_fetch_models)
+    app.router.add_get("/settings/chains", get_chains)
+    app.router.add_put("/settings/chains", put_chains)
     # The status-bar projection: one light read, the boot seed of the
     # row of setting indicators (the live updates ride the
     # settings_changed frames above).

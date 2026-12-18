@@ -483,6 +483,12 @@
       if (settingsMod) { return settingsMod.applySettingsFrame(state, frame); }
       return state;
     }
+    // The provider catalog + chains live feed: a PUT (this or another
+    // web client) carries the fresh projection — the same untouched-
+    // draft discipline as settings_changed above.
+    if ((ev === "providers_changed" || ev === "chains_changed") && settingsMod) {
+      return settingsMod.applySettingsFrame(state, frame);
+    }
     if (ev === "goals_changed") {
       // The sidebar's «Goals» section first: the frame carries the
       // fresh display tree — patch the read-only tree in place (no
@@ -4315,6 +4321,55 @@
     },
     saveModels: function (state, rest) {
       return settingsMod ? settingsMod.saveModels(state, rest) : Promise.resolve(null);
+    },
+    // the provider catalog + chains (the models tab's user-level
+    // sections — the logic lives in settings.js)
+    loadCatalog: function (state, rest) {
+      return settingsMod ? settingsMod.loadCatalog(state, rest) : Promise.resolve(null);
+    },
+    saveProviders: function (state, rest) {
+      return settingsMod ? settingsMod.saveProviders(state, rest) : Promise.resolve(null);
+    },
+    saveChains: function (state, rest) {
+      return settingsMod ? settingsMod.saveChains(state, rest) : Promise.resolve(null);
+    },
+    providersDraftDiffers: function (state) {
+      return settingsMod ? settingsMod.providersDraftDiffers(state) : false;
+    },
+    chainsDraftDiffers: function (state) {
+      return settingsMod ? settingsMod.chainsDraftDiffers(state) : false;
+    },
+    addProvider: function (state, name) {
+      if (settingsMod) { return settingsMod.addProvider(state, name); }
+      return state;
+    },
+    removeProvider: function (state, pi) {
+      if (settingsMod) { return settingsMod.removeProvider(state, pi); }
+      return state;
+    },
+    addProviderModel: function (state, pi, modelId) {
+      if (settingsMod) { return settingsMod.addProviderModel(state, pi, modelId); }
+      return state;
+    },
+    removeProviderModel: function (state, pi, mi) {
+      if (settingsMod) { return settingsMod.removeProviderModel(state, pi, mi); }
+      return state;
+    },
+    checkProvider: function (state, rest, pi) {
+      return settingsMod ? settingsMod.checkProvider(state, rest, pi) : Promise.resolve(null);
+    },
+    fetchProviderModels: function (state, rest, pi) {
+      return settingsMod
+        ? settingsMod.fetchProviderModels(state, rest, pi)
+        : Promise.resolve(null);
+    },
+    addChainRef: function (state, role, ref) {
+      if (settingsMod) { return settingsMod.addChainRef(state, role, ref); }
+      return state;
+    },
+    removeChainRef: function (state, role, index) {
+      if (settingsMod) { return settingsMod.removeChainRef(state, role, index); }
+      return state;
     },
     addSkill: function (state, role, name) {
       if (settingsMod) { return settingsMod.addSkill(state, role, name); }

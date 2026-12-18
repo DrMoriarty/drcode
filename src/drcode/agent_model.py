@@ -256,6 +256,7 @@ async def probe_model(
     *,
     timeout: float = 5.0,
     health_check_url: str = "",
+    _transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[bool, str, str]:
     """Probe an OpenAI-compatible endpoint for availability without generating.
 
@@ -279,14 +280,17 @@ async def probe_model(
     model among their entries to count as a match; the pure endpoints only
     need 200. ``detail`` is empty on success; ``checked_url`` is the winning
     URL (or the fallback ``/chat/completions`` when no metadata endpoint
-    answered, or "" on failure).
+    answered, or "" on failure). The ``_transport`` parameter exists for
+    tests (httpx.MockTransport), mirroring ``fetch_models``.
     """
     verify = _ssl_verify()
     headers = _auth_headers(api_key)
 
     for url, needs_model in _candidate_urls(base_url, health_check_url):
         try:
-            async with httpx.AsyncClient(timeout=timeout, verify=verify) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout, verify=verify, transport=_transport
+            ) as client:
                 resp = await client.get(url, headers=headers)
         except httpx.HTTPError:
             # Transport failure: skip this candidate and try the next.
@@ -303,7 +307,9 @@ async def probe_model(
     # No metadata/availability endpoint answered — fall back to a real
     # generation ping so the connection is still validated.
     try:
-        async with httpx.AsyncClient(timeout=timeout, verify=verify) as client:
+        async with httpx.AsyncClient(
+            timeout=timeout, verify=verify, transport=_transport
+        ) as client:
             resp = await client.post(
                 f"{base_url.rstrip('/')}/chat/completions",
                 headers=headers,

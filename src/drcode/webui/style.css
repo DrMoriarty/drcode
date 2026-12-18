@@ -497,6 +497,7 @@ body.drc-strip-live #app {
   padding: 0.5rem 0.6rem;
   border-bottom: 1px solid var(--border);
   display: flex;
+  justify-content: flex-end;
   gap: 0.35rem;
 }
 

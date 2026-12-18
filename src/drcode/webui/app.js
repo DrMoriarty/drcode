@@ -39,16 +39,19 @@
  *     text filter is a CLIENT-SIDE case-insensitive substring over
  *     id+title+first prompt (instant, per keystroke, no refetch) and
  *     is the DIALOG's private dimension — it never narrows the
- *     sidebar (only searchHits applies it); the kind select re-issues
- *     GET /tasks with the query param (no status filter — the
- *     sidebar's collapsible categories ARE the status dimension); a
+ *     sidebar (only searchHits applies it); the kind AND status
+ *     selects re-issue GET /tasks with the query param (the status
+ *     select is the deliberate web-over-TUI extension — the TUI
+ *     Ctrl-F dialog has no status filter; the sidebar's collapsible
+ *     categories remain the sidebar's own status grouping); a
  *     task merged by a WS event / REST summary that no longer matches
  *     the active filters stays in the state but is not rendered (a
  *     filtered-out task hides, a matching one updates); an empty
  *     filtered result renders an explicit empty-state row;
  *   openTaskSearch / closeTaskSearch — the task-search dialog (the
  *     magnifier button's modal, the #goal-picker pattern): the text +
- *     kind controls live IN the dialog over a scrollable results list
+ *     status + kind controls live IN the dialog over a scrollable
+ *     results list
  *     (the same per-row info as the TUI Ctrl-F dialog: #id,
  *     [status/kind], markers, date, first-prompt snippet), a row click
  *     selects the task and closes the dialog; closing ALSO clears the
@@ -892,22 +895,24 @@
 
   /* The sidebar carries no filter controls anymore: the magnifier button
    * opens a modal dialog (the #goal-picker pattern) holding the text +
-   * kind controls over a scrollable results list — the same per-row
-   * info as the TUI Ctrl-F dialog (search_dialog._hit_line): #id,
-   * [status/kind], the markers (❌ failed verification / unfinished /
-   * merge-failed / the last error event), the date (completion when
-   * present, else creation) and the capped first-prompt snippet. The
-   * dialog's engine is the UNCHANGED client-side filter state
-   * (setTaskFilter / taskMatchesFilters): the text box filters per
-   * keystroke over the already-loaded list (a DIALOG-PRIVATE
-   * dimension — the sidebar behind the dialog never applies the text
-   * query, only the server-refetched kind dimension touches it), and
-   * every sidebar render keeps the
+   * status + kind controls over a scrollable results list — the same
+   * per-row info as the TUI Ctrl-F dialog (search_dialog._hit_line):
+   * #id, [status/kind], the markers (❌ failed verification /
+   * unfinished / merge-failed / the last error event), the date
+   * (completion when present, else creation) and the capped
+   * first-prompt snippet. The dialog's engine is the UNCHANGED
+   * client-side filter state (setTaskFilter / taskMatchesFilters):
+   * the text box filters per keystroke over the already-loaded list
+   * (a DIALOG-PRIVATE dimension — the sidebar behind the dialog never
+   * applies the text query, only the server-refetched status/kind
+   * dimensions touch it), and every sidebar render keeps the
    * results live (a WS merge that matches the filter appears in the
    * dialog too). A row click selects the task and closes the dialog;
    * ANY close (row pick, ×, backdrop) clears the active filters — the
    * dialog owns them for its lifetime, a closed dialog never leaves
-   * the sidebar silently filtered. */
+   * the sidebar silently filtered. The status select is the deliberate
+   * web-over-TUI extension (the TUI dialog has no status filter; the
+   * server's ?status= already supports it). */
 
   var SEARCH_SNIPPET_CAP = 200;
   var SEARCH_ERROR_CAP = 50;
@@ -2275,6 +2280,7 @@
     var taskSearchModalEl = document.getElementById("task-search-modal");
     var taskSearchResultsEl = document.getElementById("task-search-results");
     var searchTextInputEl = document.getElementById("task-filter-text");
+    var searchStatusSelEl = document.getElementById("task-filter-status");
     var searchKindSelEl = document.getElementById("task-filter-kind");
     var confirmReturnFocus = null;
     var handles = {};
@@ -3120,6 +3126,7 @@
         return;
       }
       if (searchTextInputEl) { searchTextInputEl.value = state.filters.text || ""; }
+      if (searchStatusSelEl) { searchStatusSelEl.value = state.filters.status || ""; }
       if (searchKindSelEl) { searchKindSelEl.value = state.filters.kind || ""; }
       if (!taskSearchResultsEl) { return; }
       while (taskSearchResultsEl.children.length) {
@@ -3858,12 +3865,13 @@
     }
     // The task-search dialog (the magnifier button's modal): open
     // focuses the text box; the box applies INSTANTLY (per keystroke,
-    // client-side over the already-loaded list — the status dimension
-    // is the category grouping, there is no status select), the kind
-    // select re-issues GET /tasks with the query param. A result-row
-    // click selects the task and closes the dialog; every other close
-    // (×, backdrop) just clears the filters. The results list carries
-    // the delegated .action walk (the #tasks discipline).
+    // client-side over the already-loaded list), the kind AND status
+    // selects re-issue GET /tasks with the query param (the status
+    // select is the deliberate web-over-TUI extension — the TUI Ctrl-F
+    // dialog has no status filter). A result-row click selects the
+    // task and closes the dialog; every other close (×, backdrop) just
+    // clears the filters. The results list carries the delegated
+    // .action walk (the #tasks discipline).
     var searchOpenBtn = document.getElementById("task-search-open");
     var filterText = document.getElementById("task-filter-text");
     if (searchOpenBtn) {
@@ -3882,6 +3890,16 @@
     if (filterKind) {
       filterKind.addEventListener("change", function () {
         setTaskFilter(state, rest, { kind: filterKind.value });
+      });
+    }
+    // The status select: the deliberate web-over-TUI extension — the
+    // option set mirrors the sidebar's TASK_CATS and a change re-issues
+    // GET /tasks with ?status= (the same setTaskFilter path the kind
+    // select takes; the dialog's close still resets it).
+    var filterStatus = document.getElementById("task-filter-status");
+    if (filterStatus) {
+      filterStatus.addEventListener("change", function () {
+        setTaskFilter(state, rest, { status: filterStatus.value });
       });
     }
     var searchCloseBtn = document.getElementById("task-search-close");

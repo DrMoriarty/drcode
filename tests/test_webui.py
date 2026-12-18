@@ -507,6 +507,7 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-search-backdrop"',
         'id="task-search-results"',
         'id="task-filter-text"',
+        'id="task-filter-status"',
         'id="task-filter-kind"',
         'id="side-new"',
         # the confirm-dialog layer over the destructive lifecycle ops
@@ -516,11 +517,13 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="confirm-cancel"',
     ):
         assert marker in body, marker
-    # the old filter UI is gone with the search-dialog redesign
+    # the old filter UI is gone with the search-dialog redesign —
+    # EXCEPT #task-filter-status: the id lives again, but inside the
+    # search modal (the deliberate web-over-TUI status filter) — the
+    # old inline #task-filters block stays gone
     for stale in (
         'id="queue-section"',
         'id="queue-head"',
-        'id="task-filter-status"',
         'id="task-filters"',
         'id="task-filter-clear"',
         'class="filter-row"',
@@ -1407,6 +1410,7 @@ const els = {
   "task-search-backdrop": new El("div"),
   "task-search-results": new El("ul"),
   "task-filter-text": Object.assign(new El("input"), { value: "" }),
+  "task-filter-status": Object.assign(new El("select"), { value: "" }),
   // the status bar (the bottom row of setting indicators; the chips +
   // separators are rendered fresh by the adapter, so the footer starts
   // empty, exactly like the served page)
@@ -1939,6 +1943,7 @@ process.stdout.write(JSON.stringify({
   taskSearch: {
     visible: !els["task-search-modal"].hidden,
     text: els["task-filter-text"].value,
+    status: els["task-filter-status"] ? els["task-filter-status"].value : "",
     kind: els["task-filter-kind"].value,
     results: dump(els["task-search-results"]),
   },
@@ -5317,8 +5322,9 @@ async def test_search_dialog_filters_by_prompt_substring(tmp_path: Path) -> None
 async def test_kind_filter_travels_as_query_param(tmp_path: Path) -> None:
     # The kind select re-issues GET /tasks with the EXISTING query
     # parameter (?kind=) — the server does the filtering, the response
-    # replaces the list. (The status dimension is the sidebar's
-    # collapsible category grouping now — no status select.) Closing
+    # replaces the list. (The status select — a later web-over-TUI
+    # extension — takes the same path; the sidebar's own status
+    # dimension remains the collapsible category grouping.) Closing
     # the dialog resets the kind and re-fetches the unfiltered list.
     dom = run_webui(
         tmp_path,
@@ -5391,6 +5397,153 @@ async def test_kind_filter_travels_as_query_param(tmp_path: Path) -> None:
         "/tasks",
     ]
     assert [line_of(r)["children"][1]["text"] for r in rows_of(dom2)] == ["#t1", "#t2"]
+
+
+async def test_status_filter_travels_as_query_param(tmp_path: Path) -> None:
+    # The status select (the DELIBERATE web-over-TUI extension — the
+    # TUI Ctrl-F dialog has no status filter) re-issues GET /tasks
+    # with the ?status= parameter — the server does the filtering, the
+    # response replaces the list. The result rows keep the TUI row
+    # shape unchanged.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", status="queued"),
+                        task_summary_payload("t2", title="Beta", status="completed"),
+                    ]
+                },
+            ),
+            route(
+                "GET",
+                r"^/tasks\?status=completed$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t2", title="Beta", status="completed")
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-status", "value": "completed"}},
+        ],
+    )
+    assert [c["path"] for c in dom["calls"]] == [
+        "/tasks",
+        "/tasks?status=completed",
+    ]
+    assert [r["children"][0]["text"] for r in search_rows(dom)] == ["#t2"]
+    assert dom["state"]["filters"] == {
+        "text": "",
+        "status": "completed",
+        "kind": "",
+    }
+    assert dom["taskSearch"]["status"] == "completed"
+    # the close clears the status filter and re-fetches the full list
+    # (the same close-owns-the-filters behaviour as the kind select)
+    dom2 = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks\?status=completed$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t2", title="Beta", status="completed")
+                    ]
+                },
+            ),
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", status="queued"),
+                        task_summary_payload("t2", title="Beta", status="completed"),
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-status", "value": "completed"}},
+            {"op": {"op": "closeTaskSearch"}},
+            {"settle": True},  # the close's unfiltered refetch lands
+        ],
+    )
+    assert dom2["taskSearch"]["visible"] is False
+    assert dom2["state"]["filters"]["status"] == ""
+    assert [c["path"] for c in dom2["calls"]] == [
+        "/tasks?status=completed",
+        "/tasks",
+    ]
+    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom2)] == ["#t1", "#t2"]
+    # reopening the dialog re-seeds the controls from the (reset) state
+    dom3 = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"filter": {"id": "task-filter-status", "value": "hold"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"op": {"op": "closeTaskSearch"}},
+            {"op": {"op": "openTaskSearch"}},
+        ],
+    )
+    assert dom3["taskSearch"]["status"] == ""
+
+
+async def test_status_and_kind_filters_combine_in_one_query(tmp_path: Path) -> None:
+    # Both selects active → ONE refetch carrying BOTH query params
+    # (tasksPath joins them in the stable status-then-kind order).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "GET",
+                r"^/tasks\?status=completed&kind=bug$",
+                json_={
+                    "tasks": [
+                        task_summary_payload(
+                            "t2", title="Beta", status="completed", kind="bug"
+                        )
+                    ]
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-status", "value": "completed"}},
+            {"filter": {"id": "task-filter-kind", "value": "bug"}},
+        ],
+    )
+    assert [c["path"] for c in dom["calls"]] == [
+        "/tasks",
+        "/tasks?status=completed",
+        "/tasks?status=completed&kind=bug",
+    ]
+    assert [r["children"][0]["text"] for r in search_rows(dom)] == ["#t2"]
 
 
 async def test_search_dialog_renders_the_tui_row_info(tmp_path: Path) -> None:

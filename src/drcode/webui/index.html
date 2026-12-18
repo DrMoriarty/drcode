@@ -583,15 +583,15 @@
     </div>
   </div>
   <!-- The task-search dialog (the magnifier button's modal): one text
-       input (#id / title / prompt substring), one kind select, one
-       scrollable results list — the same per-row info as the TUI
-       Ctrl-F dialog (#id, [status/kind], markers, date, first-prompt
-       snippet). A row click selects the task and closes the dialog
-       (the close ALSO clears the active filters, so the sidebar
-       returns to the full list). The same .modal-backdrop/.modal-box
-       pattern as #goal-picker; the filter control ids are the old
-       inline ones (#task-filter-text / #task-filter-kind) — the
-       client-side filter logic is unchanged. -->
+       input (#id / title / prompt substring), one status select, one
+       kind select, one scrollable results list — the same per-row info
+       as the TUI Ctrl-F dialog (#id, [status/kind], markers, date,
+       first-prompt snippet). A row click selects the task and closes
+       the dialog (the close ALSO clears the active filters, so the
+       sidebar returns to the full list). The same .modal-backdrop/
+       .modal-box pattern as #goal-picker; the filter control ids are
+       the old inline ones (#task-filter-text / #task-filter-status /
+       #task-filter-kind) — the client-side filter logic is unchanged. -->
   <div id="task-search-modal" hidden aria-label="task search">
     <div class="modal-backdrop" id="task-search-backdrop"></div>
     <div class="modal-box task-search-box" role="dialog" aria-modal="true" aria-labelledby="task-search-title">
@@ -602,9 +602,21 @@
       <div class="task-search-controls">
         <input id="task-filter-text" placeholder="filter by #id or title…"
                aria-label="task search">
-        <!-- No status select: the sidebar's task list IS grouped into
-             collapsible status categories — filtering by status happens
-             by collapsing/expanding them. -->
+        <!-- The status select is a deliberate extension OVER the TUI
+             Ctrl-F dialog (which has no status filter): the option set
+             mirrors the sidebar's collapsible status categories
+             (TASK_CATS in app.js); a choice re-issues GET /tasks with
+             ?status= — the server does the filtering. -->
+        <select id="task-filter-status" aria-label="filter by status">
+          <option value="">all statuses</option>
+          <option value="queued">queued</option>
+          <option value="draft">draft</option>
+          <option value="hold">hold</option>
+          <option value="active">active</option>
+          <option value="testing">testing</option>
+          <option value="completed">completed</option>
+          <option value="clarification">clarification</option>
+        </select>
         <select id="task-filter-kind" aria-label="filter by kind">
           <option value="">all kinds</option>
           <option value="feature">feature</option>

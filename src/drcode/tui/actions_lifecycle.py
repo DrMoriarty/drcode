@@ -411,15 +411,19 @@ class TaskLifecycleLayer(DrCodeState):
         task = self.viewed
         if not self._can_edit_dependencies(task) or task is None:
             return
-        # Candidates: everything still unfinished (a COMPLETED task can
-        # never block anything), minus the task itself and the deps it
-        # already has (those are visible in the header itself).
+        # Candidates: everything still unfinished — COMPLETED (including
+        # cancelled tasks, which are completed + the cancelled marker),
+        # HOLD and CANCELLED tasks can never block anything — minus the
+        # task itself and the deps it already has (those are visible in
+        # the header itself).
         candidates = [
             other
             for other in self.manager.all_tasks()
             if other.id != task.id
             and other.id not in task.depends_on
             and other.status is not TaskStatus.COMPLETED
+            and other.status is not TaskStatus.HOLD
+            and not other.cancelled
         ]
         if not candidates:
             self.notify(

@@ -2861,8 +2861,9 @@
     function renderDepPicker(state) {
       /* The dependency picker: visibility + the option list over the
        * loaded task list — the picker task itself, its already-listed
-       * dependencies and every completed / on-hold task excluded (a
-       * dep on a finished or held task would stall the chain). No
+       * dependencies and every completed / on-hold / cancelled task
+       * excluded (a dep on a finished, held or cancelled task would
+       * stall the chain; the TUI picker applies the same filter). No
        * placeholder option: the save with an empty selection is a
        * no-op. A missing shell (the DOM shim of a scenario that does
        * not exercise the dialog) degrades to a no-op. */
@@ -2880,7 +2881,7 @@
       state.tasks.forEach(function (c) {
         if (c.id === t.id) { return; }
         if (t.depends_on && t.depends_on.indexOf(c.id) >= 0) { return; }
-        if (c.status === "completed" || c.hold) { return; }
+        if (c.status === "completed" || c.hold || c.cancelled) { return; }
         var opt = document.createElement("option");
         opt.value = c.id;
         opt.textContent = "#" + c.id + " " + (c.title || "(untitled)");

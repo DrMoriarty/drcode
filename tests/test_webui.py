@@ -3415,9 +3415,10 @@ async def test_deps_add_button_click_rides_the_patch_path(tmp_path: Path) -> Non
 @requires_node
 async def test_dep_picker_filters_completed_and_hold_tasks(tmp_path: Path) -> None:
     # The modal's candidate list: the picker task itself, the
-    # already-listed dependencies and every COMPLETED or ON-HOLD task
-    # are excluded (a dep on a finished or held task would stall the
-    # chain); Escape and the empty selection send nothing.
+    # already-listed dependencies and every COMPLETED, ON-HOLD or
+    # CANCELLED task are excluded (a dep on a finished, held or
+    # cancelled task would stall the chain); Escape and the empty
+    # selection send nothing.
     routes = [
         route(
             "GET",
@@ -3430,6 +3431,9 @@ async def test_dep_picker_filters_completed_and_hold_tasks(tmp_path: Path) -> No
                     task_summary_payload("t4", title="Delta", status="hold"),
                     task_summary_payload("t5", title="Epsilon"),
                     task_summary_payload("t6", title="Zeta", status="active"),
+                    task_summary_payload(
+                        "t7", title="Eta", status="completed", cancelled=True
+                    ),
                 ]
             },
         ),
@@ -3445,7 +3449,8 @@ async def test_dep_picker_filters_completed_and_hold_tasks(tmp_path: Path) -> No
         sequence=base + [{"click": "th-dep-add-btn"}],
     )
     # Only the eligible candidates: t5 and t6 (self t1, the listed t2,
-    # the completed t3 and the held t4 are all filtered out).
+    # the completed t3, the held t4 and the cancelled t7 are all
+    # filtered out).
     assert dom["depPicker"]["visible"] is True
     assert dom["depPicker"]["options"] == ["t5", "t6"]
 

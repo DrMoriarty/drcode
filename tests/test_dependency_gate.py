@@ -543,6 +543,38 @@ async def test_header_dependency_link_opens_picker_and_links(
         assert "app.pick_dependency" in extra
 
 
+async def test_dep_picker_excludes_hold_and_cancelled_tasks(
+    app: DrCodeApp,
+) -> None:
+    """The picker's candidate list excludes held and cancelled tasks too
+    (not only completed ones): a dep on a held or cancelled task would
+    stall the chain forever. Cancelled tasks are completed + the
+    cancelled marker, so they are covered by the completed filter —
+    the explicit `not other.cancelled` clause keeps the invariant even
+    if the status mapping ever changes."""
+    from drcode.tui.deps_picker import DependencyPicker
+
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        viewed = app.manager.create("viewed", "x")
+        held = app.manager.create("held", "x")
+        app.manager.set_hold(held.id, on=True)
+        cancelled = app.manager.create("cancelled", "x")
+        app.manager.cancel(cancelled.id)
+        live = app.manager.create("live", "x")
+        app.view_task(viewed.id)
+        await pilot.pause()
+
+        app.action_pick_dependency()
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, DependencyPicker)
+        listing = screen.query_one("#deps-picker-list", ListView)
+        ids = {w.task_id for w in listing.children if isinstance(w, TaskItem)}
+        assert ids == {live.id}, "held and cancelled tasks are not offered"
+        assert held.id not in ids and cancelled.id not in ids
+
+
 async def test_dependency_picker_click_does_not_view_picked_task(
     app: DrCodeApp,
 ) -> None:

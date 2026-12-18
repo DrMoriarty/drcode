@@ -2234,6 +2234,28 @@ body.drc-strip-live #app {
 
 .set-row textarea { resize: vertical; }
 
+/* The dirty-field highlight (settings.js's setDirty): ONE accent frame
+ * for every field kind a settings tab hosts — text inputs, selects,
+ * textareas, number fields, checkboxes and the dynamically rendered
+ * models-tab inputs share the class, so an edited-vs-base value reads
+ * the same way everywhere in the modal. */
+#settings-panel .set-dirty {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+#settings-panel .set-dirty[type="checkbox"] {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The skills editor is a block row: its dirty class frames the whole
+ * .set-block (the map travels wholesale). */
+#settings-panel .set-block.set-dirty {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
 .set-block {
   flex-direction: column;
   align-items: stretch;

@@ -1405,6 +1405,11 @@ const els = {
   "set-code_index_mode": Object.assign(new El("select"), { value: "" }),
   "set-principles_mode": Object.assign(new El("select"), { value: "" }),
   "settings-skills": new El("ul"),
+  // the skills editor's .set-block wrapper (the served markup's parent
+  // of #settings-skills — renderSkills toggles the block's dirty class
+  // through parentNode)
+  "settings-skills-block": Object.assign(new El("div"),
+    { className: "set-row set-block" }),
   "settings-skill-role": Object.assign(new El("select"), { value: "coder" }),
   "settings-skill-name": Object.assign(new El("input"), { value: "" }),
   "settings-skill-add": new El("button"),
@@ -1442,6 +1447,10 @@ global.document = {
     (docListeners[type] = docListeners[type] || []).push(fn);
   },
 };
+
+// The skills block wraps its list (the served markup's structure —
+// the block is the dirty-highlight row of the skills editor).
+els["settings-skills-block"].appendChild(els["settings-skills"]);
 
 // The merge screen's static action buttons (their disabled state is
 // carried in the className — the dump reports it per id).
@@ -1872,10 +1881,16 @@ process.stdout.write(JSON.stringify({
       acc[id] = {
         value: els[id].value === undefined ? null : els[id].value,
         checked: !!els[id].checked,
+        // the dirty-field highlight rides the className
+        class: els[id].className,
       };
       return acc;
     }, {}),
+    splitClass: els["set-split_giant_prompt"].className,
     skills: dump(els["settings-skills"]),
+    skillsBlockClass: els["settings-skills"].parentNode
+      ? els["settings-skills"].parentNode.className
+      : null,
     skillAdd: {
       role: els["settings-skill-role"].value,
       name: els["settings-skill-name"].value,
@@ -6879,6 +6894,29 @@ def calls_to(dom: dict[str, Any], method: str, path_re: str) -> list[dict[str, A
     ]
 
 
+def node_by_id(node: dict[str, Any], node_id: str) -> dict[str, Any] | None:
+    """The dumped DOM is a nested dict tree (the harness's dump()); this
+    walks it for the one node carrying the id — the dynamically
+    rendered models-tab inputs live only there."""
+    if node.get("id") == node_id:
+        return node
+    for child in node.get("children", []):
+        found = node_by_id(child, node_id)
+        if found is not None:
+            return found
+    return None
+
+
+def dirty_fields(dom: dict[str, Any]) -> list[str]:
+    """The settings screen's static field ids carrying the dirty
+    highlight class."""
+    return [
+        fid
+        for fid, f in dom["settings"]["fields"].items()
+        if "set-dirty" in (f["class"] or "")
+    ]
+
+
 async def test_settings_screen_opens_and_renders_all_four_tabs(tmp_path: Path) -> None:
     dom = run_webui(tmp_path, sequence=OPEN_SEQ, routes=settings_routes())
     s = dom["settings"]
@@ -7999,6 +8037,179 @@ async def test_settings_models_put_skipped_without_a_models_diff(
     )
     assert len(calls_to(dom, "PATCH", r"^/settings$")) == 1
     assert not calls_to(dom, "PUT", r"^/settings/models$")
+
+
+async def test_settings_dirty_highlight_tracks_edits_per_field(
+    tmp_path: Path,
+) -> None:
+    """The dirty-field highlight: any field edited against its loaded
+    base carries .set-dirty (text, number and checkbox alike), an
+    untouched neighbour stays clean, and RETURNING a field to its
+    original value clears the class at once — no save needed."""
+    # a text edit highlights exactly its own field
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ + [{"set": {"id": "set-completed_retention", "value": "30"}}],
+        routes=settings_routes(),
+    )
+    fields = dom["settings"]["fields"]
+    assert "set-dirty" in fields["set-completed_retention"]["class"]
+    assert "set-dirty" not in fields["set-verification"]["class"]
+
+    # the revert clears it immediately, another edit stays highlighted
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"set": {"id": "set-completed_retention", "value": "30"}},
+            {"set": {"id": "set-completed_retention", "value": "7"}},
+            {"set": {"id": "set-max_dev_rounds", "value": "5"}},
+        ],
+        routes=settings_routes(),
+    )
+    fields = dom["settings"]["fields"]
+    assert "set-dirty" not in fields["set-completed_retention"]["class"]
+    assert "set-dirty" in fields["set-max_dev_rounds"]["class"]
+
+    # a checkbox: the same one class, cleared on uncheck
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"check": {"id": "set-agent_creates_drafts", "on": True}},
+            {"check": {"id": "set-agent_creates_drafts", "on": False}},
+            {"check": {"id": "set-generate_task_titles", "on": True}},
+        ],
+        routes=settings_routes(),
+    )
+    fields = dom["settings"]["fields"]
+    assert "set-dirty" not in fields["set-agent_creates_drafts"]["class"]
+    assert "set-dirty" in fields["set-generate_task_titles"]["class"]
+
+
+async def test_settings_dirty_highlight_clears_after_apply_and_save(
+    tmp_path: Path,
+) -> None:
+    """A successful apply/save re-seeds the drafts from the server
+    dump — the re-render recomputes every field against the fresh base
+    and the highlight is gone naturally (the modal stays open on
+    apply, closes on save)."""
+    routes = settings_routes() + [
+        route("PATCH", r"^/settings$", json_=settings_payload()),
+    ]
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"set": {"id": "set-completed_retention", "value": "30"}},
+            {"set": {"id": "set-verification", "value": "none"}},
+            {"click": "settings-apply"},
+        ],
+        routes=routes,
+    )
+    fields = dom["settings"]["fields"]
+    # the canned PATCH response is the seeded base again
+    assert fields["set-completed_retention"]["value"] == "7"
+    assert dirty_fields(dom) == []
+    assert dom["state"]["view"] == "settings"
+
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"set": {"id": "set-completed_retention", "value": "30"}},
+            {"click": "settings-save"},
+        ],
+        routes=routes,
+    )
+    assert dirty_fields(dom) == []
+    assert dom["state"]["view"] == "run"
+
+
+async def test_settings_dirty_highlight_masked_secret_and_skills_block(
+    tmp_path: Path,
+) -> None:
+    """The masked token ("***" = the GET sentinel) is never dirty at
+    load; a typed value is. The skills editor highlights as a WHOLE
+    block (the map travels wholesale)."""
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"set": {"id": "set-github_token", "value": "fresh"}},
+        ],
+        routes=settings_routes(),
+    )
+    assert "set-dirty" in dom["settings"]["fields"]["set-github_token"]["class"]
+    assert dirty_fields(dom) == ["set-github_token"]
+
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"set": {"id": "settings-skill-name", "value": "deploy"}},
+            {"click": "settings-skill-add"},
+        ],
+        routes=settings_routes(),
+    )
+    assert dom["settings"]["skillsBlockClass"] is not None
+    assert "set-dirty" in dom["settings"]["skillsBlockClass"]
+    assert dirty_fields(dom) == []
+
+
+async def test_settings_models_fields_dirty_highlight_and_apply_clear(
+    tmp_path: Path,
+) -> None:
+    """The models tab's dynamically rendered inputs highlight per field
+    against the mBase snapshot (the slot select, the named ref, the
+    split checkbox); a successful apply re-seeds the models draft from
+    the PUT response and every class is gone."""
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"set": {"id": "slot-coding", "value": "named"}},
+            {"set": {"id": "slot-named-coding", "value": "openai/gpt-5"}},
+            {"check": {"id": "set-split_giant_prompt", "on": True}},
+        ],
+        routes=settings_routes(),
+    )
+    roles = dom["settings"]["modelRoles"]
+    slot_coding = node_by_id(roles, "slot-coding")
+    named_coding = node_by_id(roles, "slot-named-coding")
+    slot_research = node_by_id(roles, "slot-research")
+    assert slot_coding is not None
+    assert named_coding is not None
+    assert "set-dirty" in slot_coding["class"]
+    assert "set-dirty" in named_coding["class"]
+    assert slot_research is not None
+    assert "set-dirty" not in slot_research["class"]
+    assert "set-dirty" in dom["settings"]["splitClass"]
+
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"set": {"id": "slot-coding", "value": "named"}},
+            {"set": {"id": "slot-named-coding", "value": "openai/gpt-5"}},
+            {"check": {"id": "set-split_giant_prompt", "on": True}},
+            {"click": "settings-apply"},
+        ],
+        routes=settings_routes()
+        + [route("PUT", r"^/settings/models$", json_=models_payload())],
+    )
+    assert len(calls_to(dom, "PUT", r"^/settings/models$")) == 1
+    assert dom["settings"]["splitClass"] is not None
+    assert "set-dirty" not in dom["settings"]["splitClass"]
+    roles = dom["settings"]["modelRoles"]
+    assert node_by_id(roles, "slot-named-coding") is None  # back to unset
+    slot_coding = node_by_id(roles, "slot-coding")
+    assert slot_coding is not None
+    assert "set-dirty" not in slot_coding["class"]
 
 
 async def test_settings_close_returns_to_the_run_view(tmp_path: Path) -> None:

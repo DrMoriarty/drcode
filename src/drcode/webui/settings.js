@@ -20,7 +20,13 @@
  * models); the ONE common footer (no per-tab save buttons) saves them:
  * saveAllSettings PATCHes every tab that carries a real draft-vs-base
  * diff and PUTs the models only when the models draft differs —
- * «apply» then stays open, «save» closes the modal.
+ * «apply» then stays open, «save» closes the modal. Every field whose
+ * draft value differs from its loaded base carries the .set-dirty
+ * highlight (one accent frame for text/checkbox/select and the dynamic
+ * models-tab inputs; toggled live in the field listeners — returning a
+ * value to its original clears the class at once — and recomputed on
+ * every render, so a successful apply/save re-seed clears them all
+ * naturally).
  * The goals registry has NO tab here — editing lives in the standalone
  * goals window (the sidebar's Goals section entries, below);
  * loadGoals serves that window and its WS frames. The principles
@@ -236,6 +242,68 @@
 
   function copy(v) {
     return JSON.parse(JSON.stringify(v === undefined ? null : v));
+  }
+
+  /* -- the dirty-field highlight ------------------------------------------------
+   * Any field whose draft value differs from its loaded base gets ONE
+   * class (.set-dirty — the same accent frame for text/checkbox/select
+   * and the dynamic models-tab inputs). The comparison reuses the
+   * canon buildPatch diffs with, so a field is highlighted exactly
+   * when it would travel in a PATCH/PUT. The class is toggled in the
+   * render path (fillStatic / renderModels / renderSkills) AND
+   * directly in the field listeners (bind), so returning a field to
+   * its original value clears the highlight at once; a successful
+   * save/apply re-seeds the drafts from the server dump and the
+   * re-render clears every class naturally. */
+  var DIRTY_CLASS = "set-dirty";
+
+  function setDirty(node, on) {
+    var tokens = String(node.className || "")
+      .split(/\s+/)
+      .filter(function (t) { return t && t !== DIRTY_CLASS; });
+    if (on) { tokens.push(DIRTY_CLASS); }
+    node.className = tokens.join(" ");
+  }
+
+  function fieldChanged(state, def) {
+    /* The static TAB_FIELDS comparison: draft vs base through the
+     * same canon the PATCH diff uses; a masked secret never counts as
+     * changed ("***" is the GET sentinel, not a value). */
+    var s = state.settings;
+    if (!s.draft || !s.base) { return false; }
+    var v = draftGet(s.draft, def);
+    if (def.kind === "secret" && v === SECRET_MASK) { return false; }
+    return !eq(canon(def.kind, v), canon(def.kind, draftGet(s.base, def)));
+  }
+
+  function modelsFieldChanged(state, fname, role) {
+    /* The models tab's per-field comparison against the mBase
+     * snapshot (the same groups modelsDraftDiffers compares, one
+     * field at a time). */
+    var s = state.settings;
+    if (!s.mDraft || !s.mBase) { return false; }
+    var d = s.mDraft;
+    var b = s.mBase;
+    if (fname === "slot" || fname === "named") {
+      return d.slots[role] !== b.slots[role];
+    }
+    if (fname === "cmodel" || fname === "cbase" || fname === "ckey") {
+      var f = fname === "cmodel" ? "model"
+        : fname === "cbase" ? "base_url" : "api_key";
+      var dv = d.customs[role] || {};
+      var bv = b.customs[role] || {};
+      return (dv[f] || "") !== (bv[f] || "");
+    }
+    if (fname === "tok") {
+      return String(d.tokens[role] || "") !== String(b.tokens[role] || "");
+    }
+    if (fname === "to") {
+      return String(d.timeouts[role] || "") !== String(b.timeouts[role] || "");
+    }
+    if (fname === "eff") {
+      return String(d.efforts[role] || "") !== String(b.efforts[role] || "");
+    }
+    return false;
   }
 
   // -- state ---------------------------------------------------------------------
@@ -935,7 +1003,8 @@
             ? prev
             : (elNode.value || "unset");
           // The slot kind swaps the row's inputs (named ref / custom
-          // entry) — re-render immediately.
+          // entry) — re-render immediately (the fresh inputs carry
+          // their own dirty classes from renderModels).
           state.dom.renderSettings(state);
           return;
         }
@@ -953,6 +1022,7 @@
         else if (f === "tok") { d.tokens[role] = elNode.value; }
         else if (f === "to") { d.timeouts[role] = elNode.value; }
         else if (f === "eff") { d.efforts[role] = elNode.value; }
+        setDirty(elNode, modelsFieldChanged(state, f, role));
         return;
       }
       var def = null;
@@ -962,6 +1032,10 @@
       if (!def || !s.draft) { return; }
       draftSet(s.draft, def,
         def.kind === "bool" ? !!elNode.checked : elNode.value);
+      // The immediate highlight: toggled right here, so returning a
+      // field to its original value clears the class without waiting
+      // for a render.
+      setDirty(elNode, fieldChanged(state, def));
     }
     elNode.addEventListener("input", update);
     elNode.addEventListener("change", update);
@@ -1000,9 +1074,14 @@
           var v = draftGet(s.draft, def);
           if (def.kind === "bool") { node.checked = !!v; }
           else { node.value = v == null ? "" : String(v); }
+          setDirty(node, fieldChanged(state, def));
         });
       });
-      if (splitEl && s.mDraft) { splitEl.checked = !!s.mDraft.split; }
+      if (splitEl && s.mDraft) {
+        splitEl.checked = !!s.mDraft.split;
+        setDirty(splitEl,
+          !!s.mBase && !!s.mDraft.split !== !!s.mBase.split);
+      }
     }
 
     function renderSkills(state) {
@@ -1025,6 +1104,13 @@
       });
       if (!any) {
         skillsEl.appendChild(el("li", "muted", "(no skills enabled)"));
+      }
+      // The skills editor is a block, not a single field: the dirty
+      // highlight lands on its .set-block row (the skills map is
+      // replaced wholesale, so it is dirty as a unit). The headless
+      // shim keeps the static elements detached — no parentNode there.
+      if (skillsEl.parentNode) {
+        setDirty(skillsEl.parentNode, !eq(skills, state.settings.skillsBase || {}));
       }
     }
 
@@ -1057,6 +1143,7 @@
           });
         sel.value = kind;
         bind(sel, state);
+        setDirty(sel, modelsFieldChanged(state, "slot", role));
         row.appendChild(sel);
         if (kind === "named") {
           var named = el("input", "set-named");
@@ -1065,6 +1152,7 @@
           named.frole = role;
           named.value = d.slots[role].slice(6);
           bind(named, state);
+          setDirty(named, modelsFieldChanged(state, "named", role));
           row.appendChild(named);
         }
         if (kind === "custom") {
@@ -1081,6 +1169,7 @@
               inp.value = quad[2];
               inp.placeholder = quad[1];
               bind(inp, state);
+              setDirty(inp, modelsFieldChanged(state, quad[0], role));
               box.appendChild(inp);
             });
           row.appendChild(box);
@@ -1097,6 +1186,7 @@
         inp.value = d.tokens[role] || "";
         inp.placeholder = "inherit";
         bind(inp, state);
+        setDirty(inp, modelsFieldChanged(state, "tok", role));
         row.appendChild(inp);
         roleMapsEl.appendChild(row);
       });
@@ -1109,6 +1199,7 @@
       toInp.value = d.timeouts.compaction || "";
       toInp.placeholder = "default";
       bind(toInp, state);
+      setDirty(toInp, modelsFieldChanged(state, "to", "compaction"));
       toRow.appendChild(toInp);
       roleMapsEl.appendChild(toRow);
       ROLES.forEach(function (role) {
@@ -1128,6 +1219,7 @@
         });
         sel.value = d.efforts[role] || "";
         bind(sel, state);
+        setDirty(sel, modelsFieldChanged(state, "eff", role));
         row.appendChild(sel);
         roleMapsEl.appendChild(row);
       });
@@ -1324,7 +1416,11 @@
         if (s.mDraft) { s.mDraft.split = !!splitEl.checked; }
       });
       splitEl.addEventListener("change", function () {
-        if (s.mDraft) { s.mDraft.split = !!splitEl.checked; }
+        if (s.mDraft) {
+          s.mDraft.split = !!splitEl.checked;
+          setDirty(splitEl,
+            !!s.mBase && s.mDraft.split !== s.mBase.split);
+        }
       });
     }
 

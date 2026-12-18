@@ -105,8 +105,9 @@
  *     display tree: top_level + nested display_children). Loaded once
  *     at boot and kept live by the goals_changed WS frames the server
  *     already broadcasts per goal mutation (no polling); the rows show
- *     title/type/status only — a click routes to the settings
- *     screen's goals tab, where the editing lives;
+ *     title/type/status only — a click routes to the STANDALONE goals
+ *     window (openGoalsModal — the only goals editing surface, the
+ *     settings modal has no goals tab), where the editing lives;
  *   loadSidebarPrinciples / renderPrinciples — the sidebar's
  *     read-only «Principles» section over the EXISTING GET /principles
  *     surface (titles + lifecycle status badges, no op buttons).
@@ -336,6 +337,9 @@
       // -- principles window (the sidebar's «→ all principles…» modal;
       // the registry + editing state live in state.settings) --
       prinModal: { open: false },
+      // -- goals window (the sidebar's Goals section modal; the
+      // registry + editing state live in state.settings) --
+      goalsModal: { open: false },
       // -- main timeline (the selected task's history view) --
       // viewTask: the task whose history #timeline shows (null = the
       // default current-run view). transcript: the persistent dev
@@ -3435,11 +3439,11 @@
       });
     }
     // The sidebar's «Goals» section: read-only rows — a click routes
-    // to the settings screen's goals tab (where the editing lives),
-    // through the same walk-up-the-.action dispatch as the task ops.
-    // The utility rows share the dispatch: "→ all goals…" carries the
-    // same `goal-open` op as the tree rows (the full registry list),
-    // "+ add goal" carries `goal-add` — the same tab focused on the
+    // to the STANDALONE goals window (where the editing lives), through
+    // the same walk-up-the-.action dispatch as the task ops. The
+    // utility rows share the dispatch: "→ all goals…" carries the same
+    // `goal-open` op as the tree rows (the full registry list),
+    // "+ add goal" carries `goal-add` — the same window focused on the
     // creation form's title input (the TUI's GoalScreen add mode).
     var goalsListEl = document.getElementById("goals");
     if (goalsListEl) {
@@ -3451,8 +3455,7 @@
           return;
         }
         if (!settingsMod) { return; }
-        settingsMod.setSettingsTab(state, "goals");
-        settingsMod.openSettings(state, rest);
+        settingsMod.openGoalsModal(state, rest);
         if (node.action.op === "goal-add") {
           var newTitle = document.getElementById("goal-new-title");
           if (newTitle) { newTitle.focus(); }
@@ -3608,6 +3611,12 @@
         // run view), so its rung comes before the settings one.
         if (state.prinModal && state.prinModal.open && settingsMod) {
           settingsMod.closePrinciplesModal(state);
+          return;
+        }
+        // The goals window — same rung discipline as the principles
+        // window (a standalone modal over the run view).
+        if (state.goalsModal && state.goalsModal.open && settingsMod) {
+          settingsMod.closeGoalsModal(state);
           return;
         }
         // The settings modal is the bottommost overlay layer (the first
@@ -3961,6 +3970,17 @@
     },
     closePrinciplesModal: function (state) {
       if (settingsMod) { return settingsMod.closePrinciplesModal(state); }
+      return state;
+    },
+    // the standalone goals window (the sidebar's Goals section entries
+    // — the logic lives in settings.js)
+    openGoalsModal: function (state, rest) {
+      return settingsMod
+        ? settingsMod.openGoalsModal(state, rest)
+        : Promise.resolve(null);
+    },
+    closeGoalsModal: function (state) {
+      if (settingsMod) { return settingsMod.closeGoalsModal(state); }
       return state;
     },
     applySettingsFrame: function (state, frame) {

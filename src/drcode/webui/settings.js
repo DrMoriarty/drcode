@@ -16,11 +16,15 @@
  *   GET/POST /goals, PATCH /goals/{id}      — the goals registry
  *   GET /principles, PATCH /principles/{id} — the principles registry
  *
- * The screen is organized as FIVE tabs (project / agents / github /
- * models / goals); every tab saves through exactly one endpoint call
- * above. The principles registry has NO tab here — editing lives in
- * the standalone principles window (the sidebar's «→ all principles…»
- * entry, below); loadPrinciples serves that window and its WS frames. Live updates follow the server's WS frames —
+ * The screen is organized as FOUR tabs (project / agents / github /
+ * models); every tab saves through exactly one endpoint call above.
+ * The goals registry has NO tab here — editing lives in the standalone
+ * goals window (the sidebar's Goals section entries, below);
+ * loadGoals serves that window and its WS frames. The principles
+ * registry likewise has NO tab — editing lives in the standalone
+ * principles window (the sidebar's «→ all principles…» entry, below);
+ * loadPrinciples serves that window and its WS frames. Live updates
+ * follow the server's WS frames —
  * settings_changed (its payload carries the fresh masked settings and,
  * for a models PUT, the models projection), goals_changed (the display
  * tree) and principles_changed (the listing) patch the screen in place,
@@ -61,8 +65,10 @@
  *   openSettings / closeSettings     — the routing (state.view = "settings")
  *   setSettingsTab(state, tab)       — the tab switch (pure client-side)
  *   loadSettings / loadModels /      — the read surface (one ordinal per
- *   loadGoals / loadPrinciples         resource; loadPrinciples serves
- *                                      the principles window, not a tab)
+ *   loadGoals / loadPrinciples         resource; loadGoals serves the
+ *                                      goals window and loadPrinciples
+ *                                      the principles window — not a
+ *                                      settings tab)
  *   saveSettingsTab(state, rest, tab)— the PATCH (diffed draft → 400s
  *                                      degrade into toasts)
  *   saveModels(state, rest)          — the PUT (validated draft)
@@ -70,6 +76,11 @@
  *   startGoalEdit / saveGoalEdit /   — the goal editor + create +
  *   reparentGoal / archiveGoal /       reparent / archive (PATCHes)
  *   createGoal / cancelGoalEdit
+ *   openGoalsModal / closeGoalsModal — the standalone goals window
+ *                                      (the sidebar's Goals section
+ *                                      entries; the ONLY goals surface
+ *                                      — it owns the editing state + the
+ *                                      render path)
  *   startPrincipleEdit /             — the principle editor (body/status;
  *   savePrincipleEdit / cancelPrincipleEdit   the principles window's)
  *   openPrinciplesModal /            — the standalone principles window
@@ -303,8 +314,7 @@
     state.dom.renderSettings(state);
     var chain = Promise.resolve(null);
     chain = chain.then(function () { return loadSettings(state, rest); });
-    chain = chain.then(function () { return loadModels(state, rest); });
-    return chain.then(function () { return loadGoals(state, rest); });
+    return chain.then(function () { return loadModels(state, rest); });
   }
 
   function closeSettings(state) {
@@ -769,6 +779,40 @@
     return state;
   }
 
+  // -- the goals window ---------------------------------------------------------------
+
+  function openGoalsModal(state, rest) {
+    /* The standalone goals window (the sidebar's Goals section
+     * entries): the creation form + the full registry tree + the
+     * editor, over the run view — the ONLY goals editing surface since
+     * the settings modal's goals tab was removed. Mirrors
+     * openPrinciplesModal: the window renders from the shared state
+     * slice (state.settings.goals + editingGoal/goalDraft), so opening
+     * just flips state.goalsModal.open and re-renders; a fresh
+     * GET /goals follows (the sidebar's boot seed may be stale — the
+     * loadGoals ordinal governs the race). A leftover edit of a
+     * previous session starts cancelled. */
+    if (!state.settings) { initSettingsState(state); }
+    state.settings.editingGoal = null;
+    state.settings.goalDraft = null;
+    state.goalsModal = { open: true };
+    state.dom.renderSettings(state);
+    return loadGoals(state, rest);
+  }
+
+  function closeGoalsModal(state) {
+    /* The window's own cancel (×/backdrop/Escape): closes WITHOUT
+     * saving — an in-progress edit is discarded (a re-open re-seeds
+     * from the fresh GET dump). Pure client-side. */
+    state.goalsModal = { open: false };
+    if (state.settings) {
+      state.settings.editingGoal = null;
+      state.settings.goalDraft = null;
+    }
+    state.dom.renderSettings(state);
+    return state;
+  }
+
   // -- the WS frames -----------------------------------------------------------------
 
   function applySettingsFrame(state, frame) {
@@ -872,11 +916,12 @@
   function settingsDom() {
     var panelEl = document.getElementById("settings-panel");
     var titleEl = document.getElementById("settings-title");
-    var tabIds = ["project", "agents", "github", "models", "goals"];
+    var tabIds = ["project", "agents", "github", "models"];
     var skillsEl = document.getElementById("settings-skills");
     var modelRolesEl = document.getElementById("settings-model-roles");
     var roleMapsEl = document.getElementById("settings-role-maps");
-    var goalsEl = document.getElementById("settings-goals");
+    var goalsModalEl = document.getElementById("goals-modal");
+    var goalsEl = document.getElementById("goals-modal-list");
     var goalEditorEl = document.getElementById("goal-editor");
     var goalTitleEl = document.getElementById("goal-edit-title");
     var goalDescEl = document.getElementById("goal-edit-desc");
@@ -1084,6 +1129,12 @@
     }
 
     function renderGoals(state) {
+      /* The registry's only surface: the standalone goals window
+       * (visible only while state.goalsModal.open — the window's own
+       * show/hide flag). */
+      if (goalsModalEl) {
+        goalsModalEl.hidden = !(state.goalsModal && state.goalsModal.open);
+      }
       if (!goalsEl) { return; }
       while (goalsEl.children.length) {
         goalsEl.removeChild(goalsEl.children[goalsEl.children.length - 1]);
@@ -1249,7 +1300,7 @@
     }
 
     // Tab buttons + the panel head.
-    ["project", "agents", "github", "models", "goals"]
+    ["project", "agents", "github", "models"]
       .forEach(function (tab) {
         staticBtn("tab-" + tab, function () { setSettingsTab(state, tab); });
       });
@@ -1266,7 +1317,6 @@
     staticBtn("settings-refresh", function () {
       loadSettings(state, rest);
       loadModels(state, rest);
-      loadGoals(state, rest);
     });
 
     // The three settings tabs' save buttons.
@@ -1295,8 +1345,7 @@
 
     // The goals pane: the create row, the editor buttons and the
     // delegated tree-row actions (edit / archive).
-    staticBtn("goal-create-btn", function () {
-      var titleEl = document.getElementById("goal-new-title");
+    staticBtn("goal-create-btn", function () {      var titleEl = document.getElementById("goal-new-title");
       var typeEl = document.getElementById("goal-new-type");
       var parentEl = document.getElementById("goal-new-parent");
       var descEl = document.getElementById("goal-new-desc");
@@ -1323,6 +1372,16 @@
     staticBtn("goal-archive", function () {
       if (s.editingGoal) { archiveGoal(state, rest, s.editingGoal); }
     });
+    // The goals window's own dismissers (the ctx-modal discipline):
+    // × and the backdrop close WITHOUT saving (an in-progress edit is
+    // discarded — the same semantics as the settings modal's Escape).
+    staticBtn("goals-modal-close", function () { closeGoalsModal(state); });
+    var goalsBackdropEl = document.getElementById("goals-backdrop");
+    if (goalsBackdropEl) {
+      goalsBackdropEl.addEventListener("click", function () {
+        closeGoalsModal(state);
+      });
+    }
 
     // The principles window's editor buttons (the only principles
     // editing surface — the settings modal has no principles tab).
@@ -1358,7 +1417,7 @@
       });
     }
     delegated("settings-skills");
-    delegated("settings-goals");
+    delegated("goals-modal-list");
     delegated("principles-modal-list");
   }
 
@@ -1388,6 +1447,8 @@
     savePrincipleEdit: savePrincipleEdit,
     openPrinciplesModal: openPrinciplesModal,
     closePrinciplesModal: closePrinciplesModal,
+    openGoalsModal: openGoalsModal,
+    closeGoalsModal: closeGoalsModal,
     applySettingsFrame: applySettingsFrame,
     applyGoalsFrame: applyGoalsFrame,
     applyPrinciplesFrame: applyPrinciplesFrame,

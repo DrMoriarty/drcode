@@ -1455,7 +1455,8 @@ body.drc-strip-live #app {
 #dep-picker,
 #task-search-modal,
 #settings-panel,
-#principles-modal {
+#principles-modal,
+#goals-modal {
   position: fixed;
   inset: 0;
   z-index: 20;
@@ -1469,7 +1470,8 @@ body.drc-strip-live #app {
 #dep-picker[hidden],
 #task-search-modal[hidden],
 #settings-panel[hidden],
-#principles-modal[hidden] { display: none; }
+#principles-modal[hidden],
+#goals-modal[hidden] { display: none; }
 
 .modal-backdrop {
   position: absolute;
@@ -1618,6 +1620,20 @@ body.drc-strip-live #app {
 .principles-box { width: min(34rem, 92vw); max-height: 80vh; }
 
 #principles-modal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+/* The goals window (the sidebar's Goals section modal): the creation
+ * form, the registry tree and the editor block — the settings pane's
+ * .set-row / .set-block / .set-editor / .set-goal-row classes style
+ * them (they are global, not scoped to the settings box). */
+.goals-box { width: min(34rem, 92vw); max-height: 80vh; }
+
+#goals-modal-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -2203,7 +2219,13 @@ body.drc-strip-live #app {
   font-weight: bold;
 }
 
-.settings-pane button {
+/* The settings tabs' action buttons + the goals window's (the modal's
+ * dep-add-row / set-block buttons share the chrome; the window's
+ * .modal-head × is styled by .modal-head button — narrower selectors
+ * here keep that override intact). */
+.settings-pane button,
+.goals-box .set-block > button,
+.goals-box .set-editor button {
   align-self: flex-start;
   background: transparent;
   color: var(--text);
@@ -2215,13 +2237,15 @@ body.drc-strip-live #app {
   cursor: pointer;
 }
 
-.settings-pane button:hover { border-color: var(--accent); }
+.settings-pane button:hover,
+.goals-box .set-block > button:hover,
+.goals-box .set-editor button:hover { border-color: var(--accent); }
 
 #settings-skills,
 #settings-model-roles,
 #settings-role-maps,
-#settings-goals,
-#settings-principles {
+#goals-modal-list,
+#principles-modal-list {
   list-style: none;
   margin: 0;
   padding: 0;

@@ -241,7 +241,6 @@
       <button id="tab-agents" type="button">agents</button>
       <button id="tab-github" type="button">github / notify</button>
       <button id="tab-models" type="button">models</button>
-      <button id="tab-goals" type="button">goals</button>
     </div>
     <form id="settings-tab-project" class="settings-pane" hidden>
       <label class="set-row"><span>completed retention</span>
@@ -356,37 +355,6 @@
         <input id="set-split_giant_prompt" type="checkbox"></label>
       <button id="settings-save-models" type="button">apply</button>
     </form>
-    <form id="settings-tab-goals" class="settings-pane" hidden>
-      <div class="set-row set-block"><span>new goal</span>
-        <div class="dep-add-row">
-          <input id="goal-new-title" placeholder="title" aria-label="new goal title">
-          <select id="goal-new-type" aria-label="new goal type">
-            <option value="idea">idea</option>
-            <option value="goal">goal</option>
-            <option value="milestone">milestone</option>
-          </select>
-          <select id="goal-new-parent" aria-label="new goal parent"></select>
-        </div>
-        <input id="goal-new-desc" placeholder="description (optional)" aria-label="new goal description">
-        <button id="goal-create-btn" type="button">create goal</button></div>
-      <div id="goal-editor" class="set-editor" hidden>
-        <span id="goal-edit-title"></span>
-        <label class="set-row"><span>description</span>
-          <textarea id="goal-edit-desc" rows="2"></textarea></label>
-        <label class="set-row"><span>notes</span>
-          <textarea id="goal-edit-notes" rows="4"></textarea></label>
-        <div class="dep-add-row">
-          <select id="goal-edit-parent" aria-label="goal parent"></select>
-          <button id="goal-reparent" type="button">move under</button>
-          <button id="goal-archive" type="button">archive</button>
-        </div>
-        <div class="dep-add-row">
-          <button id="goal-save" type="button">save</button>
-          <button id="goal-edit-cancel" type="button">cancel</button>
-        </div>
-      </div>
-      <ul id="settings-goals" aria-label="goals tree"></ul>
-    </form>
     </div>
   </div>
   <!-- The principles window (the sidebar's «→ all principles…» entry):
@@ -421,6 +389,52 @@
         </div>
       </div>
       <ul id="principles-modal-list" aria-label="principles list"></ul>
+    </div>
+  </div>
+  <!-- The goals window (the sidebar's Goals section entries): a
+       standalone modal over the run view — the ONLY goals editing
+       surface (the settings modal has no goals tab): the creation
+       form (title/type/parent/description), the full goals registry
+       tree (one row per goal: edit/archive ops) and the goal editor
+       (description/notes + reparent/archive; the title is the row's
+       display line — the server's POST/PATCH /goals accept those).
+       The SAME .modal-backdrop/.modal-box pattern as #principles-modal. -->
+  <div id="goals-modal" hidden aria-label="goals">
+    <div class="modal-backdrop" id="goals-backdrop"></div>
+    <div class="modal-box goals-box" role="dialog" aria-modal="true" aria-labelledby="goals-modal-title">
+      <div class="modal-head">
+        <span id="goals-modal-title">goals</span>
+        <button id="goals-modal-close" type="button" aria-label="close goals window">×</button>
+      </div>
+      <div class="set-row set-block"><span>new goal</span>
+        <div class="dep-add-row">
+          <input id="goal-new-title" placeholder="title" aria-label="new goal title">
+          <select id="goal-new-type" aria-label="new goal type">
+            <option value="idea">idea</option>
+            <option value="goal">goal</option>
+            <option value="milestone">milestone</option>
+          </select>
+          <select id="goal-new-parent" aria-label="new goal parent"></select>
+        </div>
+        <input id="goal-new-desc" placeholder="description (optional)" aria-label="new goal description">
+        <button id="goal-create-btn" type="button">create goal</button></div>
+      <div id="goal-editor" class="set-editor" hidden>
+        <span id="goal-edit-title"></span>
+        <label class="set-row"><span>description</span>
+          <textarea id="goal-edit-desc" rows="2"></textarea></label>
+        <label class="set-row"><span>notes</span>
+          <textarea id="goal-edit-notes" rows="4"></textarea></label>
+        <div class="dep-add-row">
+          <select id="goal-edit-parent" aria-label="goal parent"></select>
+          <button id="goal-reparent" type="button">move under</button>
+          <button id="goal-archive" type="button">archive</button>
+        </div>
+        <div class="dep-add-row">
+          <button id="goal-save" type="button">save</button>
+          <button id="goal-edit-cancel" type="button">cancel</button>
+        </div>
+      </div>
+      <ul id="goals-modal-list" aria-label="goals tree"></ul>
     </div>
   </div>
   <div id="merge-panel" hidden aria-label="merge screen">

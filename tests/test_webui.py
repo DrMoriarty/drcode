@@ -161,8 +161,8 @@ Four layers are verified:
   gained the additive header fields (``status_changed_at``, ``cost_usd``,
   ``fix_rounds``, ``model_request_count``, ``isolation_pinned``).
 
-- **Settings screen (S4, ``webui/settings.js``)** — the five-tab settings
-  surface (project / agents / github / models / goals) over
+- **Settings screen (S4, ``webui/settings.js``)** — the four-tab settings
+  surface (project / agents / github / models) over
   the S1–S3 REST API: the header "settings" button opens the MODAL
   (the ctx-modal discipline: backdrop + centered box over the run view;
   (``openSettings`` fetches the three reads — /settings, /settings/models,
@@ -179,9 +179,11 @@ Four layers are verified:
   the TUI-Apply shape (every group travels; slots as null / "custom" /
   flat "provider/model", custom entries on demand with the masked key
   kept server-side; a custom slot without model+base_url is refused
-  client-side). Goals: create (POST), edit description/notes, reparent,
-  archive (the registry's only lifecycle exit — no delete). Principles
-  have NO tab here — editing lives in the standalone principles window
+  client-side). Goals have NO tab here — editing lives in the
+  standalone goals window (the sidebar's Goals section entries):
+  create (POST), edit description/notes, reparent, archive (the
+  registry's only lifecycle exit — no delete). Principles likewise have
+  NO tab — editing lives in the standalone principles window
   (the sidebar's «→ all principles…» entry): edit body/status, closing
   without changes sends nothing. Live updates
   follow the WS frames — settings_changed re-seeds an UNTOUCHED screen
@@ -1236,6 +1238,13 @@ const els = {
   "prin-modal-status": Object.assign(new El("select"), { value: "proposed" }),
   "prin-modal-save": new El("button"),
   "prin-modal-cancel": new El("button"),
+  // the goals window (the sidebar's Goals section modal): the shared
+  // modal chrome + the create form + the registry tree + the editor
+  // block (the removed goals tab's mirror — one shared draft)
+  "goals-modal": Object.assign(new El("div"), { hidden: true }),
+  "goals-backdrop": new El("div"),
+  "goals-modal-close": new El("button"),
+  "goals-modal-list": new El("ul"),
   "task-done": new El("button"),
   // the header strip's action toolbar (the context-dependent ops that
   // replaced the per-row buttons + the bottom ops panel; the done /
@@ -1369,12 +1378,10 @@ const els = {
   "tab-agents": new El("button"),
   "tab-github": new El("button"),
   "tab-models": new El("button"),
-  "tab-goals": new El("button"),
   "settings-tab-project": Object.assign(new El("form"), { hidden: true }),
   "settings-tab-agents": Object.assign(new El("form"), { hidden: true }),
   "settings-tab-github": Object.assign(new El("form"), { hidden: true }),
   "settings-tab-models": Object.assign(new El("form"), { hidden: true }),
-  "settings-tab-goals": Object.assign(new El("form"), { hidden: true }),
   "set-completed_retention": Object.assign(new El("select"), { value: "" }),
   "set-verification": Object.assign(new El("select"), { value: "" }),
   "set-gp-tester": Object.assign(new El("select"), { value: "" }),
@@ -1409,7 +1416,6 @@ const els = {
   "settings-role-maps": new El("ul"),
   "set-split_giant_prompt": Object.assign(new El("input"), { checked: false }),
   "settings-save-models": new El("button"),
-  "settings-goals": new El("ul"),
   "goal-new-title": Object.assign(new El("input"), { value: "" }),
   "goal-new-type": Object.assign(new El("select"), { value: "idea" }),
   "goal-new-parent": Object.assign(new El("select"), { value: "" }),
@@ -1445,14 +1451,16 @@ const MERGE_ACTION_IDS = [
 
 // The settings screen's tab ids + the static field ids the dump reports.
 const SETTINGS_TABS = [
-  "project", "agents", "github", "models", "goals",
+  "project", "agents", "github", "models",
 ];
-// The removed principles tab: the dump reports whether its elements
-// are gone from the DOM entirely (the removal task's regression probe).
+// The removed tabs: the dump reports whether their elements are gone
+// from the DOM entirely (the removal tasks' regression probe —
+// principles first, then goals).
 const SETTINGS_REMOVED_IDS = [
   "tab-principles", "settings-tab-principles", "settings-principles",
   "prin-editor", "prin-edit-body", "prin-edit-status", "prin-save",
   "prin-edit-cancel",
+  "tab-goals", "settings-tab-goals", "settings-goals",
 ];
 const SETTINGS_FIELD_IDS = [
   "set-completed_retention", "set-verification", "set-gp-tester",
@@ -1474,7 +1482,7 @@ const calls = [];
 // found over the dynamic containers (the static ones live in `els`).
 const DYNAMIC_ROOTS = [
   "settings-model-roles", "settings-role-maps",
-  "settings-skills", "settings-goals",
+  "settings-skills", "goals-modal-list",
 ];
 function findById(id) {
   if (els[id]) { return els[id]; }
@@ -1537,6 +1545,7 @@ const STATE_OPS = {
   startPrincipleEdit: true, cancelPrincipleEdit: true,
   closeSettings: true, openCreate: true, closeCreate: true,
   openTaskSearch: true, closePrinciplesModal: true,
+  closeGoalsModal: true,
 };
 // The scenario: either frames-then-ops (the common shape) or one
 // interleaved `sequence` of {frame: …} / {op: …} steps.
@@ -1797,6 +1806,13 @@ process.stdout.write(JSON.stringify({
       status: els["prin-modal-status"].value,
     },
   },
+  goalsModal: {
+    // the standalone goals window: the visibility flag + the registry
+    // tree (the create form / the editor live in the `settings` dump
+    // below — the same shared draft as before)
+    visible: !els["goals-modal"].hidden,
+    list: dump(els["goals-modal-list"]),
+  },
   confirm: {
     visible: !els["confirm-layer"].hidden,
     text: els["confirm-text"].textContent,
@@ -1859,7 +1875,7 @@ process.stdout.write(JSON.stringify({
     modelRoles: dump(els["settings-model-roles"]),
     roleMaps: dump(els["settings-role-maps"]),
     split: !!els["set-split_giant_prompt"].checked,
-    goals: dump(els["settings-goals"]),
+    goals: dump(els["goals-modal-list"]),
     goalCreate: {
       title: els["goal-new-title"].value,
       type: els["goal-new-type"].value,
@@ -6855,17 +6871,18 @@ def calls_to(dom: dict[str, Any], method: str, path_re: str) -> list[dict[str, A
     ]
 
 
-async def test_settings_screen_opens_and_renders_all_five_tabs(tmp_path: Path) -> None:
+async def test_settings_screen_opens_and_renders_all_four_tabs(tmp_path: Path) -> None:
     dom = run_webui(tmp_path, sequence=OPEN_SEQ, routes=settings_routes())
     s = dom["settings"]
     assert s["visible"] is True
-    # The three reads happened (principles are NOT fetched here — the
-    # registry lives in the standalone window), the five tabs exist and
-    # only the first pane is visible.
-    for path in ("/settings", "/settings/models", "/goals"):
+    # The two reads happened (goals/principles are NOT fetched here —
+    # the registries live in the standalone windows), the four tabs
+    # exist and only the first pane is visible.
+    for path in ("/settings", "/settings/models"):
         assert calls_to(dom, "GET", f"^{re.escape(path)}$")
-    assert not calls_to(dom, "GET", r"^/principles$")
-    for tab in ("project", "agents", "github", "models", "goals"):
+    for path in ("/goals", "/principles"):
+        assert not calls_to(dom, "GET", f"^{re.escape(path)}$")
+    for tab in ("project", "agents", "github", "models"):
         if tab == "project":
             assert s["tabs"][tab]["btn"] == "active"
         else:
@@ -6873,17 +6890,17 @@ async def test_settings_screen_opens_and_renders_all_five_tabs(tmp_path: Path) -
         if tab != "project":
             assert s["tabs"][tab]["paneVisible"] is False
     assert s["tabs"]["project"]["paneVisible"] is True
-    # The removed principles tab left NO markup behind (the button, the
-    # pane, the registry list and the editor block are gone).
+    # The removed tabs left NO markup behind (the buttons, the panes,
+    # the registry lists and the editor blocks are gone).
     assert s["removedTabGone"] is True
+    # The goals window is NOT part of the settings modal — it stays
+    # closed over an open settings screen.
+    assert dom["goalsModal"]["visible"] is False
     # The project fields render the loaded dump, the token is masked.
     assert s["fields"]["set-completed_retention"]["value"] == "7"
     assert s["fields"]["set-verification"]["value"] == "tester"
     assert s["fields"]["set-max_dev_rounds"]["value"] == "3"
     assert s["fields"]["set-gp-tester"]["value"] == "local"
-    # The goals tree rendered from the read (the principles registry
-    # has NO settings-tab list — it lives in the standalone window).
-    assert "Road" in s["goals"]["children"][0]["children"][0]["text"]
 
 
 async def test_settings_tab_switch(tmp_path: Path) -> None:
@@ -6968,10 +6985,12 @@ async def test_sidebar_renders_queue_and_goals_sections(tmp_path: Path) -> None:
 
 
 @requires_node
-async def test_sidebar_goal_click_routes_to_settings_goals_tab(tmp_path: Path) -> None:
-    """A click on a sidebar goal row opens the settings screen on the
-    goals tab (the editor lives there) — via the same walk-up-the
-    .action dispatch the task ops use."""
+async def test_sidebar_goal_click_opens_the_goals_window(tmp_path: Path) -> None:
+    """A click on a sidebar goal row opens the STANDALONE goals window
+    (the editor lives there) — via the same walk-up-the-.action
+    dispatch the task ops use. The settings modal itself stays closed
+    and a fresh GET /goals reseed follows the open (the sidebar's boot
+    seed may be stale)."""
     dom = run_webui(
         tmp_path,
         sequence=[
@@ -6981,18 +7000,20 @@ async def test_sidebar_goal_click_routes_to_settings_goals_tab(tmp_path: Path) -
         ],
         routes=settings_routes(),
     )
-    assert dom["settings"]["visible"] is True
-    assert dom["settings"]["tabs"]["goals"]["btn"] == "active"
-    assert dom["settings"]["tabs"]["goals"]["paneVisible"] is True
-    assert calls_to(dom, "GET", r"^/goals$")
+    assert dom["goalsModal"]["visible"] is True
+    assert dom["settings"]["visible"] is False
+    assert dom["state"]["view"] == "run"
+    # the boot seed + the open's fresh reseed
+    assert len(calls_to(dom, "GET", r"^/goals$")) == 2
+    assert "Road" in dom["goalsModal"]["list"]["children"][0]["children"][0]["text"]
 
 
 @requires_node
 async def test_sidebar_goal_utility_rows_route_like_tui(tmp_path: Path) -> None:
     """The «Goals» section's TUI-parity utility rows: "→ all goals…"
-    opens the settings screen's goals tab (the full registry list —
-    the same destination the tree rows share), "+ add goal" opens the
-    same tab with the focus on the creation form's title input (the
+    opens the standalone goals window (the full registry list — the
+    same destination the tree rows share), "+ add goal" opens the same
+    window with the focus on the creation form's title input (the
     GoalScreen add mode)."""
     dom = run_webui(
         tmp_path,
@@ -7003,8 +7024,8 @@ async def test_sidebar_goal_utility_rows_route_like_tui(tmp_path: Path) -> None:
         ],
         routes=settings_routes(),
     )
-    assert dom["settings"]["visible"] is True
-    assert dom["settings"]["tabs"]["goals"]["paneVisible"] is True
+    assert dom["goalsModal"]["visible"] is True
+    assert dom["settings"]["visible"] is False
 
     dom = run_webui(
         tmp_path,
@@ -7015,8 +7036,7 @@ async def test_sidebar_goal_utility_rows_route_like_tui(tmp_path: Path) -> None:
         ],
         routes=settings_routes(),
     )
-    assert dom["settings"]["visible"] is True
-    assert dom["settings"]["tabs"]["goals"]["paneVisible"] is True
+    assert dom["goalsModal"]["visible"] is True
     # the creation form is focused, ready for the title (the TUI's add
     # mode drops the user straight into the input)
     assert dom["active"]["tag"] == "INPUT"
@@ -7051,8 +7071,8 @@ async def test_sidebar_goals_empty_state_and_failed_fetch(tmp_path: Path) -> Non
     assert dom["toasts"][0]["children"][0]["text"] == "goals"
 
     # the empty-registry "add goal" row is WORKING: the click opens the
-    # settings screen's goals tab, focused on the creation form (the
-    # TUI's add mode — the first goal is creatable from the sidebar).
+    # standalone goals window, focused on the creation form (the TUI's
+    # add mode — the first goal is creatable from the sidebar).
     dom = run_webui(
         tmp_path,
         sequence=[
@@ -7062,8 +7082,7 @@ async def test_sidebar_goals_empty_state_and_failed_fetch(tmp_path: Path) -> Non
         ],
         routes=settings_routes(goals=[]),
     )
-    assert dom["settings"]["visible"] is True
-    assert dom["settings"]["tabs"]["goals"]["paneVisible"] is True
+    assert dom["goalsModal"]["visible"] is True
     assert dom["active"]["tag"] == "INPUT"
     assert dom["active"]["text"] == ""
 
@@ -7555,12 +7574,12 @@ async def test_settings_changed_frame_keeps_in_progress_edits(tmp_path: Path) ->
     assert dom["settings"]["fields"]["set-completed_retention"]["value"] == "30"
 
 
-async def test_goals_changed_frame_updates_the_open_screen(tmp_path: Path) -> None:
+async def test_goals_changed_frame_updates_the_open_window(tmp_path: Path) -> None:
     dom = run_webui(
         tmp_path,
         sequence=[
             {"op": {"op": "wireForms"}},
-            {"op": {"op": "openSettings"}},
+            {"op": {"op": "openGoalsModal"}},
             {
                 "frame": {
                     "event": "goals_changed",
@@ -7573,6 +7592,7 @@ async def test_goals_changed_frame_updates_the_open_screen(tmp_path: Path) -> No
         ],
         routes=settings_routes(),
     )
+    assert dom["goalsModal"]["visible"] is True
     rows = dom["settings"]["goals"]["children"]
     assert len(rows) == 2
     assert (
@@ -7612,8 +7632,7 @@ async def test_goal_create_posts_and_refetches_the_tree(tmp_path: Path) -> None:
         tmp_path,
         sequence=[
             {"op": {"op": "wireForms"}},
-            {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["goals"]}},
+            {"op": {"op": "openGoalsModal"}},
             {"set": {"id": "goal-new-title", "value": "Roadmap"}},
             {"set": {"id": "goal-new-type", "value": "goal"}},
             {"click": "goal-create-btn"},
@@ -7650,9 +7669,8 @@ async def test_goal_edit_saves_description_and_notes(tmp_path: Path) -> None:
         tmp_path,
         sequence=[
             {"op": {"op": "wireForms"}},
-            {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["goals"]}},
-            {"clickIn": {"id": "settings-goals", "op": "goal-edit"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"clickIn": {"id": "goals-modal-list", "op": "goal-edit"}},
             {"set": {"id": "goal-edit-desc", "value": "New desc"}},
             {"set": {"id": "goal-edit-notes", "value": "New notes"}},
             {"click": "goal-save"},
@@ -7671,9 +7689,8 @@ async def test_goal_editor_seeds_and_closes_without_patch(tmp_path: Path) -> Non
         tmp_path,
         sequence=[
             {"op": {"op": "wireForms"}},
-            {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["goals"]}},
-            {"clickIn": {"id": "settings-goals", "op": "goal-edit"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"clickIn": {"id": "goals-modal-list", "op": "goal-edit"}},
         ],
         routes=settings_routes(),
     )
@@ -7686,9 +7703,8 @@ async def test_goal_editor_seeds_and_closes_without_patch(tmp_path: Path) -> Non
         tmp_path,
         sequence=[
             {"op": {"op": "wireForms"}},
-            {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["goals"]}},
-            {"clickIn": {"id": "settings-goals", "op": "goal-edit"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"clickIn": {"id": "goals-modal-list", "op": "goal-edit"}},
             {"click": "goal-edit-cancel"},
         ],
         routes=settings_routes(),
@@ -7703,9 +7719,8 @@ async def test_goal_reparent_and_archive_patch(tmp_path: Path) -> None:
         tmp_path,
         sequence=[
             {"op": {"op": "wireForms"}},
-            {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["goals"]}},
-            {"clickIn": {"id": "settings-goals", "op": "goal-edit"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"clickIn": {"id": "goals-modal-list", "op": "goal-edit"}},
             {"set": {"id": "goal-edit-parent", "value": "g2"}},
             {"click": "goal-reparent"},
             {"click": "goal-archive"},
@@ -7902,8 +7917,9 @@ async def test_settings_open_click_shows_the_modal(tmp_path: Path) -> None:
     assert dom["settings"]["visible"] is True
     assert dom["state"]["view"] == "settings"
     assert dom["settings"]["tabs"]["project"]["paneVisible"] is True
-    for path in ("/settings", "/settings/models", "/goals"):
+    for path in ("/settings", "/settings/models"):
         assert calls_to(dom, "GET", f"^{re.escape(path)}$")
+    assert not calls_to(dom, "GET", r"^/goals$")
     assert not calls_to(dom, "GET", r"^/principles$")
 
 
@@ -7998,12 +8014,10 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'id="tab-agents"',
         'id="tab-github"',
         'id="tab-models"',
-        'id="tab-goals"',
         'id="settings-tab-project"',
         'id="settings-tab-agents"',
         'id="settings-tab-github"',
         'id="settings-tab-models"',
-        'id="settings-tab-goals"',
         # the project tab's fields
         'id="set-completed_retention"',
         'id="set-verification"',
@@ -8024,11 +8038,16 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'id="settings-model-roles"',
         'id="settings-role-maps"',
         'id="set-split_giant_prompt"',
-        # goals (the principles registry lives in the standalone
-        # window — no settings-tab markup for it)
-        'id="settings-goals"',
+        # the goals (the registries live in the standalone windows —
+        # no settings-tab markup for either)
         'id="goal-new-title"',
         'id="goal-editor"',
+        # the standalone goals window (the sidebar's Goals section
+        # modal — the shared chrome + create form + tree + editor)
+        'id="goals-modal"',
+        'id="goals-backdrop"',
+        'id="goals-modal-close"',
+        'id="goals-modal-list"',
         # the standalone principles window (the sidebar's «→ all
         # principles…» modal — the shared chrome + list + editor)
         'id="principles-modal"',
@@ -8042,6 +8061,14 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'id="prin-modal-cancel"',
     ):
         assert marker in body, marker
+    # the removed goals tab left NO markup behind (the removal task's
+    # regression probe over the served page)
+    for gone in (
+        'id="tab-goals"',
+        'id="settings-tab-goals"',
+        'id="settings-goals"',
+    ):
+        assert gone not in body, gone
 
 
 async def test_app_js_carries_the_settings_surface(client: TestClient) -> None:
@@ -8052,6 +8079,8 @@ async def test_app_js_carries_the_settings_surface(client: TestClient) -> None:
         "openSettings",
         "closeSettings",
         "setSettingsTab",
+        "openGoalsModal",
+        "closeGoalsModal",
         "renderSettings",
         "applySettingsFrame",
         "applyGoalsFrame",

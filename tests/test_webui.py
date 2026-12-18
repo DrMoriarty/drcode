@@ -1539,6 +1539,7 @@ const els = {
   "goal-new-type": Object.assign(new El("select"), { value: "idea" }),
   "goal-new-parent": Object.assign(new El("select"), { value: "" }),
   "goal-new-desc": Object.assign(new El("input"), { value: "" }),
+  "goal-new-notes": Object.assign(new El("textarea"), { value: "" }),
   "goal-create-btn": new El("button"),
   "goal-editor": Object.assign(new El("div"), { hidden: true }),
   "goal-edit-title": new El("span"),
@@ -2041,6 +2042,7 @@ process.stdout.write(JSON.stringify({
       type: els["goal-new-type"].value,
       parent: els["goal-new-parent"].value,
       desc: els["goal-new-desc"].value,
+      notes: els["goal-new-notes"].value,
       parentOptions: dump(els["goal-new-parent"]).children.map((o) => o.value),
     },
     goalEditor: {
@@ -8494,6 +8496,57 @@ async def test_goal_create_posts_and_refetches_the_tree(tmp_path: Path) -> None:
     assert len(calls_to(dom, "GET", r"^/goals$")) == 2
     rows = dom["settings"]["goals"]["children"]
     assert any("g9" in r["children"][0]["text"] for r in rows)
+
+
+async def test_goal_create_sends_notes_and_clears_the_form(tmp_path: Path) -> None:
+    # The create form's multiline notes field rides the POST /goals
+    # body (the TUI capture dialog's parity) and is cleared together
+    # with the rest of the form after a successful create.
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"set": {"id": "goal-new-title", "value": "Web client"}},
+            {"set": {"id": "goal-new-desc", "value": "serve + webui"}},
+            {"set": {"id": "goal-new-notes", "value": "line one\nline two"}},
+            {"click": "goal-create-btn"},
+        ],
+        routes=[
+            route("GET", r"^/settings/models$", json_=models_payload()),
+            route(
+                "GET",
+                r"^/goals$",
+                json_={"goals": [goal_payload("g9", "Web client")]},
+            ),
+            route("GET", r"^/principles$", json_={"principles": []}),
+            route("GET", r"^/settings$", json_=settings_payload()),
+            route(
+                "POST",
+                r"^/goals$",
+                status=201,
+                json_=goal_payload("g9", "Web client"),
+            ),
+        ],
+    )
+    posts = calls_to(dom, "POST", r"^/goals$")
+    assert len(posts) == 1
+    assert posts[0]["body"] == {
+        "title": "Web client",
+        "type": "idea",
+        "description": "serve + webui",
+        "notes": "line one\nline two",
+    }
+    # The refetched registry shows the created goal, and the form —
+    # notes included — is empty again.
+    assert dom["settings"]["goalCreate"] == {
+        "title": "",
+        "type": "idea",
+        "parent": "",
+        "desc": "",
+        "notes": "",
+        "parentOptions": ["", "g9"],
+    }
 
 
 async def test_goal_edit_saves_description_and_notes(tmp_path: Path) -> None:

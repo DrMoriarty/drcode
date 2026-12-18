@@ -802,6 +802,7 @@
     if (!opClaim(state, "goal-create")) { return null; }
     var body = { title: String(fields.title).trim() };
     if (fields.description) { body.description = fields.description; }
+    if (fields.notes) { body.notes = fields.notes; }
     if (fields.type) { body.type = fields.type; }
     if (fields.parent_id) { body.parent_id = fields.parent_id; }
     try {
@@ -1496,19 +1497,23 @@
 
     // The goals pane: the create row, the editor buttons and the
     // delegated tree-row actions (edit / archive).
-    staticBtn("goal-create-btn", function () {      var titleEl = document.getElementById("goal-new-title");
+    staticBtn("goal-create-btn", function () {
+      var titleEl = document.getElementById("goal-new-title");
       var typeEl = document.getElementById("goal-new-type");
       var parentEl = document.getElementById("goal-new-parent");
       var descEl = document.getElementById("goal-new-desc");
+      var notesEl = document.getElementById("goal-new-notes");
       createGoal(state, rest, {
         title: titleEl ? titleEl.value : "",
         type: typeEl ? typeEl.value : "",
         parent_id: parentEl && parentEl.value ? parentEl.value : "",
         description: descEl ? descEl.value : "",
+        notes: notesEl ? notesEl.value : "",
       }).then(function (goal) {
         if (goal && titleEl) {
           titleEl.value = "";
           if (descEl) { descEl.value = ""; }
+          if (notesEl) { notesEl.value = ""; }
           if (parentEl) { parentEl.value = ""; }
         }
       });

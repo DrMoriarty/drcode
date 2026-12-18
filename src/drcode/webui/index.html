@@ -466,8 +466,9 @@
   <!-- The goals window (the sidebar's Goals section entries): a
        standalone modal over the run view — the ONLY goals editing
        surface (the settings modal has no goals tab): the creation
-       form (title/type/parent/description), the full goals registry
-       tree (one row per goal: edit/archive ops) and the goal editor
+       form (title/type/parent/description/notes), the full goals
+       registry tree (one row per goal: edit/archive ops) and the goal
+       editor
        (description/notes + reparent/archive; the title is the row's
        display line — the server's POST/PATCH /goals accept those).
        The SAME .modal-backdrop/.modal-box pattern as #principles-modal. -->
@@ -489,6 +490,7 @@
           <select id="goal-new-parent" aria-label="new goal parent"></select>
         </div>
         <input id="goal-new-desc" placeholder="description (optional)" aria-label="new goal description">
+        <textarea id="goal-new-notes" rows="2" placeholder="notes (optional)" aria-label="new goal notes"></textarea>
         <button id="goal-create-btn" type="button">create goal</button></div>
       <div id="goal-editor" class="set-editor" hidden>
         <span id="goal-edit-title"></span>

@@ -2073,10 +2073,12 @@ body.drc-strip-live #app {
 
 /* A MODAL over the run view (the ctx-modal discipline: the shared fixed
  * layer above + .modal-backdrop / .modal-box chrome; the `hidden`
- * attribute is the single show/hide switch). The box is wider than the
- * ctx modal — six tabs of forms live inside — and scrolls itself. */
+ * attribute is the single show/hide switch). The box HUGS the content:
+ * its width is the panes' 34rem form width + the shared .modal-box
+ * 2rem horizontal padding — a wider box left a ~12rem dead column
+ * right of the panes (the footer stretched there, the forms did not). */
 .settings-box {
-  width: min(46rem, 94vw);
+  width: min(36rem, 94vw);
   max-height: 85vh;
   overflow-y: auto;
 }
@@ -2195,8 +2197,11 @@ body.drc-strip-live #app {
 #settings-save { color: var(--accent); border-color: var(--accent); }
 #settings-save:hover { color: var(--accent); border-color: var(--accent); }
 
+/* The panes fill the box's content area edge to edge — no own
+ * max-width cap: the box width above is already the form width
+ * (34rem + the modal-box padding), so tabs, panes and the sticky
+ * footer share the same left/right edges. */
 .settings-pane {
-  max-width: 34rem;
   display: flex;
   flex-direction: column;
   gap: 0.45rem;

@@ -323,6 +323,28 @@ async def test_style_css_served(client: TestClient) -> None:
     assert resp.content_type == "text/css"
 
 
+def test_style_css_settings_box_hugs_the_pane() -> None:
+    """The settings modal carries no dead right column: the box width is
+    the panes' 34rem form width + the shared .modal-box 2rem horizontal
+    padding (min(36rem, 94vw)), and .settings-pane sets no max-width cap
+    of its own — tabs, panes and the sticky #settings-footer all stretch
+    to the same left/right edges (a wider box + a capped pane left a
+    ~12rem empty column right of the forms). A plain text scan of the
+    real stylesheet, the same file the server ships."""
+    css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
+
+    box = css_rules(css, ".settings-box")
+    assert box, "no .settings-box rule"
+    assert any("width: min(36rem, 94vw)" in r for r in box), box
+
+    pane = css_rules(css, ".settings-pane")
+    assert pane, "no .settings-pane rule"
+    for rule in pane:
+        if "max-width" in rule:
+            value = rule.split("max-width:")[1].split(";")[0].strip()
+            assert value == "none" or float(value.rstrip("rem")) >= 34, value
+
+
 def css_rules(css: str, selector: str) -> list[str]:
     """The bodies of every top-level `selector { … }` rule — a plain
     text scan of the stylesheet (a node DOM shim cannot compute CSS

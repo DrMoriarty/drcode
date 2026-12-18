@@ -205,6 +205,42 @@
         <button id="task-create" type="submit">Create task</button>
       </form>
     </div>
+    <!-- The merge panel: the SAME in-main overlay pattern as
+         #task-create-panel — pinned to #main-col (its positioning
+         context), over the timeline, NOT a full-window layer (it must
+         never cover the header, sidebar or statusbar). -->
+    <div id="merge-panel" hidden aria-label="merge screen">
+      <div id="merge-head">
+        <span id="merge-title">merge</span>
+        <button id="merge-refresh" type="button">refresh</button>
+        <button id="merge-close" type="button" aria-label="close merge screen">×</button>
+      </div>
+      <div id="merge-summary"></div>
+      <div id="merge-actions">
+        <button id="merge-prepare" type="button">prepare</button>
+        <button id="merge-resolver" type="button">auto-resolve</button>
+        <button id="merge-checks" type="button">run checks</button>
+        <button id="merge-commit" type="button">commit</button>
+        <button id="merge-abort" type="button">abort</button>
+        <button id="merge-ff" type="button">ff-merge</button>
+      </div>
+      <div id="merge-checks-result"></div>
+      <ul id="merge-files" aria-label="merge files"></ul>
+      <div id="merge-file-view" hidden aria-label="merge file detail">
+        <div id="merge-file-head">
+          <span id="merge-file-path"></span>
+          <button id="merge-file-edit" type="button" hidden>edit</button>
+          <button id="merge-file-close" type="button" aria-label="close file detail">×</button>
+        </div>
+        <textarea id="merge-file-editor" rows="16" spellcheck="false"
+                  hidden aria-label="edit file content"></textarea>
+        <div id="merge-file-edit-ops" hidden>
+          <button id="merge-file-save" type="button">save</button>
+          <button id="merge-file-cancel" type="button">cancel</button>
+        </div>
+        <ul id="merge-hunks"></ul>
+      </div>
+    </div>
     <div id="todo-panel" hidden aria-label="selected task todos">
       <div id="todo-head">
         <span id="todo-title">todos</span>
@@ -436,38 +472,6 @@
         </div>
       </div>
       <ul id="goals-modal-list" aria-label="goals tree"></ul>
-    </div>
-  </div>
-  <div id="merge-panel" hidden aria-label="merge screen">
-    <div id="merge-head">
-      <span id="merge-title">merge</span>
-      <button id="merge-refresh" type="button">refresh</button>
-      <button id="merge-close" type="button" aria-label="close merge screen">×</button>
-    </div>
-    <div id="merge-summary"></div>
-    <div id="merge-actions">
-      <button id="merge-prepare" type="button">prepare</button>
-      <button id="merge-resolver" type="button">auto-resolve</button>
-      <button id="merge-checks" type="button">run checks</button>
-      <button id="merge-commit" type="button">commit</button>
-      <button id="merge-abort" type="button">abort</button>
-      <button id="merge-ff" type="button">ff-merge</button>
-    </div>
-    <div id="merge-checks-result"></div>
-    <ul id="merge-files" aria-label="merge files"></ul>
-    <div id="merge-file-view" hidden aria-label="merge file detail">
-      <div id="merge-file-head">
-        <span id="merge-file-path"></span>
-        <button id="merge-file-edit" type="button" hidden>edit</button>
-        <button id="merge-file-close" type="button" aria-label="close file detail">×</button>
-      </div>
-      <textarea id="merge-file-editor" rows="16" spellcheck="false"
-                hidden aria-label="edit file content"></textarea>
-      <div id="merge-file-edit-ops" hidden>
-        <button id="merge-file-save" type="button">save</button>
-        <button id="merge-file-cancel" type="button">cancel</button>
-      </div>
-      <ul id="merge-hunks"></ul>
     </div>
   </div>
   <div id="ctx-modal" hidden aria-label="task context breakdown">

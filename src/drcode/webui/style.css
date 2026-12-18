@@ -1812,14 +1812,16 @@ body.drc-strip-live #app {
 
 /* -- merge screen (M3) ------------------------------------------------------------ */
 
-/* A full-area overlay panel over the timeline (the same show/hide
- * switch discipline as the confirm layer: the `hidden` attribute wins
- * over any display rule). */
+/* A full-area overlay panel over the timeline — the same in-main
+ * overlay pattern as #task-create-panel: `absolute` within #main-col
+ * (its position:relative containing block), so it covers only the main
+ * area, never the header/sidebar/statusbar. The same show/hide switch
+ * discipline as the confirm layer: the `hidden` attribute wins over
+ * any display rule. */
 #merge-panel {
   position: absolute;
   inset: 0;
   z-index: 10;
-  grid-column: 2;
   overflow-y: auto;
   background: var(--bg);
   padding: 0.8rem 1rem;

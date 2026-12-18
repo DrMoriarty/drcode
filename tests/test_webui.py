@@ -1113,6 +1113,15 @@ async def test_index_carries_the_merge_screen(client: TestClient) -> None:
         '"merge.js"',
     ):
         assert marker in body, marker
+    # The panel must live INSIDE #main-col (its absolute-positioning
+    # containing block), not as a direct child of #app (which would
+    # cover the whole window: header, sidebar and statusbar) — the same
+    # in-main overlay contract as #task-create-panel.
+    main_col_start = body.index('id="main-col"')
+    main_col_end = body.index('id="statusbar"')
+    panel_start = body.index('id="merge-panel"')
+    panel_end = body.index('id="merge-hunks"')
+    assert main_col_start < panel_start < panel_end < main_col_end
 
 
 async def test_app_js_carries_the_merge_surface(client: TestClient) -> None:

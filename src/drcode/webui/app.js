@@ -36,18 +36,20 @@
  *   mergeTask / taskEvent / selectTask — the task-panel state ops;
  *   setTaskFilter / clearTaskFilters / visibleTasks — the task-list
  *     filters (the SEARCH DIALOG's engine, see openTaskSearch): the
- *     text filter is a CLIENT-SIDE case-insensitive substring over
- *     id+title+first prompt (instant, per keystroke, no refetch) and
- *     is the DIALOG's private dimension — it never narrows the
- *     sidebar (only searchHits applies it); the kind AND status
- *     selects re-issue GET /tasks with the query param (the status
- *     select is the deliberate web-over-TUI extension — the TUI
- *     Ctrl-F dialog has no status filter; the sidebar's collapsible
- *     categories remain the sidebar's own status grouping); a
- *     task merged by a WS event / REST summary that no longer matches
- *     the active filters stays in the state but is not rendered (a
- *     filtered-out task hides, a matching one updates); an empty
- *     filtered result renders an explicit empty-state row;
+ *     text query is a SERVER full-text search — GET /tasks/search?q=
+ *     (drcode.task_search, the TUI Ctrl-F dialog's engine: title,
+ *     prompts, edited files, final summary) — debounced per keystroke
+ *     and DIALOG-PRIVATE: it never narrows the sidebar (only
+ *     searchHits applies it); with an EMPTY text box the dialog falls
+ *     back to the client-side status/kind filter over the loaded list.
+ *     The kind AND status selects re-issue GET /tasks with the query
+ *     param (the status select is the deliberate web-over-TUI
+ *     extension — the TUI Ctrl-F dialog has no status filter; the
+ *     sidebar's collapsible categories remain the sidebar's own status
+ *     grouping); a task merged by a WS event / REST summary that no
+ *     longer matches the active filters stays in the state but is not
+ *     rendered (a filtered-out task hides, a matching one updates); an
+ *     empty result renders an explicit empty-state row;
  *   openTaskSearch / closeTaskSearch — the task-search dialog (the
  *     magnifier button's modal, the #goal-picker pattern): the text +
  *     status + kind controls live IN the dialog over a scrollable
@@ -294,7 +296,11 @@
       // -- W2 task-list filters (search substring + status/kind params) --
       filters: { text: "", status: "", kind: "" },
       // -- task-search dialog (the magnifier button's modal) --
-      taskSearch: { open: false },
+      // hits: the server hits of the active text query (null = the
+      // no-text fallback mode — the client-side status/kind filter);
+      // shown: the display cursor (30-row pages over the fetched hits);
+      // req: the superseded-response guard; timer: the debounce timer.
+      taskSearch: freshTaskSearch(false),
       // -- confirm dialog (destructive lifecycle ops) --
       confirm: null,
       // -- hardening: in-flight op claims + task-list revision --
@@ -826,28 +832,33 @@
     return state;
   }
 
-  // -- task-list filters (client-side search + server param filters) ----------
+  // -- task-list filters (server text search + server param filters) ----------
 
   /* Over the EXISTING GET /tasks?status=&kind= surface (web.py
-   * list_tasks) — no new server endpoint, no server-side text search:
+   * list_tasks) plus the NEW GET /tasks/search?q= surface (web.py
+   * search_task_archive, the task_search engine behind the TUI Ctrl-F
+   * dialog):
    *
-   *   - the search box filters CLIENT-SIDE: a case-insensitive
-   *     substring over "#<id> <title>" applied to the ALREADY-LOADED
-   *     list, instantly, per keystroke, without a refetch — and it is
-   *     the DIALOG's private dimension: the sidebar behind the dialog
-   *     never applies the text query (visibleTasks vs searchHits);
+   *   - the search box issues a SERVER full-text search: debounced
+   *     GET /tasks/search?q= (&status=&kind= when the selects hold a
+   *     value) — matching covers title, user prompts, edited files and
+   *     the agent's final summary, far beyond the loaded sidebar list;
+   *     it is the DIALOG's private dimension: the sidebar behind the
+   *     dialog never applies the text query (visibleTasks vs the
+   *     dialog's server hits);
+   *   - an EMPTY text box keeps the pre-server behavior: the dialog
+   *     shows the loaded list under the client-side status/kind filter
+   *     (searchHits) — the status select alone must not demand a query;
    *   - the status/kind selects re-issue GET /tasks with the query
-   *     params (tasksPath) — the server does the filtering;
-   *   - the two layers COMPOSE at render time: a task
-   *     merged after the fetch by a WS event or a REST summary that
-   *     no longer matches the active filters stays in the state (so a
-   *     filter reset reveals it again) but is not rendered — the
-   *     filtered list still patches correctly from the live WS feed
-   *     (a matching task updates in place, a non-matching one hides);
-   *   - an empty filtered result renders an explicit empty-state row
-   *     (a plain empty backlog stays silent, as before);
-   *   - one reset (the dialog close, clearTaskFilters) drops all
-   *     three at once and refetches the unfiltered list.
+   *     params (tasksPath) for the SIDEBAR and re-run the server search
+   *     for the DIALOG's results when a text query is active;
+   *   - the loaded list still patches from the live WS feed (a
+   *     matching task updates in place, a non-matching one hides);
+   *   - an empty result renders an explicit empty-state row (a plain
+   *     empty backlog stays silent, as before);
+   *   - one reset (the dialog close, clearTaskFilters) drops all three
+   *     at once, cancels the pending debounced search and refetches the
+   *     unfiltered list.
    */
 
   function filtersActive(state) {
@@ -890,8 +901,9 @@
   }
 
   function searchHits(state) {
-    /* The search dialog's results: the FULL filter state incl. the
-     * text query, applied per keystroke over the already-loaded list. */
+    /* The NO-TEXT fallback of the search dialog's results: the loaded
+     * list under the status/kind dimensions (a text query active means
+     * the SERVER hits render instead — see runTaskSearch). */
     if (!filtersActive(state)) { return state.tasks; }
     return state.tasks.filter(function (t) { return taskMatchesFilters(state.filters, t); });
   }
@@ -908,13 +920,14 @@
 
   function setTaskFilter(state, rest, patch) {
     /* Merge the patch into the filter state; a status/kind change
-     * re-fetches the list with the new query params (a refetch with
-     * the same params as the in-state list would be a no-op anyway)
-     * and re-renders the sidebar, a text change re-renders ONLY the
-     * dialog's results: the text is the dialog's private dimension —
-     * visibleTasks ignores it, so the sidebar's visible set cannot
-     * change and the full rebuild per keystroke would make it flash
-     * and drop its scroll position behind the open modal. */
+     * re-fetches the sidebar list with the new query params AND re-runs
+     * the dialog's server search (the params ride the /tasks/search
+     * query too), a text change re-renders ONLY the dialog's results
+     * and schedules the debounced server search: the text is the
+     * dialog's private dimension — visibleTasks ignores it, so the
+     * sidebar's visible set cannot change and the full rebuild per
+     * keystroke would make it flash and drop its scroll position
+     * behind the open modal. */
     var f = state.filters;
     var serverChanged =
       (patch.status !== undefined && patch.status !== f.status) ||
@@ -925,8 +938,12 @@
     if (serverChanged) {
       state.dom.renderTasks(state);
       if (rest) { loadTasks(state, rest); }
+      if (state.taskSearch && state.taskSearch.open) {
+        scheduleTaskSearch(state, rest);
+      }
     } else if (patch.text !== undefined) {
       state.dom.renderTaskSearch(state);
+      scheduleTaskSearch(state, rest);
     }
     return state;
   }
@@ -944,23 +961,35 @@
    * per-row info as the TUI Ctrl-F dialog (search_dialog._hit_line):
    * #id, [status/kind], the markers (❌ failed verification /
    * unfinished / merge-failed / the last error event), the date
-   * (completion when present, else creation) and the capped
-   * first-prompt snippet. The dialog's engine is the UNCHANGED
-   * client-side filter state (setTaskFilter / taskMatchesFilters):
-   * the text box filters per keystroke over the already-loaded list
-   * (a DIALOG-PRIVATE dimension — the sidebar behind the dialog never
-   * applies the text query, only the server-refetched status/kind
-   * dimensions touch it), and every sidebar render keeps the
-   * results live (a WS merge that matches the filter appears in the
-   * dialog too). A row click selects the task and closes the dialog;
-   * ANY close (row pick, ×, backdrop) clears the active filters — the
-   * dialog owns them for its lifetime, a closed dialog never leaves
-   * the sidebar silently filtered. The status select is the deliberate
+   * (completion when present, else creation) and the snippet.
+   * The dialog's engine is the SERVER search: a debounced
+   * GET /tasks/search?q= (&status=&kind= when the selects hold a
+   * value) — drcode.task_search, the TUI dialog's own engine (title,
+   * user prompts, edited file paths, the agent's final summary; AND
+   * semantics with an OR fallback, ranked by occurrences). The server
+   * may return more than the dialog shows: the first page is 30 rows
+   * (the TUI's cap) and a "show more" cursor paginates the rest
+   * without a refetch. With an EMPTY text box the dialog falls back to
+   * the client-side status/kind filter over the loaded list
+   * (searchHits) — a status-only filter must not demand a query. Every
+   * sidebar render keeps the results live (a re-render shows the
+   * current hits; new fetches happen only on a filter change). A row
+   * click selects the task and closes the dialog; ANY close (row pick,
+   * ×, backdrop) cancels the pending debounced search, clears the
+   * active filters and drops the fetched hits — the dialog owns them
+   * for its lifetime, a closed dialog never leaves the sidebar
+   * silently filtered. The status select is the deliberate
    * web-over-TUI extension (the TUI dialog has no status filter; the
    * server's ?status= already supports it). */
 
   var SEARCH_SNIPPET_CAP = 200;
   var SEARCH_ERROR_CAP = 50;
+  // Keystroke debounce before the server search fires (the TUI dialog's
+  // _SEARCH_DEBOUNCE — wait for a typing pause, one request per pause).
+  var SEARCH_DEBOUNCE_MS = 300;
+  // Rows shown per page: the TUI dialog's display cap (search_dialog.
+  // _DIALOG_LIMIT); the server is allowed to return more.
+  var SEARCH_PAGE = 30;
 
   function searchCap(text, cap) {
     /* The flattened, hard-capped one-liner (the TUI dialog's snippet
@@ -969,15 +998,98 @@
     return flat.length > cap ? flat.slice(0, cap) + "…" : flat;
   }
 
+  function freshTaskSearch(open) {
+    /* The dialog's state slice (hits + the display cursor + the
+     * in-flight request ordinal + the debounce timer). A fresh slice
+     * on every open/close keeps any stale timer/request ordinal from
+     * leaking across dialog lifetimes. */
+    return {
+      open: !!open,
+      hits: null, // server hits (null = the no-text fallback mode)
+      shown: 0, // the display cursor over the fetched hits
+      req: 0, // the superseded-response guard (loadReq discipline)
+      loading: false,
+      timer: null,
+    };
+  }
+
+  function searchQueryString(state) {
+    /* GET /tasks/search with the dialog's full filter state: the text
+     * query always travels; the status/kind params only when set. */
+    var f = state.filters;
+    var params = ["q=" + encodeURIComponent((f.text || "").trim())];
+    if (f.status) { params.push("status=" + encodeURIComponent(f.status)); }
+    if (f.kind) { params.push("kind=" + encodeURIComponent(f.kind)); }
+    return "/tasks/search?" + params.join("&");
+  }
+
+  function scheduleTaskSearch(state, rest) {
+    /* The debounced keystroke path: one pending timer per dialog, a
+     * new keystroke replaces it (the TUI's set_timer debounce). */
+    var search = state.taskSearch;
+    if (!search || !search.open || !rest) { return; }
+    if (search.timer) { clearTimeout(search.timer); }
+    search.timer = setTimeout(function () {
+      search.timer = null;
+      runTaskSearch(state, rest);
+    }, SEARCH_DEBOUNCE_MS);
+  }
+
+  async function runTaskSearch(state, rest) {
+    /* The dialog's server round-trip: GET /tasks/search, the response
+     * stored with a fresh display cursor. A superseded response (a
+     * newer request, or the dialog closed mid-flight) is discarded
+     * silently — the loadTasks sequence-guard discipline. A query
+     * failure degrades into an error toast, the previous hits stay. */
+    if (!rest) { return state; }
+    var search = state.taskSearch;
+    if (!search || !search.open) { return state; }
+    if (!(state.filters.text || "").trim()) {
+      // No text query: back to the client-side fallback mode (the
+      // status/kind filter over the loaded list).
+      search.hits = null;
+      search.loading = false;
+      state.dom.renderTaskSearch(state);
+      return state;
+    }
+    var req = search.req = (search.req || 0) + 1;
+    search.loading = true;
+    state.dom.renderTaskSearch(state);
+    try {
+      var payload = await rest("GET", searchQueryString(state), null);
+      if (!state.taskSearch.open || state.taskSearch.req !== req) {
+        return state; // superseded mid-flight — silently dropped
+      }
+      search.hits = (payload && payload.hits) || [];
+      search.shown = Math.min(SEARCH_PAGE, search.hits.length);
+      search.loading = false;
+    } catch (e) {
+      if (!state.taskSearch.open || state.taskSearch.req !== req) {
+        return state;
+      }
+      search.loading = false;
+      state.dom.toast({
+        severity: "error",
+        title: "search",
+        message: e.message || String(e),
+      });
+    }
+    state.dom.renderTaskSearch(state);
+    return state;
+  }
+
   function openTaskSearch(state) {
-    state.taskSearch = { open: true };
+    state.taskSearch = freshTaskSearch(true);
     state.dom.renderTaskSearch(state);
     return state;
   }
 
   function closeTaskSearch(state, rest) {
     var wasOpen = state.taskSearch && state.taskSearch.open;
-    state.taskSearch = { open: false };
+    if (state.taskSearch && state.taskSearch.timer) {
+      clearTimeout(state.taskSearch.timer);
+    }
+    state.taskSearch = freshTaskSearch(false);
     if (!wasOpen) { return state; }
     // The dialog owns its filters: a close resets them (a kind change
     // re-fetches the unfiltered list through the same setTaskFilter
@@ -3355,9 +3467,11 @@
        * synced back from the filter state (an opening dialog shows the
        * active filters) and the results list — one row per matching
        * task, the TUI Ctrl-F row shape (#id, [status/kind], markers,
-       * date, first-prompt snippet). A missing shell (the DOM shim of a
-       * scenario that does not exercise the dialog) degrades to a
-       * no-op. */
+       * date, snippet). The rows come from the SERVER search when a
+       * text query is active (state.taskSearch.hits), else from the
+       * client-side status/kind filter over the loaded list. A missing
+       * shell (the DOM shim of a scenario that does not exercise the
+       * dialog) degrades to a no-op. */
       if (!taskSearchModalEl) { return; }
       var search = state.taskSearch || { open: false };
       taskSearchModalEl.hidden = !search.open;
@@ -3380,52 +3494,102 @@
           taskSearchResultsEl.children[taskSearchResultsEl.children.length - 1]
         );
       }
-      var hits = searchHits(state);
-      if (!hits.length) {
+      var q = (state.filters.text || "").trim();
+      var search = state.taskSearch || freshTaskSearch(false);
+      if (q) {
+        // The SERVER-search mode: the fetched hits (a "searching…" row
+        // while the request is in flight), paged by the display cursor.
+        if (search.loading) {
+          taskSearchResultsEl.appendChild(
+            el("li", "task-search-empty", "searching…")
+          );
+          return;
+        }
+        var found = search.hits || [];
+        var hits = found.slice(0, search.shown || 0);
+        if (!hits.length) {
+          taskSearchResultsEl.appendChild(
+            el("li", "task-search-empty", "no tasks match the filters")
+          );
+          return;
+        }
+        hits.forEach(function (t) {
+          taskSearchResultsEl.appendChild(renderSearchRow(state, t));
+        });
+        if ((search.shown || 0) < found.length) {
+          // The cursor: the server may hold more than the 30-row page —
+          // one click reveals the next page without a refetch.
+          var more = el(
+            "li",
+            "task-search-empty task-search-more",
+            "show " +
+              Math.min(SEARCH_PAGE, found.length - (search.shown || 0)) +
+              " more…"
+          );
+          more.action = { op: "search-more" };
+          taskSearchResultsEl.appendChild(more);
+        }
+        return;
+      }
+      // The NO-TEXT fallback: the loaded list under the client-side
+      // status/kind filter (the pre-server behavior — a status-only
+      // filter never demanded a query).
+      var local = searchHits(state);
+      if (!local.length) {
         taskSearchResultsEl.appendChild(
           el("li", "task-search-empty", "no tasks match the filters")
         );
         return;
       }
-      hits.forEach(function (t) {
-        var row = el("li", "task-search-row" +
-          (t.id === state.selected ? " selected" : ""));
-        row.action = { op: "search-select", task: t.id };
-        var kind = t.kind || "feature";
-        row.appendChild(el("span", "task-id sr-id", "#" + t.id));
-        row.appendChild(el("span", "sr-status",
-          "[" + (t.hold ? "hold" : (t.status || "?")) + "/" + kind + "]"));
-        // The markers, in the TUI dialog's order: a failed verification,
-        // an unfinished run, a failed hook merge, an unmerged branch,
-        // the last error event.
-        if (t.verification === "failed") {
-          row.appendChild(el("span", "sr-marker sr-err", "❌"));
-        }
-        if (t.unfinished) {
-          row.appendChild(el("span", "sr-marker sr-err", "unfinished"));
-        }
-        if (t.hook_merge_failed) {
-          row.appendChild(el("span", "sr-marker sr-err", "merge-failed"));
-        }
-        if (t.unmerged) {
-          row.appendChild(el("span", "sr-marker sr-warn", "⎇ unmerged"));
-        }
-        if (t.last_error) {
-          row.appendChild(el("span", "sr-marker sr-err",
-            "· " + searchCap(t.last_error, SEARCH_ERROR_CAP)));
-        }
-        // The date: completion when present, else creation — the bare
-        // ISO date, dimmed like the TUI's.
-        var stamp = t.completed_at || t.created_at || "";
-        if (stamp) {
-          row.appendChild(el("span", "sr-date", String(stamp).slice(0, 10)));
-        }
-        var prompt = searchCap(t.first_prompt, SEARCH_SNIPPET_CAP);
-        if (prompt) {
-          row.appendChild(el("span", "sr-snippet", prompt));
-        }
-        taskSearchResultsEl.appendChild(row);
+      local.forEach(function (t) {
+        taskSearchResultsEl.appendChild(renderSearchRow(state, t));
       });
+    }
+
+    function renderSearchRow(state, t) {
+      /* One result row — the TUI Ctrl-F dialog's row shape (#id,
+       * [status/kind], the markers, the date, the snippet), shared by
+       * the server-hit rows and the client-side fallback rows. */
+      var row = el("li", "task-search-row" +
+        (t.id === state.selected ? " selected" : ""));
+      row.action = { op: "search-select", task: t.id };
+      var kind = t.kind || "feature";
+      row.appendChild(el("span", "task-id sr-id", "#" + t.id));
+      row.appendChild(el("span", "sr-status",
+        "[" + (t.hold ? "hold" : (t.status || "?")) + "/" + kind + "]"));
+      // The markers, in the TUI dialog's order: a failed verification,
+      // an unfinished run, a failed hook merge, an unmerged branch,
+      // the last error event.
+      if (t.verification === "failed") {
+        row.appendChild(el("span", "sr-marker sr-err", "❌"));
+      }
+      if (t.unfinished) {
+        row.appendChild(el("span", "sr-marker sr-err", "unfinished"));
+      }
+      if (t.hook_merge_failed) {
+        row.appendChild(el("span", "sr-marker sr-err", "merge-failed"));
+      }
+      if (t.unmerged) {
+        row.appendChild(el("span", "sr-marker sr-warn", "⎇ unmerged"));
+      }
+      if (t.last_error) {
+        row.appendChild(el("span", "sr-marker sr-err",
+          "· " + searchCap(t.last_error, SEARCH_ERROR_CAP)));
+      }
+      // The date: the server hit's bare ISO date (completion when
+      // present, else creation), else the fallback row's stamps.
+      var stamp = t.date || t.completed_at || t.created_at || "";
+      if (stamp) {
+        row.appendChild(el("span", "sr-date", String(stamp).slice(0, 10)));
+      }
+      // The snippet: the server hit's match snippet (the context
+      // around the most informative keyword occurrence), else the
+      // capped first prompt — the fallback rows' shape.
+      var body = t.snippet || searchCap(t.first_prompt, SEARCH_SNIPPET_CAP);
+      if (body) {
+        row.appendChild(el("span", "sr-snippet", body));
+      }
+      return row;
     }
 
     function renderTasksWrapper(state) {
@@ -4255,6 +4419,14 @@
         var a = node.action;
         if (a.op === "search-select" && a.task) {
           searchPick(state, rest, a.task);
+        } else if (a.op === "search-more") {
+          // The display cursor: reveal the next page of the ALREADY
+          // fetched hits (no refetch — the server sent them all).
+          var s = state.taskSearch;
+          if (s && s.hits) {
+            s.shown = Math.min(s.hits.length, (s.shown || 0) + SEARCH_PAGE);
+            state.dom.renderTaskSearch(state);
+          }
         }
       });
     }
@@ -4771,6 +4943,7 @@
     openTaskSearch: openTaskSearch,
     closeTaskSearch: closeTaskSearch,
     searchPick: searchPick,
+    runTaskSearch: runTaskSearch,
     wireForms: wireForms,
     RestError: RestError,
   };

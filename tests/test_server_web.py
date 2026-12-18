@@ -2409,3 +2409,114 @@ async def test_clarification_jsonl_event_translates_to_ws_frame() -> None:
     # A malformed event (missing fields) is dropped, never raised.
     hub.observe({"type": "clarification"})
     assert sub.queue.empty()
+
+
+# -- task-archive full-text search (GET /tasks/search) -----------------------------
+
+
+async def test_tasks_search_finds_task_by_title_word(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """GET /tasks/search?q= delegates to task_search (the TUI Ctrl-F
+    engine): a title word finds the task, with the full TUI row payload
+    (id, [status/kind], markers, date, first prompt, snippet)."""
+    manager.create("Alpha cache layer", "rewrite the eviction policy")
+    manager.create("Beta router", "unrelated body")
+    resp = await client.get(
+        "/tasks/search", params={"q": "alpha"}, headers=auth_headers()
+    )
+    assert resp.status == 200
+    data = await resp.json()
+    assert data["total"] == 1
+    (hit,) = data["hits"]
+    assert hit["title"] == "Alpha cache layer"
+    assert hit["status"] == TaskStatus.QUEUED.value
+    assert hit["kind"] == TaskKind.FEATURE.value
+    assert hit["first_prompt"] == "rewrite the eviction policy"
+    # the snippet points at the matched field (the title — no provenance
+    # prefix for the plain title/prompt matches)
+    assert "Alpha" in hit["snippet"]
+
+
+async def test_tasks_search_finds_task_by_prompt_body_word(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """A word from the task's prompt BODY finds it even when the title
+    does not mention it (the deliverable's second verification case)."""
+    manager.create("Router revamp", "migrate the session store to redis")
+    manager.create("Unrelated", "nothing to see here")
+    resp = await client.get(
+        "/tasks/search", params={"q": "redis"}, headers=auth_headers()
+    )
+    assert resp.status == 200
+    data = await resp.json()
+    assert [h["title"] for h in data["hits"]] == ["Router revamp"]
+
+
+async def test_tasks_search_empty_q_is_400(client: TestClient) -> None:
+    """The task_search contract: at least one non-empty keyword — an
+    empty/whitespace/missing q is a 400, not an empty 200."""
+    for params in ({}, {"q": ""}, {"q": "   "}):
+        resp = await client.get("/tasks/search", params=params, headers=auth_headers())
+        assert resp.status == 400, params
+        body = await resp.json()
+        assert "keyword" in body["error"]
+
+
+async def test_tasks_search_status_and_kind_filters(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """?status=/?kind= narrow the search (the web dialog's selects);
+    an unknown value is a 400 like everywhere else on this server."""
+    queued = manager.create("Alpha cache", "body one")
+    done = manager.create("Alpha router", "body two")
+    done.status = TaskStatus.COMPLETED
+    manager.storage.save(done)
+    resp = await client.get(
+        "/tasks/search",
+        params={"q": "alpha", "status": "completed"},
+        headers=auth_headers(),
+    )
+    assert resp.status == 200
+    data = await resp.json()
+    assert [h["id"] for h in data["hits"]] == [done.id]
+
+    resp = await client.get(
+        "/tasks/search",
+        params={"q": "alpha", "status": "completed", "kind": "bug"},
+        headers=auth_headers(),
+    )
+    assert resp.status == 200
+    assert (await resp.json())["hits"] == []
+
+    resp = await client.get(
+        "/tasks/search",
+        params={"q": "alpha", "status": "nonsense"},
+        headers=auth_headers(),
+    )
+    assert resp.status == 400
+    assert queued.id  # the queued task is untouched
+
+
+async def test_tasks_search_limit_caps_the_response(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """?limit= (1…MAX_RESULTS) caps the response; the server may return
+    MORE than the web client's 30-row display page — the client keeps
+    the cursor. Two matching tasks with ?limit=1 answer exactly one."""
+    manager.create("Alpha one", "body")
+    manager.create("Alpha two", "body")
+    resp = await client.get(
+        "/tasks/search", params={"q": "alpha", "limit": "1"}, headers=auth_headers()
+    )
+    assert resp.status == 200
+    data = await resp.json()
+    assert len(data["hits"]) == 1
+    assert data["total"] == 1
+
+    resp = await client.get(
+        "/tasks/search",
+        params={"q": "alpha", "limit": "not-a-number"},
+        headers=auth_headers(),
+    )
+    assert resp.status == 400

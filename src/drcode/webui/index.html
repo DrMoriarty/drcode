@@ -551,6 +551,44 @@
         <input id="set-notifications_enabled" type="checkbox"></label>
       <label class="set-row"><span>ntfy topic</span>
         <input id="set-ntfy_topic"></label>
+      <!-- The voice section (the TUI voice_dialog's web parity): the
+           OpenAI-compatible audio-API connection, the ASR/TTS models,
+           the four announcement toggles + the language, and the Check
+           button — the ASR probe (GET /models) plus the test voicing
+           (the check-passed phrase synthesized server-side, played here)
+           over POST /settings/voice/check|tts-test, always over the
+           DRAFT values (unsaved edits are checkable). The masked
+           voice_api_key sentinel rides like github_token's. -->
+      <div class="set-row set-block"><span>voice (audio api / tts announcements)</span>
+        <label class="set-row"><span>audio api url</span>
+          <input id="set-voice_api_url" placeholder="https://provider.ru/v1"></label>
+        <label class="set-row"><span>audio api key</span>
+          <input id="set-voice_api_key" type="password" autocomplete="off"></label>
+        <label class="set-row"><span>asr model</span>
+          <input id="set-voice_asr_model" placeholder="gigaam_rnnt_v3_e2e"></label>
+        <label class="set-row"><span>tts model</span>
+          <input id="set-voice_tts_model" placeholder="higgs-tts-3-4b"></label>
+        <label class="set-row"><span>tts voice</span>
+          <input id="set-voice_tts_voice" placeholder="alloy"></label>
+        <label class="set-row"><span>announce · task completed</span>
+          <input id="set-voice_tts_completed" type="checkbox"></label>
+        <label class="set-row"><span>announce · tester failed</span>
+          <input id="set-voice_tts_tester_failed" type="checkbox"></label>
+        <label class="set-row"><span>announce · queue empty</span>
+          <input id="set-voice_tts_queue_empty" type="checkbox"></label>
+        <label class="set-row"><span>announce · needs clarification</span>
+          <input id="set-voice_tts_clarification" type="checkbox"></label>
+        <label class="set-row"><span>announcement language</span>
+          <select id="set-voice_language">
+            <option value="">auto</option>
+            <option value="ru">ru</option>
+            <option value="en">en</option>
+          </select></label>
+        <div class="dep-add-row">
+          <button id="settings-voice-check" type="button">check</button>
+        </div>
+        <div id="settings-voice-status" class="set-hint" aria-label="voice check status"></div>
+      </div>
     </form>
     <form id="settings-tab-models" class="settings-pane" hidden>
       <div class="set-row set-block"><span>model slots per role</span>

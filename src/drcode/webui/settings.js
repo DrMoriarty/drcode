@@ -26,6 +26,14 @@
  *   GET/PUT /settings/chains     — the per-role ordered fallback chains
  *                                  (at most 3 references per role, no
  *                                  subagent chain)
+ *   POST /settings/voice/check   — the audio-API availability probe over
+ *                                  the DRAFT voice field values (the
+ *                                  masked api_key sentinel resolves to
+ *                                  the stored key server-side)
+ *   POST /settings/voice/tts-test — the test voicing: the check-passed
+ *                                  phrase synthesized on the draft TTS
+ *                                  model, base64 WAV back (the browser
+ *                                  plays it)
  *   GET/POST /goals, PATCH /goals/{id}      — the goals registry
  *   GET /principles, PATCH /principles/{id} — the principles registry
  *
@@ -189,9 +197,12 @@
    * "off"; the draft keeps the server's string shape, so the PATCH body
    * is the plain enum either way. The project tab mirrors the TUI's
    * Project-environment dialog, the agents tab the Agent-runtime one
-   * (tui/task_settings_dialog.py). The models tab, the skills editor
-   * and the goal/principle editors render dynamically (see the
-   * renderers) — they are not part of this table. */
+   * (tui/task_settings_dialog.py); the github/notify tab additionally
+   * hosts the VOICE section (the TUI voice_dialog's web parity — the
+   * audio-API fields, the four announcement toggles, the language and
+   * the check button over the two voice routes above). The models tab,
+   * the skills editor and the goal/principle editors render dynamically
+   * (see the renderers) — they are not part of this table. */
   var TAB_FIELDS = {
     project: [
       { id: "set-completed_retention", key: "completed_retention", kind: "text" },
@@ -239,6 +250,20 @@
       { id: "set-github_sync_interval", key: "github_sync_interval", kind: "text" },
       { id: "set-notifications_enabled", key: "notifications_enabled", kind: "bool" },
       { id: "set-ntfy_topic", key: "ntfy_topic", kind: "text" },
+      // the voice section (the TUI voice_dialog's web parity): the
+      // audio-API connection + models, the four announcement toggles,
+      // the language ("" = auto). The key is a masked secret — the
+      // same sentinel discipline as github_token.
+      { id: "set-voice_api_url", key: "voice_api_url", kind: "text" },
+      { id: "set-voice_api_key", key: "voice_api_key", kind: "secret" },
+      { id: "set-voice_asr_model", key: "voice_asr_model", kind: "text" },
+      { id: "set-voice_tts_model", key: "voice_tts_model", kind: "text" },
+      { id: "set-voice_tts_voice", key: "voice_tts_voice", kind: "text" },
+      { id: "set-voice_tts_completed", key: "voice_tts_completed", kind: "bool" },
+      { id: "set-voice_tts_tester_failed", key: "voice_tts_tester_failed", kind: "bool" },
+      { id: "set-voice_tts_queue_empty", key: "voice_tts_queue_empty", kind: "bool" },
+      { id: "set-voice_tts_clarification", key: "voice_tts_clarification", kind: "bool" },
+      { id: "set-voice_language", key: "voice_language", kind: "text" },
     ],
   };
 
@@ -431,6 +456,7 @@
       provStatus: null,      // the last check/fetch status line
       provWarning: null,     // the store's load warning (corrupt file)
       provReq: 0,            // the catalog/chains loads' ordinal
+      voiceStatus: null,     // the voice section's last check status line
       editingGoal: null,     // the goal open in the static editor
       goalDraft: null,
       editingPrinciple: null,
@@ -1048,6 +1074,71 @@
     return state.settings.provStatus;
   }
 
+  function playVoiceSample(b64) {
+    /* The browser-only half of the test voicing: the base64 WAV the
+     * tts-test route returned is decoded into an Audio element over the
+     * data URL. Fire-and-forget: a playback failure never masks the
+     * check result (and the headless harness has no Audio — skipped). */
+    if (typeof Audio === "undefined") { return; }
+    try {
+      new Audio("data:audio/wav;base64," + b64).play();
+    } catch (e) { /* degrade: the status line already says "voiced" */ }
+  }
+
+  async function checkVoice(state, rest) {
+    /* The voice section's «check» button — the TUI voice dialog's Check
+     * over the DRAFT values (no save): POST /settings/voice/check
+     * probes the audio API (the ASR probe, GET /models), and with a TTS
+     * model set the follow-up POST /settings/voice/tts-test synthesizes
+     * the check-passed confirmation phrase and the browser plays the
+     * returned WAV. The masked api_key ("***") travels as the sentinel
+     * and the server resolves the STORED key. The status line mirrors
+     * the TUI dialog's ✓/✗ shape. */
+    var s = state.settings;
+    if (!rest || !s.draft) { return null; }
+    var body = {
+      api_url: s.draft.voice_api_url || "",
+      api_key: s.draft.voice_api_key || "",
+      asr_model: s.draft.voice_asr_model || "",
+      tts_model: s.draft.voice_tts_model || "",
+      tts_voice: s.draft.voice_tts_voice || "",
+      language: s.draft.voice_language || "",
+    };
+    if (!String(body.api_url).trim()) {
+      s.voiceStatus = "✗ no audio api url given";
+      state.dom.renderSettings(state);
+      return s.voiceStatus;
+    }
+    if (!opClaim(state, "voice-check")) { return null; }
+    s.voiceStatus = "checking…";
+    state.dom.renderSettings(state);
+    try {
+      var res = await rest("POST", "/settings/voice/check", body);
+      if (!res || !res.ok) {
+        s.voiceStatus = "✗ check failed: " + ((res && res.detail) || "unknown") +
+          " (/audio/transcriptions, /audio/speech)";
+      } else {
+        s.voiceStatus = "✓ " + (res.detail || "connection ok");
+        if (String(body.tts_model || "").trim()) {
+          var tts = await rest("POST", "/settings/voice/tts-test", body);
+          if (tts && tts.ok && tts.audio) {
+            s.voiceStatus += " — test phrase voiced: " + (tts.phrase || "");
+            playVoiceSample(tts.audio);
+          } else {
+            s.voiceStatus += " — ✗ voicing failed: " +
+              ((tts && tts.detail) || "unknown");
+          }
+        }
+      }
+    } catch (e) {
+      s.voiceStatus = "✗ check failed: " + (e.message || String(e));
+    } finally {
+      opRelease(state, "voice-check");
+    }
+    state.dom.renderSettings(state);
+    return s.voiceStatus;
+  }
+
   function addChainRef(state, role, ref) {
     var s = state.settings;
     if (!s.chains || !ref) { return state; }
@@ -1569,6 +1660,7 @@
     var splitEl = document.getElementById("set-split_giant_prompt");
     var provEl = document.getElementById("settings-providers");
     var chainsEl = document.getElementById("settings-chains");
+    var voiceStatusEl = document.getElementById("settings-voice-status");
 
     function fillStatic(state) {
       var s = state.settings;
@@ -2090,6 +2182,13 @@
       renderGoals(state);
       renderPrinciples(state);
       fillGoalCreate(state);
+      if (voiceStatusEl) {
+        // The voice section's check status line (the provStatus
+        // pattern: ✓ plain, ✗ carries the err class).
+        var vs = state.settings.voiceStatus || "";
+        voiceStatusEl.textContent = vs;
+        voiceStatusEl.className = "set-hint" + (vs.indexOf("✗") === 0 ? " err" : "");
+      }
     }
 
     return { renderSettings: renderSettings };
@@ -2200,6 +2299,12 @@
         addProvider(state, nameEl.value);
         nameEl.value = "";
       }
+    });
+
+    // The voice section's check button (the draft values are probed,
+    // no save — the TUI dialog's Check parity).
+    staticBtn("settings-voice-check", function () {
+      checkVoice(state, rest);
     });
 
     // The goals pane: the create row, the editor buttons and the
@@ -2355,6 +2460,8 @@
     removeProviderModel: removeProviderModel,
     checkProvider: checkProvider,
     fetchProviderModels: fetchProviderModels,
+    checkVoice: checkVoice,
+    playVoiceSample: playVoiceSample,
     addChainRef: addChainRef,
     removeChainRef: removeChainRef,
     addSkill: addSkill,

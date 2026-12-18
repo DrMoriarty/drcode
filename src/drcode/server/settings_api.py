@@ -47,6 +47,16 @@ SAME store (``<project>/.drcode/settings.json``) the TUI dialogs write.
                                       group untouched) — through
                                       :func:`drcode.providers.
                                       apply_project_model_settings`
+`POST /settings/voice/check`          the audio-API availability probe
+                                      over the DRAFT voice field values
+                                      (the TUI voice dialog's Check, the
+                                      ASR-probe half; the masked
+                                      ``voice_api_key`` sentinel resolves
+                                      to the stored key)
+`POST /settings/voice/tts-test`       the test voicing: the check-passed
+                                      confirmation phrase synthesized on
+                                      the draft TTS model, base64 WAV
+                                      back (the browser plays it)
 ====================================  ======================================
 
 Secret round-trip: GET masks a NON-EMPTY secret to ``***`` (an empty
@@ -128,6 +138,8 @@ written.
 
 from __future__ import annotations
 
+import asyncio
+import base64
 from pathlib import Path
 from typing import Any
 
@@ -156,6 +168,13 @@ from ..providers import (
     load_project_model_slots,
 )
 from ..settings import GitPolicySetting, ProjectSettings, ProjectSettingsStore
+from ..voice.config import (
+    CHECK_PASSED_PHRASES,
+    DEFAULT_TTS_VOICE,
+    VoiceConfig,
+    catalog_api_key_for_host,
+    terminal_voice_language,
+)
 from .web import CTX_KEY, ShellUnavailable, WebContext, _json_body, _json_errors
 
 __all__ = [
@@ -174,6 +193,8 @@ __all__ = [
     "post_goals",
     "post_providers_check",
     "post_providers_fetch_models",
+    "post_voice_check",
+    "post_voice_tts_test",
     "put_chains",
     "put_model_settings",
     "put_providers",
@@ -938,6 +959,113 @@ async def put_chains(request: web.Request) -> web.Response:
     return web.json_response(dumped)
 
 
+# -- the voice check surface (the TUI voice dialog's Check, web form) -----------------
+
+#: The body keys both voice check routes accept (the DRAFT field values
+#: of the webui voice section — unsaved edits are checkable, exactly like
+#: the TUI dialog's Check button and the provider catalog's check).
+VOICE_CHECK_KEYS: frozenset[str] = frozenset(
+    {"api_url", "api_key", "asr_model", "tts_model", "tts_voice", "language"}
+)
+
+
+def _voice_client(config: VoiceConfig) -> Any:
+    """The audio-API client for the check routes. A test seam (the
+    network-mock discipline: the suite monkeypatches this factory to
+    hand back a :class:`VoiceClient` over an ``httpx.MockTransport`` —
+    the routes never open a real connection in tests)."""
+    from ..voice.client import VoiceClient
+
+    return VoiceClient(config)
+
+
+def _draft_voice_config(ctx: WebContext, body: dict[str, Any]) -> VoiceConfig:
+    """The DRAFT voice config from a check body. The masked sentinel
+    resolves to the STORED ``voice_api_key`` (the GET round-trip
+    discipline — a client echoing the masked dump back must not send the
+    sentinel as a literal); an EMPTY key falls back to the user-catalog
+    host match (the same resolution the announcements run through,
+    :func:`drcode.voice.config.resolve_api_key`)."""
+    api_url = str(body.get("api_url") or "").strip()
+    if not api_url:
+        raise ValueError("api_url is required (a non-empty string)")
+    api_key = str(body.get("api_key") or "").strip()
+    if api_key == SECRET_MASK and ctx.settings is not None:
+        api_key = ctx.settings.voice_api_key.strip()
+    if not api_key:
+        api_key = catalog_api_key_for_host(api_url)
+    return VoiceConfig(
+        base_url=api_url,
+        api_key=api_key,
+        asr_model=str(body.get("asr_model") or "").strip(),
+        tts_model=str(body.get("tts_model") or "").strip(),
+        tts_voice=str(body.get("tts_voice") or "").strip() or DEFAULT_TTS_VOICE,
+    )
+
+
+@_json_errors
+async def post_voice_check(request: web.Request) -> web.Response:
+    """POST /settings/voice/check — the availability probe over the DRAFT
+    field values (the web counterpart of the TUI voice dialog's Check
+    button, its ASR-probe half): a ``GET /models`` on the draft base URL
+    with the resolved key. A failed probe is a RESULT (``ok: false`` +
+    detail, HTTP 200), not an error — the same shape
+    :func:`post_providers_check` answers with."""
+    ctx, _live, _store = _require_settings_ctx(request)
+    body = await _json_body(request)
+    config = _draft_voice_config(ctx, body)
+
+    def _probe() -> tuple[bool, str]:
+        try:
+            return True, str(_voice_client(config).check())
+        except Exception as e:  # noqa: BLE001 - the probe reports, never raises
+            return False, str(e)
+
+    ok, detail = await asyncio.to_thread(_probe)
+    return web.json_response({"ok": ok, "detail": detail})
+
+
+@_json_errors
+async def post_voice_tts_test(request: web.Request) -> web.Response:
+    """POST /settings/voice/tts-test — the test-voicing half of the check
+    button: the check-passed confirmation phrase
+    (:data:`~drcode.voice.config.CHECK_PASSED_PHRASES`, in the body's
+    ``language`` — "" = the terminal-derived default) is synthesized on
+    the DRAFT TTS model and returned as base64 WAV inside the JSON. The
+    server has no speakers — playing the sample is the browser's job (an
+    ``Audio`` element over the data URL). A synthesis failure is a RESULT
+    (``ok: false`` + detail, HTTP 200); a body without a TTS model is a
+    400."""
+    ctx, _live, _store = _require_settings_ctx(request)
+    body = await _json_body(request)
+    config = _draft_voice_config(ctx, body)
+    if not config.tts_model:
+        raise ValueError("tts_model is required for the test voicing")
+    language = str(body.get("language") or "").strip().lower()
+    phrase = CHECK_PASSED_PHRASES.get(
+        language, CHECK_PASSED_PHRASES[terminal_voice_language()]
+    )
+
+    def _synth() -> bytes:
+        return _voice_client(config).speech(phrase)
+
+    try:
+        wav = await asyncio.to_thread(_synth)
+    except Exception as e:  # noqa: BLE001 - a failed voicing never masks
+        # the probe result: the client shows it in the status line
+        return web.json_response(
+            {"ok": False, "detail": str(e), "phrase": phrase, "audio": None}
+        )
+    return web.json_response(
+        {
+            "ok": True,
+            "detail": "",
+            "phrase": phrase,
+            "audio": base64.b64encode(wav).decode("ascii"),
+        }
+    )
+
+
 def register_settings_routes(app: web.Application) -> None:
     """The /settings surface. Called from ``web.make_app`` (lazy import
     there keeps the settings_api → web import cycle away)."""
@@ -957,6 +1085,11 @@ def register_settings_routes(app: web.Application) -> None:
     app.router.add_post("/settings/providers/fetch-models", post_providers_fetch_models)
     app.router.add_get("/settings/chains", get_chains)
     app.router.add_put("/settings/chains", put_chains)
+    # The voice check surface (the TUI voice dialog's Check button, the
+    # webui github/notify tab's voice section): the availability probe
+    # + the test voicing over the DRAFT values.
+    app.router.add_post("/settings/voice/check", post_voice_check)
+    app.router.add_post("/settings/voice/tts-test", post_voice_tts_test)
     # The status-bar projection: one light read, the boot seed of the
     # row of setting indicators (the live updates ride the
     # settings_changed frames above).

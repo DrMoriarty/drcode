@@ -2,7 +2,9 @@
 
 The announcement-language selection (``voice_language`` with a
 terminal-derived fallback and the phrase tables) also lives here — it is
-pure configuration, no audio or network.
+pure configuration, no audio or network. The connection-check
+confirmation phrases (:data:`CHECK_PASSED_PHRASES`) live here too — the
+one bit of spoken text both the TUI dialog and the web check route need.
 
 Configuration comes from the project settings (``voice_*`` fields of
 :class:`drcode.settings.ProjectSettings`): everything empty = the feature is
@@ -115,6 +117,18 @@ def announcement_phrase(language: str, key: str, **kwargs: object) -> str:
         VOICE_PHRASES[VOICE_LANGUAGE_EN],
     )
     return str(table.get(key, table.get("completed", ""))).format(**kwargs)
+
+
+# Spoken on a successful connection check (the TUI voice dialog's Check
+# button and the web settings' check route): the same confirmation the
+# pipeline announcements use, so the user hears the familiar announcer
+# voice confirming the setup — in the language the dialog picked. Kept
+# here (pure configuration, no audio, no UI) so the TUI and the web
+# server cannot drift.
+CHECK_PASSED_PHRASES: dict[str, str] = {
+    VOICE_LANGUAGE_RU: "Проверка голосового соединения пройдена, всё хорошо",
+    VOICE_LANGUAGE_EN: "Voice connection check passed, everything is fine",
+}
 
 
 class VoiceError(Exception):

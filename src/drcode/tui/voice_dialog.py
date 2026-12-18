@@ -76,6 +76,12 @@ def _voice():
     return voice
 
 
+def _voice_config():
+    from ..voice import config
+
+    return config
+
+
 _VOICE_URLS = {
     "transcriptions": "/audio/transcriptions",
     "speech": "/audio/speech",
@@ -88,14 +94,10 @@ LANGUAGE_OPTIONS: list[tuple[str, str]] = [
     ("English", "en"),
 ]
 
-# Spoken on a successful connection check when a TTS model is present:
-# the same phrase the pipeline announcements use, so the user hears the
-# familiar announcer voice confirming the setup — in the language picked
-# in the dialog.
-CHECK_PASSED_PHRASES: dict[str, str] = {
-    "ru": "Проверка голосового соединения пройдена, всё хорошо",
-    "en": "Voice connection check passed, everything is fine",
-}
+# The check-passed confirmation phrases live in voice.config (pure
+# configuration — the web check route speaks the SAME phrases; re-exported
+# here for the historical import path, tests included).
+CHECK_PASSED_PHRASES = _voice_config().CHECK_PASSED_PHRASES
 
 # Kept for backwards compatibility (the Russian default phrase).
 CHECK_PASSED_PHRASE = CHECK_PASSED_PHRASES["ru"]

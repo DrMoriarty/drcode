@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -929,6 +931,17 @@ WEB_SURFACE_FIELDS: list[tuple[str, object, object]] = [
     ("tool_batch_limit", 16, 16),
     ("task_sizer", "on", "on"),
     ("redact_secrets_on_completion", False, False),
+    # -- voice (the TUI voice-dialog parity; voice_api_key is a SECRET
+    #    field — masked by mask_settings, covered separately below) -----
+    ("voice_api_url", "http://audio.local/v1", "http://audio.local/v1"),
+    ("voice_asr_model", "x5-asr/x5-asr-large", "x5-asr/x5-asr-large"),
+    ("voice_tts_model", "x5-tts/tts-1", "x5-tts/tts-1"),
+    ("voice_tts_voice", "alloy", "alloy"),
+    ("voice_tts_completed", True, True),
+    ("voice_tts_tester_failed", True, True),
+    ("voice_tts_queue_empty", True, True),
+    ("voice_tts_clarification", True, True),
+    ("voice_language", "ru", "ru"),
 ]
 
 
@@ -1051,6 +1064,7 @@ from drcode.providers import (
     UserModelsConfig,
     UserModelsStore,
 )
+from drcode.server import settings_api
 from drcode.server.web import WebContext, make_app
 
 CATALOG_AUTH = {"Authorization": "Bearer test-token"}
@@ -1494,3 +1508,261 @@ async def test_providers_get_degrades_on_corrupt_file(
     payload = await resp.json()
     assert [p["name"] for p in payload["providers"]] == ["p"]
     assert payload["warning"] is None
+
+
+# -- the voice check surface (POST /settings/voice/check|tts-test) ------------
+#
+# The web counterpart of the TUI voice dialog's Check button: the ASR
+# probe (GET /models) + the test voicing (the check-passed phrase
+# synthesized on the draft TTS model, base64 WAV back). The routes probe
+# the DRAFT field values (unsaved edits are checkable); the masked
+# voice_api_key sentinel resolves to the STORED key; every network touch
+# goes through the _voice_client factory seam → httpx.MockTransport (the
+# network-mock discipline — no real API access anywhere).
+
+
+@pytest.fixture
+async def voice_client(manager, project_root):
+    """The server app with the settings infrastructure wired (the voice
+    check routes need the live settings object + the store)."""
+    store = ProjectSettingsStore(project_root)
+    ctx = WebContext(
+        token="test-token",
+        manager=manager,
+        settings=store.load(),
+        settings_store=store,
+    )
+    server = TestServer(make_app(ctx))
+    client = TestClient(server)
+    await client.start_server()
+    yield client
+    await client.close()
+
+
+@pytest.fixture
+def patched_voice_client(monkeypatch):
+    """Route the voice check routes' audio client through a
+    MockTransport: the seam is settings_api._voice_client (the handlers'
+    only client factory). The install returns a `seen` dict carrying the
+    config the factory received and every request's url/auth."""
+
+    def install(handler):
+        from drcode.voice import VoiceClient
+
+        seen: dict[str, Any] = {}
+
+        def transport_handler(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            seen["auth"] = request.headers.get("Authorization")
+            return handler(request)
+
+        def factory(config: Any) -> Any:
+            seen["config"] = config
+            return VoiceClient(config, transport=httpx.MockTransport(transport_handler))
+
+        monkeypatch.setattr(settings_api, "_voice_client", factory)
+        return seen
+
+    return install
+
+
+async def test_voice_check_probes_draft_and_resolves_stored_key(
+    voice_client, patched_voice_client
+) -> None:
+    # The stored key goes in through the very PATCH surface the web
+    # client uses; the live settings object the server holds is the same
+    # instance, so the sentinel resolution sees it.
+    resp = await voice_client.patch(
+        "/settings", headers=CATALOG_AUTH, json={"voice_api_key": "stored-voice-key"}
+    )
+    assert resp.status == 200
+    seen = patched_voice_client(
+        lambda request: httpx.Response(200, json={"data": [{"id": "m1"}, {"id": "m2"}]})
+    )
+    resp = await voice_client.post(
+        "/settings/voice/check",
+        headers=CATALOG_AUTH,
+        json={
+            "api_url": "http://audio.local/v1",
+            "api_key": "***",
+            "asr_model": "x5-asr/x5-asr-large",
+            "tts_model": "",
+            "tts_voice": "",
+            "language": "ru",
+        },
+    )
+    assert resp.status == 200
+    assert await resp.json() == {"ok": True, "detail": "OK — 2 models available"}
+    # the DRAFT values probed; the masked sentinel resolved to the
+    # STORED key, never sent as a literal "***"
+    assert seen["url"] == "http://audio.local/v1/models"
+    assert seen["auth"] == "Bearer stored-voice-key"
+    assert seen["config"].asr_model == "x5-asr/x5-asr-large"
+
+
+async def test_voice_check_empty_key_falls_back_to_catalog(
+    voice_client, user_config_dir, patched_voice_client
+) -> None:
+    """An empty (cleared) explicit key rides the same resolution the
+    announcements use: the user-catalog provider whose host matches the
+    audio URL lends its token."""
+    UserModelsStore().save(
+        UserModelsConfig(
+            providers=[
+                Provider(
+                    name="x5",
+                    base_url="http://audio.local:8000/aigw/v1",
+                    api_key="catalog-token",
+                    models=[],
+                )
+            ]
+        )
+    )
+    seen = patched_voice_client(lambda request: httpx.Response(200, json={}))
+    resp = await voice_client.post(
+        "/settings/voice/check",
+        headers=CATALOG_AUTH,
+        json={"api_url": "http://audio.local:8000/v1", "api_key": ""},
+    )
+    assert resp.status == 200
+    assert (await resp.json())["ok"] is True
+    assert seen["auth"] == "Bearer catalog-token"
+
+
+async def test_voice_check_failure_is_a_result_not_an_error(
+    voice_client, patched_voice_client
+) -> None:
+    """A failed probe answers ok:false + detail over HTTP 200 (the
+    providers/check shape): the client renders it, the server stays
+    stateless."""
+    patched_voice_client(lambda request: httpx.Response(401, json={"error": "no"}))
+    resp = await voice_client.post(
+        "/settings/voice/check",
+        headers=CATALOG_AUTH,
+        json={"api_url": "http://audio.local/v1"},
+    )
+    assert resp.status == 200
+    payload = await resp.json()
+    assert payload["ok"] is False
+    assert payload["detail"] == "HTTP 401"
+
+
+async def test_voice_check_without_url_is_a_400(voice_client) -> None:
+    resp = await voice_client.post(
+        "/settings/voice/check", headers=CATALOG_AUTH, json={"asr_model": "x"}
+    )
+    assert resp.status == 400
+    assert "api_url is required" in (await resp.json())["error"]
+
+
+async def test_voice_tts_test_returns_base64_wav(
+    voice_client, patched_voice_client
+) -> None:
+    wav = b"RIFF24\x00\x00\x00WAVEfake-wav-bytes"
+    seen = patched_voice_client(lambda request: httpx.Response(200, content=wav))
+    resp = await voice_client.post(
+        "/settings/voice/tts-test",
+        headers=CATALOG_AUTH,
+        json={
+            "api_url": "http://audio.local/v1",
+            "tts_model": "x5-tts/tts-1",
+            "tts_voice": "alloy",
+            "language": "en",
+        },
+    )
+    assert resp.status == 200
+    payload = await resp.json()
+    # the check-passed confirmation phrase, in the picked language, as
+    # base64 WAV for the browser's Audio element (the server has no
+    # speakers)
+    assert payload["ok"] is True
+    assert payload["phrase"] == (
+        "Voice connection check passed, everything is fine"
+    )
+    assert base64.b64decode(payload["audio"]) == wav
+    assert seen["url"] == "http://audio.local/v1/audio/speech"
+    assert seen["config"].tts_voice == "alloy"
+
+
+async def test_voice_tts_test_russian_phrase(voice_client, patched_voice_client) -> None:
+    patched_voice_client(lambda request: httpx.Response(200, content=b"RIFF"))
+    resp = await voice_client.post(
+        "/settings/voice/tts-test",
+        headers=CATALOG_AUTH,
+        json={"api_url": "http://audio.local/v1", "tts_model": "tts-1", "language": "ru"},
+    )
+    payload = await resp.json()
+    assert payload["ok"] is True
+    assert payload["phrase"] == "Проверка голосового соединения пройдена, всё хорошо"
+
+
+async def test_voice_tts_test_synthesis_failure_is_a_result(
+    voice_client, patched_voice_client
+) -> None:
+    """A failed synthesis is ok:false + detail over HTTP 200 (the
+    announcement never kills the check flow); the phrase still travels
+    so the client can show what was attempted."""
+    patched_voice_client(lambda request: httpx.Response(500, text="boom"))
+    resp = await voice_client.post(
+        "/settings/voice/tts-test",
+        headers=CATALOG_AUTH,
+        json={"api_url": "http://audio.local/v1", "tts_model": "tts-1", "language": "ru"},
+    )
+    assert resp.status == 200
+    payload = await resp.json()
+    assert payload["ok"] is False
+    assert "500" in payload["detail"]
+    assert payload["phrase"] == "Проверка голосового соединения пройдена, всё хорошо"
+    assert payload["audio"] is None
+
+
+async def test_voice_tts_test_without_model_is_a_400(voice_client) -> None:
+    resp = await voice_client.post(
+        "/settings/voice/tts-test",
+        headers=CATALOG_AUTH,
+        json={"api_url": "http://audio.local/v1"},
+    )
+    assert resp.status == 400
+    assert "tts_model is required" in (await resp.json())["error"]
+
+
+async def test_voice_check_without_settings_shell_refused(catalog_client) -> None:
+    """A bare server shell (no settings infrastructure) refuses both
+    voice routes with the uniform 501 — nothing touches any store."""
+    for path in ("/settings/voice/check", "/settings/voice/tts-test"):
+        resp = await catalog_client.post(
+            path, headers=CATALOG_AUTH, json={"api_url": "http://x/v1"}
+        )
+        assert resp.status == 501, path
+
+
+async def test_settings_patch_voice_sentinel_keeps_stored_key(
+    voice_client, project_root
+) -> None:
+    """The voice_api_key secret round-trips like github_token: a PATCH
+    carrying the GET mask sentinel keeps the STORED key (a client
+    echoing the dump back must not clobber what it cannot see); an empty
+    string IS a deliberate clear."""
+    resp = await voice_client.patch(
+        "/settings", headers=CATALOG_AUTH, json={"voice_api_key": "stored-voice-key"}
+    )
+    assert resp.status == 200
+    assert (await resp.json())["voice_api_key"] == "***"
+    resp = await voice_client.patch(
+        "/settings", headers=CATALOG_AUTH, json={"voice_api_key": "***"}
+    )
+    assert resp.status == 200
+    stored = ProjectSettingsStore(project_root).load()
+    assert stored.voice_api_key == "stored-voice-key"
+    resp = await voice_client.patch(
+        "/settings", headers=CATALOG_AUTH, json={"voice_api_key": ""}
+    )
+    assert resp.status == 200
+    assert ProjectSettingsStore(project_root).load().voice_api_key == ""
+
+
+def test_mask_settings_masks_voice_api_key() -> None:
+    assert mask_settings(ProjectSettings(voice_api_key="sk-voice"))[
+        "voice_api_key"
+    ] == "***"
+    assert mask_settings(ProjectSettings())["voice_api_key"] == ""

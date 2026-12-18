@@ -1866,6 +1866,21 @@ const els = {
   "set-github_sync_interval": Object.assign(new El("select"), { value: "" }),
   "set-notifications_enabled": Object.assign(new El("input"), { checked: false }),
   "set-ntfy_topic": Object.assign(new El("input"), { value: "" }),
+  // the voice section (the TUI voice-dialog parity, the github/notify
+  // tab's block): the audio-API fields + the four announcement toggles
+  // + the language select + the check button and its status line
+  "set-voice_api_url": Object.assign(new El("input"), { value: "" }),
+  "set-voice_api_key": Object.assign(new El("input"), { value: "" }),
+  "set-voice_asr_model": Object.assign(new El("input"), { value: "" }),
+  "set-voice_tts_model": Object.assign(new El("input"), { value: "" }),
+  "set-voice_tts_voice": Object.assign(new El("input"), { value: "" }),
+  "set-voice_tts_completed": Object.assign(new El("input"), { checked: false }),
+  "set-voice_tts_tester_failed": Object.assign(new El("input"), { checked: false }),
+  "set-voice_tts_queue_empty": Object.assign(new El("input"), { checked: false }),
+  "set-voice_tts_clarification": Object.assign(new El("input"), { checked: false }),
+  "set-voice_language": Object.assign(new El("select"), { value: "" }),
+  "settings-voice-check": new El("button"),
+  "settings-voice-status": new El("div"),
   "settings-model-roles": new El("ul"),
   "settings-role-maps": new El("ul"),
   "set-split_giant_prompt": Object.assign(new El("input"), { checked: false }),
@@ -1951,6 +1966,11 @@ const SETTINGS_FIELD_IDS = [
   "set-web_fetch_block_hosts", "set-code_index_mode",
   "set-github_enabled", "set-github_token", "set-github_repo",
   "set-github_sync_interval", "set-notifications_enabled", "set-ntfy_topic",
+  // the voice section (the TUI voice-dialog parity)
+  "set-voice_api_url", "set-voice_api_key", "set-voice_asr_model",
+  "set-voice_tts_model", "set-voice_tts_voice", "set-voice_tts_completed",
+  "set-voice_tts_tester_failed", "set-voice_tts_queue_empty",
+  "set-voice_tts_clarification", "set-voice_language",
   // the environment cluster (the TUI Project-environment parity)
   "set-isolation_start_branch", "set-parallel_testers",
   "set-worktree_removal", "set-worktree_snapshot", "set-keep_awake",
@@ -2490,6 +2510,7 @@ process.stdout.write(JSON.stringify({
     providers: dump(els["settings-providers"]),
     chains: dump(els["settings-chains"]),
     provStatus: els["settings-prov-status"].textContent,
+    voiceStatus: els["settings-voice-status"].textContent,
     split: !!els["set-split_giant_prompt"].checked,
     goals: dump(els["goals-modal-list"]),
     goalCreate: {
@@ -9424,6 +9445,17 @@ def settings_payload(**over: Any) -> dict[str, Any]:
         "notifications_enabled": False,
         "ntfy_topic": "",
         "voice_api_key": "",
+        # the voice section (the key is pre-masked server-side; empty
+        # here = unset, the client must be able to tell)
+        "voice_api_url": "https://provider.ru/v1",
+        "voice_asr_model": "gigaam_rnnt_v3_e2e",
+        "voice_tts_model": "",
+        "voice_tts_voice": "",
+        "voice_tts_completed": False,
+        "voice_tts_tester_failed": True,
+        "voice_tts_queue_empty": False,
+        "voice_tts_clarification": False,
+        "voice_language": "ru",
     }
     payload.update(over)
     return payload
@@ -10342,6 +10374,203 @@ async def test_settings_new_secret_value_is_sent(tmp_path: Path) -> None:
     )
     patch = calls_to(dom, "PATCH", r"^/settings$")[0]["body"]
     assert patch == {"github_token": "fresh-token"}
+
+
+# -- the voice section (the TUI voice_dialog's web parity) ---------------------
+
+
+async def test_settings_voice_fields_render_the_dump(tmp_path: Path) -> None:
+    """The voice section renders from the GET dump: the audio-API fields,
+    the four announcement toggles, the language — and a NON-EMPTY
+    voice_api_key arrives masked (the sentinel the client never sends
+    back)."""
+    dom = run_webui(tmp_path, sequence=OPEN_SEQ, routes=settings_routes())
+    f = dom["settings"]["fields"]
+    assert f["set-voice_api_url"]["value"] == "https://provider.ru/v1"
+    assert f["set-voice_api_key"]["value"] == ""
+    assert f["set-voice_asr_model"]["value"] == "gigaam_rnnt_v3_e2e"
+    assert f["set-voice_tts_model"]["value"] == ""
+    assert f["set-voice_tts_voice"]["value"] == ""
+    assert f["set-voice_tts_tester_failed"]["checked"] is True
+    assert f["set-voice_tts_completed"]["checked"] is False
+    assert f["set-voice_tts_queue_empty"]["checked"] is False
+    assert f["set-voice_tts_clarification"]["checked"] is False
+    assert f["set-voice_language"]["value"] == "ru"
+    # a stored key arrives pre-masked by the server
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ,
+        routes=settings_routes(settings=settings_payload(voice_api_key="sk-voice")),
+    )
+    assert dom["settings"]["fields"]["set-voice_api_key"]["value"] == "***"
+
+
+async def test_settings_voice_fields_patch(tmp_path: Path) -> None:
+    """The voice fields save through the common footer like every
+    github-tab field: only the changed ones travel, the (empty) masked
+    key never does."""
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"set": {"id": "set-voice_tts_model", "value": "higgs-tts-3-4b"}},
+            {"check": {"id": "set-voice_tts_completed", "on": True}},
+            {"set": {"id": "set-voice_language", "value": "en"}},
+            {"click": "settings-save"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/settings$", json_=settings_payload())],
+    )
+    patch = calls_to(dom, "PATCH", r"^/settings$")[0]["body"]
+    assert patch == {
+        "voice_tts_model": "higgs-tts-3-4b",
+        "voice_tts_completed": True,
+        "voice_language": "en",
+    }
+    assert "***" not in json.dumps(dom["calls"])
+
+
+async def test_settings_voice_check_probes_draft_values(tmp_path: Path) -> None:
+    """The «check» button runs the two voice routes over the DRAFT values
+    (no PATCH anywhere): the probe first, then the test voicing when a
+    TTS model is typed — the status line mirrors the TUI dialog's ✓."""
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"set": {"id": "set-voice_tts_model", "value": "higgs-tts-3-4b"}},
+            {"click": "settings-voice-check"},
+        ],
+        routes=settings_routes()
+        + [
+            route(
+                "POST",
+                r"^/settings/voice/check$",
+                json_={"ok": True, "detail": "OK — 12 models available"},
+            ),
+            route(
+                "POST",
+                r"^/settings/voice/tts-test$",
+                json_={
+                    "ok": True,
+                    "phrase": "Проверка пройдена",
+                    "audio": "UklGRg==",
+                },
+            ),
+        ],
+    )
+    checks = calls_to(dom, "POST", r"^/settings/voice/check$")
+    assert len(checks) == 1
+    assert checks[0]["body"] == {
+        "api_url": "https://provider.ru/v1",
+        "api_key": "",
+        "asr_model": "gigaam_rnnt_v3_e2e",
+        "tts_model": "higgs-tts-3-4b",
+        "tts_voice": "",
+        "language": "ru",
+    }
+    voicings = calls_to(dom, "POST", r"^/settings/voice/tts-test$")
+    assert len(voicings) == 1
+    assert voicings[0]["body"] == checks[0]["body"]
+    assert dom["settings"]["voiceStatus"] == (
+        "✓ OK — 12 models available — test phrase voiced: Проверка пройдена"
+    )
+    assert not calls_to(dom, "PATCH", r"^/settings$")
+
+
+async def test_settings_voice_check_masked_key_travels_as_sentinel(
+    tmp_path: Path,
+) -> None:
+    """A STORED (masked) api_key rides to the check routes as the "***"
+    sentinel — the server resolves the plaintext it holds; with no TTS
+    model only the probe runs."""
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"click": "settings-voice-check"},
+        ],
+        routes=settings_routes(settings=settings_payload(voice_api_key="sk-voice"))
+        + [
+            route(
+                "POST",
+                r"^/settings/voice/check$",
+                json_={"ok": True, "detail": "OK — endpoint answered"},
+            ),
+        ],
+    )
+    body = calls_to(dom, "POST", r"^/settings/voice/check$")[0]["body"]
+    assert body["api_key"] == "***"
+    assert calls_to(dom, "POST", r"^/settings/voice/tts-test$") == []
+    assert dom["settings"]["voiceStatus"] == "✓ OK — endpoint answered"
+
+
+async def test_settings_voice_check_failure_degrades_into_the_status_line(
+    tmp_path: Path,
+) -> None:
+    """A failed probe (ok:false, HTTP 200) and a transport error both
+    land in the voice status line — never an exception, never a save."""
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"click": "settings-voice-check"},
+        ],
+        routes=settings_routes()
+        + [
+            route(
+                "POST",
+                r"^/settings/voice/check$",
+                status=503,
+                json_={"error": "unavailable"},
+            ),
+        ],
+    )
+    assert dom["settings"]["voiceStatus"].startswith("✗ check failed:")
+    assert not calls_to(dom, "POST", r"^/settings/voice/tts-test$")
+
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"click": "settings-voice-check"},
+        ],
+        routes=settings_routes()
+        + [
+            route(
+                "POST",
+                r"^/settings/voice/check$",
+                json_={"ok": False, "detail": "HTTP 401"},
+            ),
+        ],
+    )
+    assert dom["settings"]["voiceStatus"] == (
+        "✗ check failed: HTTP 401 (/audio/transcriptions, /audio/speech)"
+    )
+
+
+async def test_settings_voice_check_without_url_refuses_client_side(
+    tmp_path: Path,
+) -> None:
+    """No audio api url in the draft → the TUI dialog's "No base URL
+    given" parity: the status line says so, NOTHING is sent."""
+    dom = run_webui(
+        tmp_path,
+        sequence=OPEN_SEQ
+        + [
+            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"set": {"id": "set-voice_api_url", "value": ""}},
+            {"click": "settings-voice-check"},
+        ],
+        routes=settings_routes(),
+    )
+    assert calls_to(dom, "POST", r"^/settings/voice/") == []
+    assert dom["settings"]["voiceStatus"] == "✗ no audio api url given"
 
 
 async def test_settings_skills_editor_patches_the_wholesale_map(tmp_path: Path) -> None:

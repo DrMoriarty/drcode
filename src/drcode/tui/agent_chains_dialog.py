@@ -43,6 +43,7 @@ from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from ..providers import (
+    CHAIN_ROLES,
     MAX_ROLE_DEFAULTS,
     USER_MODELS_FILENAME,
     AgentRole,
@@ -67,13 +68,9 @@ from .model_setup_app import (
 _FALLBACK_RIGHT_WIDTH = 50
 _FALLBACK_GROUP_WIDTH = 42
 
-# The roles the user-level fallback chains are edited for: every agent
-# role EXCEPT the SUBAGENT pseudo-role — its model slot is project-level
-# and its fallback is the parent run's model, so no user-level chain
-# exists for it (see providers.resolve_subagent).
-CHAIN_ROLES: tuple[AgentRole, ...] = tuple(
-    role for role in AgentRole if role is not AgentRole.SUBAGENT
-)
+# The roles the user-level fallback chains are edited for: imported from
+# `drcode.providers` (the single definition shared with the web client's
+# chains editor — the two frontends cannot drift apart on the role set).
 
 
 class _FittingOptionList(OptionList):

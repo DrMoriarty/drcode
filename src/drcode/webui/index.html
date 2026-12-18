@@ -476,6 +476,23 @@
         <ul id="settings-role-maps" aria-label="role overrides"></ul></div>
       <label class="set-row"><span>split giant prompt (compaction)</span>
         <input id="set-split_giant_prompt" type="checkbox"></label>
+      <!-- The user-level provider catalog (the web counterpart of the
+           TUI's ModelCatalogScreen): the whole list is edited as a
+           draft and saved wholesale by the common footer (PUT
+           /settings/providers); check / fetch act on the DRAFT values
+           without saving, exactly like the TUI's connection buttons. -->
+      <div class="set-row set-block" id="settings-prov-block"><span>provider catalog (~/.config/drcode/models.json)</span>
+        <ul id="settings-providers" aria-label="providers"></ul>
+        <div class="dep-add-row">
+          <input id="settings-prov-name" placeholder="new provider name" aria-label="new provider name">
+          <button id="settings-prov-add" type="button">add provider</button>
+        </div>
+        <div id="settings-prov-status" class="set-hint" aria-label="provider status"></div>
+      </div>
+      <!-- The per-role ordered fallback chains (the web counterpart of
+           the TUI's AgentChainsScreen; at most 3 references per role). -->
+      <div class="set-row set-block"><span>fallback chains per role (max 3)</span>
+        <ul id="settings-chains" aria-label="chains"></ul></div>
     </form>
     <!-- The ONE common footer (the per-tab save buttons are gone):
          «apply» persists every changed tab and stays open, «save»

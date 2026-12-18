@@ -2239,3 +2239,23 @@ def test_utility_effort_config_defaults_low() -> None:
         ).reasoning_effort
         == "off"
     )
+
+
+# -- the shared chain-role set -------------------------------------------------
+
+
+def test_chain_roles_excludes_subagent() -> None:
+    """The fallback chains are edited for every agent role but the
+    SUBAGENT pseudo-role (it inherits the parent run's model) — the
+    single definition the TUI chains dialog and the web chains editor
+    both consume."""
+    from drcode.providers import CHAIN_ROLES, MAX_ROLE_DEFAULTS
+
+    assert [role.value for role in CHAIN_ROLES] == [
+        "coding",
+        "research",
+        "tester",
+        "compaction",
+        "resolver",
+    ]
+    assert MAX_ROLE_DEFAULTS == 3

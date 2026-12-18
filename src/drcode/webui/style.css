@@ -2462,6 +2462,106 @@ body.drc-strip-live #app {
   flex: 1 1 100%;
 }
 
+/* The provider catalog + chains sections (the models tab's user-level
+ * blocks): a bordered draft row per provider with its model entries,
+ * one picker row per chain role. */
+#settings-providers,
+#settings-chains {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.prov-row {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.prov-head,
+.prov-model-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+}
+
+.prov-head input,
+.prov-model-row input,
+.prov-model-row select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.74rem;
+  padding: 0.1rem 0.35rem;
+  min-width: 0;
+}
+
+.prov-name { flex: 1 1 8rem; }
+.prov-url { flex: 2 1 12rem; }
+.prov-key { flex: 1 1 8rem; }
+.prov-par { flex: 0 1 5rem; }
+.prov-model-id { flex: 2 1 10rem; }
+.prov-model-ctx,
+.prov-model-pct { flex: 0 1 5.5rem; }
+.prov-model-eff,
+.prov-model-fav { flex: 0 1 6.5rem; }
+
+.prov-models {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.chain-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+}
+
+.chain-row .set-role-label { flex: 0 0 10rem; }
+
+.chain-ref {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 0.3rem;
+}
+
+.chain-add-sel {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.74rem;
+  padding: 0.1rem 0.35rem;
+  min-width: 0;
+  max-width: 14rem;
+}
+
+.set-hint {
+  color: var(--muted);
+  font-size: 0.74rem;
+  margin-top: 0.3rem;
+  word-break: break-word;
+}
+
+.set-hint.err { color: var(--error); }
+
 .set-goal-row {
   display: flex;
   align-items: center;

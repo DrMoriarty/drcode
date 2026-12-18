@@ -1556,6 +1556,15 @@ const els = {
   "settings-model-roles": new El("ul"),
   "settings-role-maps": new El("ul"),
   "set-split_giant_prompt": Object.assign(new El("input"), { checked: false }),
+  // the provider catalog + chains sections (the models tab's
+  // user-level blocks): the static containers, the add row and the
+  // status line (the provider rows themselves render dynamically —
+  // found over DYNAMIC_ROOTS below)
+  "settings-providers": new El("ul"),
+  "settings-chains": new El("ul"),
+  "settings-prov-name": Object.assign(new El("input"), { value: "" }),
+  "settings-prov-add": new El("button"),
+  "settings-prov-status": new El("div"),
   "goal-new-title": Object.assign(new El("input"), { value: "" }),
   "goal-new-type": Object.assign(new El("select"), { value: "idea" }),
   "goal-new-parent": Object.assign(new El("select"), { value: "" }),
@@ -1647,6 +1656,7 @@ const calls = [];
 // found over the dynamic containers (the static ones live in `els`).
 const DYNAMIC_ROOTS = [
   "settings-model-roles", "settings-role-maps",
+  "settings-providers", "settings-chains",
   "settings-skills", "goals-modal-list",
 ];
 function findById(id) {
@@ -1722,6 +1732,10 @@ const STATE_OPS = {
   closeSettings: true, openCreate: true, closeCreate: true,
   openTaskSearch: true, closePrinciplesModal: true,
   closeGoalsModal: true,
+  // the provider catalog + chains editors (pure state ops)
+  addProvider: true, removeProvider: true,
+  addProviderModel: true, removeProviderModel: true,
+  addChainRef: true, removeChainRef: true,
 };
 // The scenario: either frames-then-ops (the common shape) or one
 // interleaved `sequence` of {frame: …} / {op: …} steps.
@@ -2079,6 +2093,9 @@ process.stdout.write(JSON.stringify({
     },
     modelRoles: dump(els["settings-model-roles"]),
     roleMaps: dump(els["settings-role-maps"]),
+    providers: dump(els["settings-providers"]),
+    chains: dump(els["settings-chains"]),
+    provStatus: els["settings-prov-status"].textContent,
     split: !!els["set-split_giant_prompt"].checked,
     goals: dump(els["goals-modal-list"]),
     goalCreate: {
@@ -7668,16 +7685,70 @@ def principle_payload(pid: str = "0c5910b6", **over: Any) -> dict[str, Any]:
     return payload
 
 
+def providers_payload(**over: Any) -> dict[str, Any]:
+    """A masked GET /settings/providers dump: one provider with one
+    model (the key arrives pre-masked — the server masks a non-empty
+    key)."""
+    payload: dict[str, Any] = {
+        "providers": [
+            {
+                "name": "local",
+                "base_url": "http://localhost:8080/v1",
+                "api_key": "***",
+                "health_check_url": "",
+                "extra_body": {},
+                "max_parallel_requests": 0,
+                "models": [
+                    {
+                        "id": "qwen3-coder-30b",
+                        "max_context_tokens": 131072,
+                        "max_tokens": None,
+                        "compaction_threshold": None,
+                        "favorite": 0,
+                        "reasoning_effort": None,
+                        "thinking_budget": None,
+                        "price_prompt": None,
+                        "price_completion": None,
+                        "price_cache_read": None,
+                    }
+                ],
+            }
+        ],
+        "warning": None,
+    }
+    payload.update(over)
+    return payload
+
+
+def chains_payload(**over: Any) -> dict[str, Any]:
+    """A GET /settings/chains projection: every chain-editable role
+    unset, the per-role cap."""
+    payload: dict[str, Any] = {
+        "chains": {
+            role: []
+            for role in ("coding", "research", "tester", "compaction", "resolver")
+        },
+        "max": 3,
+    }
+    payload.update(over)
+    return payload
+
+
 def settings_routes(
     settings: dict[str, Any] | None = None,
     models: dict[str, Any] | None = None,
     goals: list[dict[str, Any]] | None = None,
     principles: list[dict[str, Any]] | None = None,
+    providers: dict[str, Any] | None = None,
+    chains: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """The settings modal's three read routes + GET /principles (the
-    standalone principles window's and the sidebar's fetch)."""
+    """The settings modal's read routes (the project settings, the model
+    slots, the user-level provider catalog + chains) + GET /principles
+    and GET /goals (the standalone windows' and the sidebar's fetch)."""
     return [
         route("GET", r"^/settings/models$", json_=models or models_payload()),
+        route("GET", r"^/settings/providers$", json_=providers or providers_payload()),
+        route("GET", r"^/settings/chains$", json_=chains or chains_payload()),
         route("GET", r"^/goals$", json_={"goals": goals or [goal_payload()]}),
         route(
             "GET",
@@ -7713,6 +7784,24 @@ def node_by_id(node: dict[str, Any], node_id: str) -> dict[str, Any] | None:
         if found is not None:
             return found
     return None
+
+
+def tree_text(node: dict[str, Any]) -> str:
+    """The concatenated text of a dumped subtree (the shim stores
+    textContent per node — a parent's is NOT derived from its children,
+    so the walk concatenates)."""
+    parts = [node.get("text") or ""]
+    for child in node.get("children", []):
+        parts.append(tree_text(child))
+    return "".join(parts)
+
+
+def field_value(node: dict[str, Any], node_id: str) -> Any:
+    """The dumped .value of one dynamically rendered input (the
+    not-found case is a hard assert — a missing id is the failure)."""
+    found = node_by_id(node, node_id)
+    assert found is not None, f"no element for id: {node_id}"
+    return found.get("value")
 
 
 def dirty_fields(dom: dict[str, Any]) -> list[str]:
@@ -8353,10 +8442,12 @@ async def test_settings_runtime_fields_patch(tmp_path: Path) -> None:
             {"op": {"op": "setSettingsTab", "args": ["agents"]}},
             {"set": {"id": "set-stall_nudge", "value": "60"}},
             {"set": {"id": "set-tool_batch_limit", "value": "16"}},
-            {"set": {
-                "id": "set-local_network_allow",
-                "value": "orb.local, 192.168.97.0/24",
-            }},
+            {
+                "set": {
+                    "id": "set-local_network_allow",
+                    "value": "orb.local, 192.168.97.0/24",
+                }
+            },
             {"check": {"id": "set-task_sizer", "on": True}},
             {"check": {"id": "set-eviction_hint", "on": True}},
             {"check": {"id": "set-auto_context_unloading", "on": True}},
@@ -8929,8 +9020,9 @@ async def test_goal_task_preset_rides_the_create_submit(tmp_path: Path) -> None:
             route(
                 "POST",
                 r"^/tasks$",
-                json_={"task": task_summary_payload("t9", kind="research",
-                                                   goal_id="g1")},
+                json_={
+                    "task": task_summary_payload("t9", kind="research", goal_id="g1")
+                },
             ),
             route("GET", r"^/tasks/t9$", json_={"todos": []}),
             route("GET", r"^/tasks/t9/messages$", json_={"messages": []}),
@@ -10803,3 +10895,228 @@ async def test_goal_picker_failure_degrades_to_error_toast(
     assert toast["class"] == "toast error"
     assert toast["children"][0]["text"] == "goal failed"
     assert toast["children"][1]["text"] == "unknown goal id: 'nope'"
+
+
+# -- the provider catalog + chains (the models tab's user-level sections) -------------
+#
+# The web counterpart of the TUI ModelCatalogScreen / AgentChainsScreen:
+# the catalog renders as editable draft rows (the api_key masked, the
+# sentinel echoed back verbatim — the server keeps the stored key), the
+# check / fetch buttons POST the DRAFT values (no save needed), the
+# whole catalog saves wholesale from the common footer, and the chains
+# section edits the per-role ordered fallback chains with the ≤3 cap
+# enforced client-side.
+
+CATALOG_OPEN = [
+    {"op": {"op": "wireForms"}},
+    {"op": {"op": "openSettings"}},
+    {"op": {"op": "setSettingsTab", "args": ["models"]}},
+]
+
+
+@requires_node
+async def test_models_tab_renders_catalog_and_chains(tmp_path: Path) -> None:
+    dom = run_webui(tmp_path, sequence=CATALOG_OPEN, routes=settings_routes())
+    s = dom["settings"]
+    # The provider row renders the loaded dump; the key arrives masked.
+    assert field_value(s["providers"], "prov-0-name") == "local"
+    assert field_value(s["providers"], "prov-0-url") == "http://localhost:8080/v1"
+    assert field_value(s["providers"], "prov-0-key") == "***"
+    assert field_value(s["providers"], "prov-0-model-0-id") == "qwen3-coder-30b"
+    assert field_value(s["providers"], "prov-0-model-0-ctx") == "131072"
+    # The chains section: one row per chain role (no subagent row) with
+    # the n/3 counter.
+    texts = [tree_text(c) for c in s["chains"]["children"]]
+    assert any(t.startswith("coding · 0/3") for t in texts)
+    assert any(t.startswith("resolver · 0/3") for t in texts)
+    assert not any("subagent" in t for t in texts)
+
+
+@requires_node
+async def test_provider_edit_and_save_puts_wholesale(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=CATALOG_OPEN
+        + [
+            {"set": {"id": "prov-0-name", "value": "renamed"}},
+            {"set": {"id": "prov-0-model-0-ctx", "value": "4096"}},
+            {"op": {"op": "addProviderModel", "args": [0, "m2"]}},
+            {"click": "settings-save"},
+        ],
+        routes=settings_routes()
+        + [route("PUT", r"^/settings/providers$", json_=providers_payload())],
+    )
+    puts = calls_to(dom, "PUT", r"^/settings/providers$")
+    assert len(puts) == 1
+    body = puts[0]["body"]
+    # The WHOLESALE save: the whole edited draft travels, the masked key
+    # rides as the sentinel (the server resolves it to the stored key).
+    assert body["providers"][0]["name"] == "renamed"
+    assert body["providers"][0]["api_key"] == "***"
+    assert body["providers"][0]["models"][0]["max_context_tokens"] == 4096
+    assert [m["id"] for m in body["providers"][0]["models"]] == [
+        "qwen3-coder-30b",
+        "m2",
+    ]
+    # The chains draft is untouched → no chains PUT.
+    assert not calls_to(dom, "PUT", r"^/settings/chains$")
+
+
+@requires_node
+async def test_provider_check_posts_draft_values(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=CATALOG_OPEN
+        + [{"clickIn": {"id": "settings-providers", "op": "prov-check"}}],
+        routes=settings_routes()
+        + [
+            route(
+                "POST",
+                r"^/settings/providers/check$",
+                json_={
+                    "ok": True,
+                    "detail": "",
+                    "checked_url": "http://localhost:8080/v1/models",
+                    "models": None,
+                },
+            )
+        ],
+    )
+    checks = calls_to(dom, "POST", r"^/settings/providers/check$")
+    assert len(checks) == 1
+    # The DRAFT values travel (the masked sentinel included) — a check
+    # never saves.
+    assert checks[0]["body"] == {
+        "name": "local",
+        "base_url": "http://localhost:8080/v1",
+        "api_key": "***",
+        "health_check_url": "",
+        "model": "qwen3-coder-30b",
+    }
+    assert dom["settings"]["provStatus"].startswith("✓ connection ok")
+    assert not calls_to(dom, "PUT", r"^/settings/providers$")
+
+
+@requires_node
+async def test_provider_fetch_merges_fresh_ids_and_prices(tmp_path: Path) -> None:
+    fetched_model = dict(providers_payload()["providers"][0]["models"][0])
+    fetched_model["price_prompt"] = 0.5
+    dom = run_webui(
+        tmp_path,
+        sequence=CATALOG_OPEN
+        + [
+            {"clickIn": {"id": "settings-providers", "op": "prov-fetch"}},
+            {"click": "settings-save"},
+        ],
+        routes=settings_routes()
+        + [
+            route(
+                "POST",
+                r"^/settings/providers/fetch-models$",
+                json_={"models": [fetched_model, {"id": "m-new"}]},
+            ),
+            route("PUT", r"^/settings/providers$", json_=providers_payload()),
+        ],
+    )
+    fetches = calls_to(dom, "POST", r"^/settings/providers/fetch-models$")
+    assert fetches[0]["body"]["api_key"] == "***"
+    # The saved draft: the fresh id appended, the fetched price
+    # overwritten onto the existing entry (the TUI merge semantics).
+    body = calls_to(dom, "PUT", r"^/settings/providers$")[0]["body"]
+    models = body["providers"][0]["models"]
+    assert [m["id"] for m in models] == ["qwen3-coder-30b", "m-new"]
+    assert models[0]["price_prompt"] == 0.5
+
+
+@requires_node
+async def test_chains_add_remove_cap_and_save(tmp_path: Path) -> None:
+    ref = "local/qwen3-coder-30b"
+    dom = run_webui(
+        tmp_path,
+        sequence=CATALOG_OPEN
+        + [
+            {"op": {"op": "addChainRef", "args": ["coding", ref]}},
+            # A duplicate add is a no-op.
+            {"op": {"op": "addChainRef", "args": ["coding", ref]}},
+            {"op": {"op": "addChainRef", "args": ["coding", "local/m2"]}},
+            {"op": {"op": "addChainRef", "args": ["coding", "local/m3"]}},
+            # The 4th ref is refused client-side (the TUI's "chain is
+            # full" toast).
+            {"op": {"op": "addChainRef", "args": ["coding", "local/m4"]}},
+            {"clickIn": {"id": "settings-chains", "op": "chain-remove"}},
+            {"click": "settings-save"},
+        ],
+        routes=settings_routes()
+        + [
+            route(
+                "PUT",
+                r"^/settings/chains$",
+                # The server answers with the fresh projection — the
+                # canned response echoes the saved chains (the draft
+                # re-seeds from it).
+                json_={
+                    "chains": {
+                        "coding": ["local/m2", "local/m3"],
+                        "research": [],
+                        "tester": [],
+                        "compaction": [],
+                        "resolver": [],
+                    },
+                    "max": 3,
+                },
+            )
+        ],
+    )
+    puts = calls_to(dom, "PUT", r"^/settings/chains$")
+    assert len(puts) == 1
+    body = puts[0]["body"]["chains"]
+    # q + m2 + m3, the full-cap add refused, then the FIRST ref removed
+    # → [m2, m3]; every chain role travels (the map REPLACES per role).
+    assert body["coding"] == ["local/m2", "local/m3"]
+    assert body["tester"] == []
+    toasts = [t["children"][0]["text"] for t in dom["toasts"]]
+    assert any("chain is full" in t for t in toasts)
+    # The counter reflects the saved chain.
+    assert any(
+        "coding · 2/3" in tree_text(c) for c in dom["settings"]["chains"]["children"]
+    )
+
+
+@requires_node
+async def test_provider_delete_and_add(tmp_path: Path) -> None:
+    dom = run_webui(
+        tmp_path,
+        sequence=CATALOG_OPEN
+        + [
+            {"clickIn": {"id": "settings-providers", "op": "prov-del"}},
+        ],
+        routes=settings_routes(),
+    )
+    # The only provider is gone — the explicit empty state shows.
+    assert any(
+        c["text"] == "(no providers yet)"
+        for c in dom["settings"]["providers"]["children"]
+    )
+    # Adding a provider with a duplicate name is refused with a toast;
+    # a fresh name appends an empty editable row.
+    dom = run_webui(
+        tmp_path,
+        sequence=CATALOG_OPEN
+        + [
+            {"set": {"id": "settings-prov-name", "value": "local"}},
+            {"click": "settings-prov-add"},
+        ],
+        routes=settings_routes(),
+    )
+    toasts = [t["children"][0]["text"] for t in dom["toasts"]]
+    assert any(t == "duplicate provider" for t in toasts)
+    dom = run_webui(
+        tmp_path,
+        sequence=CATALOG_OPEN
+        + [
+            {"set": {"id": "settings-prov-name", "value": "cloud"}},
+            {"click": "settings-prov-add"},
+        ],
+        routes=settings_routes(),
+    )
+    assert field_value(dom["settings"]["providers"], "prov-1-name") == "cloud"

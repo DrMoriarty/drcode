@@ -62,7 +62,8 @@
  *     dialog sits in the document-level Escape ladder (wireForms):
  *     Escape closes it exactly like the × button;
  *   restClient(transport) + loadTasks / createTask / sendInput /
- *     setHold / cancelTask / markDone / setKind / setDeps (+ the
+ *     setHold / cancelTask / markDone / deleteTask / setKind /
+ *     setDeps (+ the
  *     addDep / removeDep wrappers computing the FULL depends_on array
  *     from the merged summary before the PATCH) — the REST control
  *     layer, transport-injected (browser wiring passes fetchTransport,
@@ -624,6 +625,11 @@
     if (kind === "cancel") {
       return "Cancel task " + label + "? This aborts its active run";
     }
+    if (kind === "delete") {
+      // The Ctrl+Delete analog: the removal is from the list AND from
+      // disk (.drcode/tasks/<id>.json) — nothing reconstructs it.
+      return "Delete task " + label + "? It is removed from the list and disk";
+    }
     if (kind === "merge-commit" || kind === "merge-abort" || kind === "merge-ff") {
       // The merge screen's irreversible mains — the branch/base names
       // come from the screen's snapshot when it is loaded.
@@ -656,6 +662,7 @@
     if (!pending || !ok) { return Promise.resolve(null); } // dismissed — no request
     if (pending.kind === "cancel") { return cancelTask(state, rest, pending.task); }
     if (pending.kind === "done") { return markDone(state, rest, pending.task); }
+    if (pending.kind === "delete") { return deleteTask(state, rest, pending.task); }
     // The merge screen's irreversible mains, dispatched back into the
     // merge module (only an explicit confirm reaches the POST).
     if (mergeMod) {
@@ -1056,6 +1063,23 @@
     return state;
   }
 
+  function removeTaskLocally(state, taskId) {
+    /* The shared removal half of the task_removed WS frame and the
+     * DELETE op: drop the row from the loaded list and clear every
+     * selected/viewed reference to it. Idempotent (an unknown id is a
+     * no-op) — the WS frame may arrive on top of an already-merged
+     * local removal. */
+    var gone = state.tasksById[taskId];
+    if (gone) {
+      state.tasks.splice(state.tasks.indexOf(gone), 1);
+      delete state.tasksById[taskId];
+      if (state.selected === taskId) { state.selected = null; }
+      if (state.todosTask === taskId) { clearTodos(state, taskId); }
+      if (state.headerTask === taskId) { clearHeader(state, taskId); }
+    }
+    return state;
+  }
+
   function taskEvent(state, frame) {
     /* The WS task-lifecycle events: the panel advances without any
      * refetch (the server broadcasts the transitions its
@@ -1091,14 +1115,7 @@
         reloadTimeline(state);
       }
     } else if (frame.event === "task_removed") {
-      var gone = state.tasksById[frame.task];
-      if (gone) {
-        state.tasks.splice(state.tasks.indexOf(gone), 1);
-        delete state.tasksById[frame.task];
-        if (state.selected === frame.task) { state.selected = null; }
-        if (state.todosTask === frame.task) { clearTodos(state, frame.task); }
-        if (state.headerTask === frame.task) { clearHeader(state, frame.task); }
-      }
+      removeTaskLocally(state, frame.task);
       if (state.viewTask === frame.task) {
         // The viewed task is gone: back to the default current-run
         // view (empty until the next frame adopts it).
@@ -1685,11 +1702,18 @@
      * - edit: hold / draft ONLY — the TUI Ctrl+E gate of action_edit_task
      *   (a queued condition still grows through the input row; a started
      *   task has nothing editable left).
+     * - delete: hold / draft / completed ONLY — the TUI Ctrl+Delete gate
+     *   of action_delete_task (nothing runs for those, so no worker
+     *   state is left behind); a completed task with an open review
+     *   (review_pending — an open PR) is EXCLUDED: a verdict arriving
+     *   later must not find the task gone.
      * A missing header (no selection) hides everything. */
     var status = header ? header.status || "?" : null;
     var cancelled = !!(header && header.cancelled);
     var finished = status === "completed" || cancelled;
     var running = status === "active" || status === "testing";
+    var deletable = status === "hold" || status === "draft" ||
+      (status === "completed" && !header.review_pending);
     return {
       hold: status === "queued" || status === "clarification"
         ? "hold"
@@ -1701,6 +1725,7 @@
       done: !!status && !finished,
       retype: status === "queued" || status === "hold" || status === "draft",
       edit: status === "hold" || status === "draft",
+      delete: deletable,
     };
   }
 
@@ -1750,6 +1775,8 @@
       goal: goal ? { id: goal.id, title: goal.title } : null,
       hold: t ? !!t.hold : false,
       cancelled: t ? !!t.cancelled : false,
+      // the delete button's gate input (the sidebar summary carries it)
+      review_pending: t ? !!t.review_pending : false,
       branch: null,
       context: null,
     };
@@ -2474,6 +2501,37 @@
     }
   }
 
+  async function deleteTask(state, rest, taskId) {
+    /* DELETE /tasks/{id} — the Ctrl+Delete analog (the TUI's
+     * action_delete_task over the same manager delete): the confirm
+     * dialog has already gated it (hold / draft / completed only, an
+     * open review refuses server-side with a 409). On success the row
+     * is dropped LOCALLY (the WS task_removed frame — fired by the
+     * manager's removal listener — merges as an idempotent no-op on
+     * top) and the selection/view collapse with it. */
+    if (!opClaim(state, "delete:" + taskId)) { return null; }
+    try {
+      await rest("DELETE", "/tasks/" + taskId, null);
+      bumpTaskRev(state);
+      removeTaskLocally(state, taskId);
+      state.dom.toast({
+        title: "task deleted",
+        message: "#" + taskId,
+        severity: "warning",
+      });
+      return taskId;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "delete failed",
+        message: e.message || String(e),
+      });
+      return null;
+    } finally {
+      opRelease(state, "delete:" + taskId);
+    }
+  }
+
   async function setKind(state, rest, taskId, kind) {
     /* PATCH /tasks/{id} {"kind": …} — re-type a not-yet-started task
      * (the MCP set_kind rule: no re-advance, only the queue position
@@ -2824,6 +2882,7 @@
     var tbNudgeEl = document.getElementById("tb-nudge");
     var tbCancelEl = document.getElementById("tb-cancel");
     var tbDoneEl = document.getElementById("task-done");
+    var tbDeleteEl = document.getElementById("task-delete");
     var tbRetypeEl = document.getElementById("task-retype");
     var tbRetypeKindEl = document.getElementById("task-retype-kind");
     var tbEditEl = document.getElementById("task-edit");
@@ -3467,6 +3526,11 @@
         tbDoneEl.hidden = !plan.done;
         tbDoneEl.action = plan.done
           ? { op: "tb-done", task: header.task } : null;
+      }
+      if (tbDeleteEl) {
+        tbDeleteEl.hidden = !plan.delete;
+        tbDeleteEl.action = plan.delete
+          ? { op: "tb-delete", task: header.task } : null;
       }
       if (tbRetypeKindEl) { tbRetypeKindEl.hidden = !plan.retype; }
       if (tbRetypeEl) {
@@ -4572,6 +4636,18 @@
         if (state.selected) { askConfirm(state, "done", state.selected); }
       });
     }
+    // Delete is destructive in the strongest sense (the task is gone
+    // from the list AND disk) → the same confirm dialog, the
+    // Ctrl+Delete analog. Visibility per status is renderToolbar's job
+    // (the toolbarPlan hold/draft/completed gate; an open review
+    // refuses server-side with a 409 even if a stale button fired).
+    var deleteBtn = document.getElementById("task-delete");
+    if (deleteBtn) {
+      deleteBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (state.selected) { askConfirm(state, "delete", state.selected); }
+      });
+    }
     var retypeBtn = document.getElementById("task-retype");
     var retypeKind = document.getElementById("task-retype-kind");
     if (retypeBtn && retypeKind) {
@@ -5104,6 +5180,7 @@
     setHold: setHold,
     cancelTask: cancelTask,
     markDone: markDone,
+    deleteTask: deleteTask,
     setKind: setKind,
     stopRun: stopRun,
     nudgeRun: nudgeRun,

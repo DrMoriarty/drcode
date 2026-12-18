@@ -158,7 +158,8 @@ Four layers are verified:
 
 - **Action toolbar (the selected task's context-dependent ops)** — the
   strip's ``#task-toolbar`` (input / hold / merge / cancel / mark done /
-  re-type + the kind picker), replacing the sidebar's per-row buttons and
+  re-type + the kind picker, and the destructive delete), replacing the
+  sidebar's per-row buttons and
   the bottom ops panel's lifecycle half: the visibility matrix
   (``toolbarPlan``) mirrors the server's transition semantics — input
   everywhere but a draft, hold/resume for queued / awaiting-clarification /
@@ -166,7 +167,10 @@ Four layers are verified:
   (the header payload's ``branch`` chip), cancel / mark done everywhere but
   a finished task, retype for the not-yet-started statuses (queued / hold /
   draft), edit for hold / draft ONLY (the TUI Ctrl+E gate — a queued
-  condition still grows through the input row); the destructive pair keeps
+  condition still grows through the input row), delete for hold / draft /
+  completed ONLY (the TUI Ctrl+Delete gate over DELETE /tasks/{id}; an open
+  review hides it — the header payload's additive ``review_pending``);
+  the destructive ops keep
   the confirm dialog, the hold button
   acts on the selected task, and every visible button carries the ``.action``
   op stamp for the focus-return discipline. The header payload gained the
@@ -694,6 +698,7 @@ async def test_index_toolbar_lives_in_the_header_strip(client: TestClient) -> No
         'id="task-retype-kind"',
         'id="task-retype"',
         'id="task-edit"',
+        'id="task-delete"',
     ):
         pos = body.index(marker)
         assert hdr_start < toolbar_start < pos < ctx_pos, marker
@@ -723,6 +728,7 @@ async def test_app_js_carries_the_w2_control_surface(client: TestClient) -> None
         "setHold",
         "cancelTask",
         "markDone",
+        "deleteTask",
         "setKind",
         "stopRun",
         "nudgeRun",
@@ -1427,6 +1433,7 @@ const els = {
   "goals-modal-close": new El("button"),
   "goals-modal-list": new El("ul"),
   "task-done": new El("button"),
+  "task-delete": new El("button"),
   // the header strip's action toolbar (the context-dependent ops that
   // replaced the per-row buttons + the bottom ops panel; the done /
   // retype ids are the ones the strip carries now)
@@ -2116,6 +2123,7 @@ process.stdout.write(JSON.stringify({
     nudge: { hidden: els["tb-nudge"].hidden, action: els["tb-nudge"].action || null },
     cancel: { hidden: els["tb-cancel"].hidden, action: els["tb-cancel"].action || null },
     done: { hidden: els["task-done"].hidden, action: els["task-done"].action || null },
+    delete: { hidden: els["task-delete"].hidden, action: els["task-delete"].action || null },
     retype: {
       hidden: els["task-retype"].hidden,
       kindHidden: els["task-retype-kind"].hidden,
@@ -2452,6 +2460,7 @@ def task_header_payload(
         "branch": None,
         "hold": status == "hold",
         "cancelled": False,
+        "review_pending": False,
         "context": None,
     }
     payload.update(over)
@@ -4561,6 +4570,151 @@ async def test_confirm_dialog_escape_and_cancel_close_without_action(
 
 
 @requires_node
+async def test_delete_button_opens_confirm_without_post(tmp_path: Path) -> None:
+    # The toolbar's delete button (the strongest destructive op — the
+    # task is removed from the list AND disk) opens the modal confirm
+    # and sends NOTHING; no DELETE exists before an explicit confirm.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", status="hold")
+                    ]
+                },
+            ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+            route(
+                "GET",
+                r"^/tasks/t1/header$",
+                json_=task_header_payload("t1", status="hold"),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "task-delete"},
+        ],
+    )
+    assert {c["method"] for c in dom["calls"]} == {"GET"}
+    assert dom["confirm"]["visible"] is True
+    assert (
+        dom["confirm"]["text"]
+        == "Delete task #t1 (Alpha)? It is removed from the list and disk"
+    )
+    assert dom["state"]["confirm"] == {"kind": "delete", "task": "t1"}
+    assert dom["toasts"] == []  # nothing happened yet
+
+
+@requires_node
+async def test_delete_confirm_sends_delete_and_drops_the_row(
+    tmp_path: Path,
+) -> None:
+    # Only the dialog's confirm button issues the deferred DELETE; the
+    # row is dropped from the sidebar LOCALLY (the manager's removal
+    # listener fires the WS task_removed frame in production — the
+    # reducer's removal branch merges on top as an idempotent no-op),
+    # the selection/view collapse with it and the dialog closes.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", status="hold")
+                    ]
+                },
+            ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+            route(
+                "GET",
+                r"^/tasks/t1/header$",
+                json_=task_header_payload("t1", status="hold"),
+            ),
+            route("DELETE", r"^/tasks/t1$", json_={"deleted": "t1"}),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "task-delete"},
+            {"click": "confirm-ok"},
+        ],
+    )
+    deletes = [c for c in dom["calls"] if c["method"] == "DELETE"]
+    assert deletes == [{"method": "DELETE", "path": "/tasks/t1", "body": None}]
+    assert dom["state"]["tasks"] == []
+    assert dom["state"]["selected"] is None
+    assert dom["confirm"]["visible"] is False
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "task deleted"
+
+
+@requires_node
+async def test_delete_confirm_failure_keeps_the_row(tmp_path: Path) -> None:
+    # A refused deletion (the server's 409 — e.g. a completed task with
+    # an open review that raced the button render) degrades into an
+    # error toast; the task STAYS in the panel.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload(
+                            "t1",
+                            title="Alpha",
+                            status="completed",
+                            review_pending=True,
+                        )
+                    ]
+                },
+            ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+            route(
+                "GET",
+                r"^/tasks/t1/header$",
+                json_=task_header_payload(
+                    "t1",
+                    status="completed",
+                    review_pending=True,
+                ),
+            ),
+            route(
+                "DELETE",
+                r"^/tasks/t1$",
+                status=409,
+                json_={"error": "task #t1 is completed — it still awaits an "
+                       "external review verdict (an open PR)"},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "task-delete"},
+            {"click": "confirm-ok"},
+        ],
+    )
+    deletes = [c for c in dom["calls"] if c["method"] == "DELETE"]
+    assert deletes == [{"method": "DELETE", "path": "/tasks/t1", "body": None}]
+    assert [t["id"] for t in dom["state"]["tasks"]] == ["t1"]
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "delete failed"
+
+
+@requires_node
 async def test_done_button_opens_confirm_without_post(tmp_path: Path) -> None:
     # Mark done aborts the active run too (the task goes to testing) --
     # the same gate: the #task-done button opens the dialog, sends
@@ -4729,7 +4883,10 @@ def toolbar_scenario(
 
 
 def assert_visible(tb: dict[str, Any], *ops: str) -> None:
-    for op in ("hold", "merge", "stop", "nudge", "cancel", "done", "retype", "edit"):
+    for op in (
+        "hold", "merge", "stop", "nudge", "cancel", "done", "delete",
+        "retype", "edit",
+    ):
         assert tb[op]["hidden"] == (op not in ops), op
         if op not in ops:
             assert tb[op]["action"] is None, op
@@ -4772,9 +4929,10 @@ async def test_toolbar_matrix_hold_and_clarification(tmp_path: Path) -> None:
     # status) but NOT re-typable (the not-started gate refuses a task
     # with a pending question — answer it first).
     tb = toolbar_scenario(tmp_path, "hold")
-    assert_visible(tb, "hold", "cancel", "done", "retype", "edit")
+    assert_visible(tb, "hold", "cancel", "done", "delete", "retype", "edit")
     assert tb["hold"]["label"] == "resume"
     assert tb["edit"]["action"] == {"op": "tb-edit", "task": "t1"}
+    assert tb["delete"]["action"] == {"op": "tb-delete", "task": "t1"}
 
     tb = toolbar_scenario(tmp_path, "clarification")
     assert_visible(tb, "hold", "cancel", "done")
@@ -4787,24 +4945,43 @@ async def test_toolbar_matrix_draft(tmp_path: Path) -> None:
     # editor — the TUI Ctrl+E gate accepts a draft too) and the
     # destructive exits stay.
     tb = toolbar_scenario(tmp_path, "draft")
-    assert_visible(tb, "cancel", "done", "retype", "edit")
+    assert_visible(tb, "cancel", "done", "delete", "retype", "edit")
+    assert tb["delete"]["action"] == {"op": "tb-delete", "task": "t1"}
 
 
 @requires_node
 async def test_toolbar_matrix_completed(tmp_path: Path) -> None:
-    # A completed task: NOTHING stays (there is nothing left to
-    # hold/cancel/done/retype), and merge appears ONLY when the task's
-    # branch survived completion unmerged (the header payload's branch
-    # chip — worktree removal keeps the branch exactly while it holds
-    # unmerged commits).
+    # A completed task: NOTHING lifecycle-wise stays (nothing to
+    # hold/cancel/done/retype), but DELETE does — the early exit vs the
+    # retention purge (the TUI Ctrl+Delete gate), and merge appears
+    # ONLY when the task's branch survived completion unmerged (the
+    # header payload's branch chip — worktree removal keeps the branch
+    # exactly while it holds unmerged commits).
     tb = toolbar_scenario(tmp_path, "completed")
-    assert_visible(tb)
+    assert_visible(tb, "delete")
 
     tb = toolbar_scenario(
         tmp_path, "completed", {"branch": {"name": "drcode/t1", "worktree": False}}
     )
-    assert_visible(tb, "merge")
+    assert_visible(tb, "merge", "delete")
     assert tb["merge"]["action"] == {"op": "tb-merge", "task": "t1"}
+
+
+@requires_node
+async def test_toolbar_matrix_completed_with_open_review(tmp_path: Path) -> None:
+    # A completed task with an open review (review_pending — the header
+    # payload's additive gate input) keeps merge but LOSES delete: a
+    # verdict arriving later must not find the task gone (the TUI
+    # Ctrl+Delete rule; the server refuses with a 409 anyway).
+    tb = toolbar_scenario(
+        tmp_path,
+        "completed",
+        {
+            "review_pending": True,
+            "branch": {"name": "drcode/t1", "worktree": False},
+        },
+    )
+    assert_visible(tb, "merge")
 
 
 @requires_node
@@ -4821,7 +4998,9 @@ async def test_toolbar_matrix_cancelled_and_unmerged_elsewhere(tmp_path: Path) -
             "branch": {"name": "drcode/t1", "worktree": False},
         },
     )
-    assert_visible(tb)
+    # A cancelled task is still a COMPLETED status without an open
+    # review — deletable (the TUI gate), unlike cancel/done/merge.
+    assert_visible(tb, "delete")
 
     tb = toolbar_scenario(
         tmp_path, "queued", {"branch": {"name": "drcode/t1", "worktree": True}}

@@ -35,6 +35,10 @@ Endpoint map (§5):
 `POST /tasks/{id}/hold`     park / resume (`{"on": true|false}`)
 `POST /tasks/{id}/done`     finish by hand (the Ctrl+D semantics)
 `POST /tasks/{id}/cancel`   cancel (the Ctrl+X power-action semantics)
+`DELETE /tasks/{id}`        remove the task entirely (the Ctrl+Delete
+                            semantics: hold / draft / completed only — a
+                            completed task with an open review is
+                            refused)
 `POST /tasks/{id}/merge/*`  the merge mutation surface (M2, wave W7's
                             follow-up — prepare / resolve / checks + GET /
                             commit / abort / ff / resolver; all explicit
@@ -674,6 +678,11 @@ def task_header(ctx: WebContext, task: Task) -> dict[str, Any]:
         # additive keys — older clients ignore them.
         "hold": task.status is TaskStatus.HOLD,
         "cancelled": task.cancelled,
+        # The delete button's gate input: a COMPLETED task still awaiting
+        # its external review verdict (an open PR) is not deletable (the
+        # TUI Ctrl+Delete rule). Plain additive key — older clients
+        # ignore it.
+        "review_pending": task.review_pending,
         "context": {"agent": counter_agent, "tokens": counter_tokens}
         if counter_tokens
         else None,
@@ -1358,6 +1367,45 @@ async def cancel_task(request: web.Request) -> web.Response:
     return web.json_response({"task": task_summary(task, ctx.manager)})
 
 
+@_json_errors
+async def delete_task(request: web.Request) -> web.Response:
+    """DELETE /tasks/{task_id} — remove the task entirely (from the list
+    and from disk), the Ctrl+Delete semantics of
+    ``tui/actions_lifecycle.action_delete_task``: only a parked (HOLD),
+    an unfinished draft or a COMPLETED task is deletable — nothing runs
+    for them, so no worker state is left behind; for COMPLETED it is
+    just an early exit vs the retention purge. A COMPLETED task still
+    awaiting its external review verdict (`review_pending` — an open PR)
+    is REFUSED: a verdict arriving later must not find the task gone
+    (the same rule `purge_expired_completed` runs by). Everything else
+    (queued/active/testing/awaiting-clarification) is a 409. Deletion is
+    a bare manager call (the MCP/TUI path) — no re-advance and no
+    branch deletion (the drcode/<id> branch stays for the lifecycle
+    mechanics, principle 04bee106)."""
+    ctx: WebContext = request.app[CTX_KEY]
+    task_id = request.match_info["task_id"]
+    task = _require_known(ctx, task_id)
+    if task.status not in (
+        TaskStatus.HOLD,
+        TaskStatus.DRAFT,
+        TaskStatus.COMPLETED,
+    ):
+        raise _Denied(
+            task,
+            "only a held, draft or completed task can be deleted — "
+            "cancel it first (POST /tasks/{id}/cancel) or wait for it "
+            "to finish",
+        )
+    if task.status is TaskStatus.COMPLETED and task.review_pending:
+        raise _Denied(
+            task,
+            "it still awaits an external review verdict (an open PR) — "
+            "delete it after the verdict arrives (or cancel the review)",
+        )
+    ctx.manager.delete(task_id)
+    return web.json_response({"deleted": task_id})
+
+
 #: The service event the soft stop leaves in the task's chat — the same
 #: wording the TUI's ESC stop shows (`action_abort_run`), so the stop is
 #: never silent and the resume path (nudge / input) is discoverable.
@@ -1595,6 +1643,7 @@ def make_app(ctx: WebContext) -> web.Application:
     app.router.add_post("/tasks/{task_id}/hold", set_hold)
     app.router.add_post("/tasks/{task_id}/done", mark_done)
     app.router.add_post("/tasks/{task_id}/cancel", cancel_task)
+    app.router.add_delete("/tasks/{task_id}", delete_task)
     app.router.add_post("/tasks/{task_id}/stop", stop_task)
     app.router.add_post("/tasks/{task_id}/nudge", nudge_task)
     # The merge surface (wave W7 reads + M2 mutations) — handlers live

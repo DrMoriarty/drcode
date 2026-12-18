@@ -425,6 +425,115 @@ async def test_cancel_aborts_runs_and_completes(
     assert calls == [f"abort:{task.id}", "advance"]
 
 
+# -- delete (the Ctrl+Delete semantics) ---------------------------------------------
+
+
+async def test_delete_removes_hold_draft_and_completed_tasks(
+    client: TestClient, manager: TaskManager, hooks: WebHooks
+) -> None:
+    """The Ctrl+Delete semantics: hold / draft / completed are the
+    deletable statuses (nothing runs for them, so no worker state is
+    left behind; deletion is an early exit vs the retention purge).
+    The removal is the manager's own delete — no abort, no re-advance,
+    and the task is gone from memory AND disk."""
+    calls = recorded_calls(hooks)
+    held = manager.create("Hold me", "body")
+    manager.set_hold(held.id, on=True)
+    draft = manager.create("Draft", "body")
+    draft.status = TaskStatus.DRAFT
+    manager.storage.save(draft)
+    done = manager.create("Done", "body")
+    done.status = TaskStatus.COMPLETED
+    manager.storage.save(done)
+
+    for task in (held, draft, done):
+        resp = await client.delete(f"/tasks/{task.id}", headers=auth_headers())
+        assert resp.status == 200
+        assert await resp.json() == {"deleted": task.id}
+        with pytest.raises(KeyError):
+            manager.get(task.id)
+        # The storage sidecar is gone too (the disk half of the removal).
+        assert not (manager.storage.tasks_dir / f"{task.id}.json").exists()
+
+    listing = await client.get("/tasks", headers=auth_headers())
+    assert [t["id"] for t in (await listing.json())["tasks"]] == []
+    # A removal is silent to the pipeline: no abort and no re-advance
+    # (the WS task_removed frame rides the manager's removal listener).
+    assert calls == []
+
+
+async def test_delete_refuses_running_and_not_started_statuses(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """Everything outside hold/draft/completed is a 409 naming the way
+    out — queued/clarification still have pipeline work ahead, active/
+    testing have workers to stop (cancel first, the TUI's rule)."""
+    queued = manager.create("Queued", "body")
+    resp = await client.delete(f"/tasks/{queued.id}", headers=auth_headers())
+    assert resp.status == 409
+
+    clarification = manager.create("Clarification", "body")
+    clarification.status = TaskStatus.AWAITING_CLARIFICATION
+    manager.storage.save(clarification)
+    resp = await client.delete(
+        f"/tasks/{clarification.id}", headers=auth_headers()
+    )
+    assert resp.status == 409
+
+    active = manager.create("Active", "body")
+    active.status = TaskStatus.ACTIVE
+    manager.storage.save(active)
+    resp = await client.delete(f"/tasks/{active.id}", headers=auth_headers())
+    assert resp.status == 409
+
+    testing = manager.create("Testing", "body")
+    testing.status = TaskStatus.TESTING
+    manager.storage.save(testing)
+    resp = await client.delete(f"/tasks/{testing.id}", headers=auth_headers())
+    assert resp.status == 409
+
+    # Every refusal left the task in place.
+    for task in (queued, clarification, active, testing):
+        assert manager.get(task.id) is task
+
+
+async def test_delete_completed_with_open_review_is_refused(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """A COMPLETED task still awaiting its external review verdict (an
+    open PR) is NOT deletable — a verdict arriving later must not find
+    the task gone (the TUI Ctrl+Delete gate and the retention purge's
+    shared rule)."""
+    task = manager.create("Awaiting review", "body")
+    task.status = TaskStatus.COMPLETED
+    task.review_pending = True
+    manager.storage.save(task)
+    resp = await client.delete(f"/tasks/{task.id}", headers=auth_headers())
+    assert resp.status == 409
+    body = await resp.json()
+    assert "review" in body["error"]
+    # The task survives.
+    assert manager.get(task.id) is task
+    # The header payload carries the gate input for the webui's button.
+    header = await client.get(
+        f"/tasks/{task.id}/header", headers=auth_headers()
+    )
+    assert (await header.json())["review_pending"] is True
+
+    # After the verdict lands (review_pending cleared) deletion works.
+    task.review_pending = False
+    manager.storage.save(task)
+    resp = await client.delete(f"/tasks/{task.id}", headers=auth_headers())
+    assert resp.status == 200
+    with pytest.raises(KeyError):
+        manager.get(task.id)
+
+
+async def test_delete_unknown_task_is_404(client: TestClient) -> None:
+    resp = await client.delete("/tasks/nope", headers=auth_headers())
+    assert resp.status == 404
+
+
 # -- the soft stop and the nudge (the TUI's ESC / Ctrl+R) -------------------------
 
 

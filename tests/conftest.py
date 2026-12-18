@@ -87,6 +87,17 @@ def _sandbox_user_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         # capture helpers).
         "DRCODE_DISABLE_SYNC_OUTPUT",
         "DRCODE_ENABLE_SYNC_OUTPUT",
+        # The legacy desktop-bundle markers (desktop/app.py routes every run
+        # through _main_legacy_pty when DRCODE_DESKTOP_LEGACY=1): a pytest
+        # launched via run_bash inside drcode running in DrCodeApp.app
+        # inherits them, and the serve/tabs tests then hit the legacy branch
+        # instead of the serve path they mock webview for (task #927c97e0
+        # misfiled that as pre-existing failures). _PYI_ARCHIVE_FILE and
+        # DRCODE_TS_PACK_CACHE are the same class of bundle leak — currently
+        # inert, stripped so the suite stays hermetic against the launcher.
+        "DRCODE_DESKTOP_LEGACY",
+        "DRCODE_TS_PACK_CACHE",
+        "_PYI_ARCHIVE_FILE",
     ):
         monkeypatch.delenv(name, raising=False)
 

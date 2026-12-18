@@ -1670,6 +1670,147 @@ body.drc-strip-live #app {
 
 .dep-picker-box { width: min(24rem, 92vw); }
 
+/* -- the statistics modal (the header's chart button; the TUI Ctrl+G
+ * dialog's web counterpart): two tabs, each a small stack of tables —
+ * the shared .modal-box chrome, the body scrolls under the tab strip. */
+.stats-box { width: min(46rem, 94vw); max-height: 85vh; }
+
+#stats-tabs {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.stats-tab {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.15rem 0.6rem;
+  cursor: pointer;
+}
+
+.stats-tab:hover { color: var(--text); }
+
+.stats-tab.active {
+  color: var(--text);
+  border-color: var(--accent);
+  background: rgba(90, 167, 232, 0.12);
+}
+
+#stats-body {
+  overflow-y: auto;
+  min-height: 3rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.stats-empty,
+.stats-loading { color: var(--muted); }
+
+/* The 14/30 window toggle (the TUI "p" key's web face): the same
+ * chip chrome as the tabs. */
+.stats-period-row {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+}
+
+.stats-period-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.74rem;
+  padding: 0.1rem 0.5rem;
+  cursor: pointer;
+}
+
+.stats-period-btn:hover { color: var(--text); }
+
+.stats-period-btn.active {
+  color: var(--text);
+  border-color: var(--accent);
+  background: rgba(90, 167, 232, 0.12);
+}
+
+.stats-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-table th {
+  text-align: left;
+  font-weight: normal;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  padding: 0.15rem 0.6rem 0.15rem 0;
+  white-space: nowrap;
+}
+
+.stats-table td {
+  padding: 0.12rem 0.6rem 0.12rem 0;
+  white-space: nowrap;
+}
+
+/* The per-day header rows of the usage table (the TUI day-header
+ * discipline: the day is not a column — a full-width group head the
+ * model rows sit under) and the Σ-period row's label. */
+.stats-day-head {
+  color: var(--text);
+  font-weight: bold;
+  opacity: 0.8;
+}
+
+.stats-total-row td { border-top: 1px solid var(--border); }
+
+/* Row tint per agent role (the "<role>/" prefix of the usage key —
+ * the TUI _ROLE_STYLES parity: rows of different roles stay
+ * distinguishable when the Модель column is scrolled out of view). */
+.stats-role-tester { color: #d9c05a; }
+.stats-role-resolver { color: #d37ad3; }
+.stats-role-compaction { color: #6f9fdc; }
+.stats-role-research { color: #5ac8c8; }
+.stats-role-subagent { color: var(--muted); }
+
+/* The two SVG sparklines under the funnel table (created/completed). */
+.stats-sparklines {
+  margin-top: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.stats-spark-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.stats-spark-label {
+  color: var(--muted);
+  min-width: 5rem;
+}
+
+.stats-spark {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 2rem;
+  color: var(--accent);
+}
+
+.stats-sec-title {
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  margin: 0.7rem 0 0.3rem;
+  padding-bottom: 0.1rem;
+}
+
 /* -- the task-search dialog (the magnifier button's modal) ----------------------- */
 
 /* The Ctrl-F-like dialog over the task list: the filter controls on

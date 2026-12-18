@@ -237,6 +237,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -927,6 +928,200 @@ async def test_index_carries_the_tabs_shim(client: TestClient) -> None:
     assert 'tabsScript.src = "tabs.js" + suffix' in body
 
 
+# -- GET /stats (the statistics modal's payload; the TUI Ctrl+G dialog's
+#    web counterpart) ---------------------------------------------------------------
+
+
+def _seed_usage(cost: float | None = None) -> None:
+    """Seed the SANDBOXED user-level usage file (conftest redirects
+    `config._USER_CONFIG_DIR` to tmp — the handler's `usage_file()`
+    resolves to the sandbox dynamically) with one coding and one tester
+    record for today."""
+    from pydantic_ai.usage import RunUsage
+
+    from drcode.providers import AgentRole
+    from drcode.usage_store import UsageStore, usage_file
+
+    store = UsageStore(path=usage_file())
+    store.record(
+        AgentRole.CODING,
+        "openai/gpt-5",
+        RunUsage(
+            input_tokens=3_000,
+            output_tokens=200,
+            cache_read_tokens=1_500,
+            cache_write_tokens=0,
+            requests=2,
+        ),
+        cost=cost,
+    )
+    store.record(
+        AgentRole.TESTER,
+        "openai/gpt-5",
+        RunUsage(
+            input_tokens=4_000,
+            output_tokens=100,
+            cache_read_tokens=0,
+            cache_write_tokens=0,
+            requests=1,
+        ),
+    )
+
+
+async def test_stats_endpoint_matches_stats_store(
+    client: TestClient, project_root: Path
+) -> None:
+    """GET /stats serves the per-day aggregates over the SAME store the
+    TUI dialog reads: every payload day equals the StatsStore snapshot's
+    DayStats (counters verbatim, the on-the-fly averages seconds/rounds,
+    ``null`` when nothing finished that day) — and the usage half folds
+    the sandboxed usage file's records (counters + hit-rate; no catalog
+    → every cost is null, never zero)."""
+    from drcode.stats import StatsStore
+
+    store = StatsStore(project_root)
+    store.record_created()
+    store.record_completion(cancelled=False, failed=False)
+    store.add_time("dev", 120.0, rounds=2)
+    store.add_time("testing", 61.0, rounds=1)
+    _seed_usage()
+
+    resp = await client.get("/stats", params={"token": TOKEN, "days": 14})
+    assert resp.status == 200
+    payload = await resp.json()
+
+    expected = StatsStore(project_root).snapshot(14)
+    assert [d["date"] for d in payload["project"]["days"]] == [k for k, _ in expected]
+    for day, (_, snap) in zip(payload["project"]["days"], expected):
+        assert day["created"] == snap.created
+        assert day["completed"] == snap.completed
+        assert day["cancelled"] == snap.cancelled
+        assert day["failed"] == snap.failed
+        assert day["avg_dev_seconds"] == (
+            snap.dev_seconds / snap.dev_rounds if snap.dev_rounds else None
+        )
+        assert day["avg_testing_seconds"] == (
+            snap.testing_seconds / snap.testing_rounds if snap.testing_rounds else None
+        )
+        assert day["avg_resolver_seconds"] is None  # nothing resolved that day
+    # Sparkline-friendly shape: the window is zero-filled, oldest first.
+    assert len(payload["project"]["days"]) == 14
+
+    usage = payload["usage"]
+    today = expected[-1][0]
+    assert [d["date"] for d in usage["days"]] == [today]
+    models = {m["key"]: m for m in usage["days"][0]["models"]}
+    coding = models["coding/openai/gpt-5"]
+    assert coding["requests"] == 2
+    assert coding["input"] == 3_000
+    assert coding["output"] == 200
+    assert coding["cache_read"] == 1_500
+    assert coding["cache_write"] == 0
+    assert coding["hit_rate"] == 0.5
+    assert coding["cost_usd"] is None  # empty sandbox catalog = unpriced
+    tester = models["tester/openai/gpt-5"]
+    # Input without cache reads → a defined 0% hit-rate.
+    assert tester["hit_rate"] == 0.0
+    assert usage["totals"]["requests"] == 3
+    assert usage["totals"]["input"] == 7_000
+    assert usage["totals"]["output"] == 300
+    assert usage["totals"]["cache_read"] == 1_500
+    assert usage["totals"]["hit_rate"] == 1_500 / 7_000
+    assert usage["totals"]["cost_usd"] is None
+    assert usage["agents"] == []  # no priced sessions → no agent rows
+
+
+async def test_stats_endpoint_period_window_switches(
+    client: TestClient, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """?days= is the project window: a 20-day-old bucket falls outside
+    the 14-day window but inside the 30-day one (the TUI "p" toggle's
+    server face)."""
+    from drcode.stats import StatsStore
+
+    old = (datetime.now(UTC) - timedelta(days=20)).date().isoformat()
+    monkeypatch.setattr("drcode.stats._utc_today", lambda: old)
+    StatsStore(project_root).record_created()
+    monkeypatch.setattr(
+        "drcode.stats._utc_today",
+        lambda: datetime.now(UTC).date().isoformat(),
+    )
+    StatsStore(project_root).record_created()
+
+    narrow = await (
+        await client.get("/stats", params={"token": TOKEN, "days": 14})
+    ).json()
+    wide = await (
+        await client.get("/stats", params={"token": TOKEN, "days": 30})
+    ).json()
+    assert len(narrow["project"]["days"]) == 14
+    assert len(wide["project"]["days"]) == 30
+    assert sum(d["created"] for d in narrow["project"]["days"]) == 1
+    assert sum(d["created"] for d in wide["project"]["days"]) == 2
+    # The old bucket appears in the wide window only, at its
+    # chronological spot (20 days back of the last day).
+    wide_dates = [d["date"] for d in wide["project"]["days"]]
+    narrow_dates = [d["date"] for d in narrow["project"]["days"]]
+    assert old in wide_dates
+    assert old not in narrow_dates
+    assert wide_dates[-1] == narrow_dates[-1]
+    assert wide_dates.index(old) == len(wide_dates) - 1 - 20
+
+
+async def test_stats_endpoint_usage_costs_and_agents(
+    client: TestClient, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With priced catalog entries the per-row cost computes per CURRENT
+    prices (the recomputed column), while the agents table reads the
+    FROZEN costs recorded at request time — the TUI dialog's two money
+    sources, unmerged."""
+    from drcode.stats import StatsStore
+
+    monkeypatch.setattr(
+        "drcode.server.web.price_index",
+        lambda: {"openai/gpt-5": (0.001, 0.002, 0.0005)},
+    )
+    StatsStore(project_root).record_created()
+    _seed_usage(cost=0.5)
+
+    payload = await (
+        await client.get("/stats", params={"token": TOKEN, "days": 14})
+    ).json()
+    usage = payload["usage"]
+    (day,) = usage["days"]
+    models = {m["key"]: m for m in day["models"]}
+    coding = models["coding/openai/gpt-5"]
+    # row_cost: (3000-1500) * 0.001 + 1500 * 0.0005 + 200 * 0.002
+    assert coding["cost_usd"] == pytest.approx(1.5 + 0.75 + 0.4)
+    tester = models["tester/openai/gpt-5"]
+    # 4000 * 0.001 + 100 * 0.002 — the zero cache reads need no
+    # cache-read price.
+    assert tester["cost_usd"] == pytest.approx(4.0 + 0.2)
+    assert usage["totals"]["cost_usd"] == pytest.approx(
+        coding["cost_usd"] + tester["cost_usd"]
+    )
+    # The frozen ledger: only the priced session recorded a cost.
+    today = day["date"]
+    assert [(a["date"], a["role"]) for a in usage["agents"]] == [(today, "coding")]
+    agent = usage["agents"][0]
+    assert agent["sessions"] == 1
+    assert agent["avg_cost_usd"] == pytest.approx(0.5)
+    assert agent["total_cost_usd"] == pytest.approx(0.5)
+
+
+async def test_stats_endpoint_rejects_foreign_periods(client: TestClient) -> None:
+    """Only the two window sizes of the TUI toggle (14/30) — anything
+    else is a 400, not a silently clamped read."""
+    resp = await client.get("/stats", params={"token": TOKEN, "days": 7})
+    assert resp.status == 400
+    resp = await client.get("/stats", params={"token": TOKEN, "days": "junk"})
+    assert resp.status == 400
+    # Default = 14, the toggle's first size.
+    resp = await client.get("/stats", params={"token": TOKEN})
+    assert resp.status == 200
+    assert len((await resp.json())["project"]["days"]) == 14
+
+
 TABS_NODE_HARNESS = """\
 "use strict";
 const fs = require("fs");
@@ -1310,8 +1505,11 @@ class El {  constructor(tag) {
     this.parentNode = null;
     this._cls = "";
     this._text = "";
+    this._attrs = {};
     this._listeners = {};
   }
+  setAttribute(n, v) { this._attrs[n] = String(v); }
+  getAttribute(n) { return n in this._attrs ? this._attrs[n] : null; }
   get children() { return kidSnapshot(this._kids); }
   getElementsByClassName(cls) {
     // HTMLCollection-shaped (no array methods), like the real thing
@@ -1534,6 +1732,16 @@ const els = {
   "ctx-backdrop": new El("div"),
   "ctx-tabs": new El("div"),
   "ctx-body": new El("div"),
+  // the statistics modal (the header's chart button; the TUI Ctrl+G
+  // dialog): the shell + the tab strip + the body (the active tab's
+  // tables + SVG sparklines rebuild inside it per render)
+  "stats-open": new El("button"),
+  "stats-modal": Object.assign(new El("div"), { hidden: true }),
+  "stats-modal-title": new El("span"),
+  "stats-modal-close": new El("button"),
+  "stats-backdrop": new El("div"),
+  "stats-tabs": new El("div"),
+  "stats-body": new El("div"),
   // the goal picker (the header's assign/change-goal dialog)
   "goal-picker": Object.assign(new El("div"), { hidden: true }),
   "goal-picker-title": new El("span"),
@@ -1699,6 +1907,9 @@ global.document = {
   get activeElement() { return activeEl; },
   getElementById: (id) => els[id] || null,
   createElement: (tag) => new El(tag),
+  // the SVG namespace (the statistics modal's sparklines); the shim has
+  // no namespaces — an element under either factory behaves alike.
+  createElementNS: (ns, tag) => new El(tag),
   addEventListener: (type, fn) => {
     (docListeners[type] = docListeners[type] || []).push(fn);
   },
@@ -1840,6 +2051,8 @@ const STATE_OPS = {
   closeSettings: true, openCreate: true, closeCreate: true,
   openTaskSearch: true, closePrinciplesModal: true,
   closeGoalsModal: true,
+  // the statistics modal (pure state ops; open/period take rest)
+  closeStatsModal: true, setStatsTab: true,
   // the provider catalog + chains editors (pure state ops)
   addProvider: true, removeProvider: true,
   addProviderModel: true, removeProviderModel: true,
@@ -2012,6 +2225,7 @@ function dump(el) {
     text: el.textContent,
     action: el.action || null,
     value: el.value === undefined ? null : el.value,
+    attrs: Object.keys(el._attrs || {}).length ? Object.assign({}, el._attrs) : null,
     children: Array.from(el.children).map(dump),
   };
 }
@@ -2137,6 +2351,16 @@ process.stdout.write(JSON.stringify({
     title: els["ctx-modal-title"].textContent,
     tabs: dump(els["ctx-tabs"]),
     body: dump(els["ctx-body"]),
+  },
+  statsModal: {
+    // the statistics modal (the header's chart button): visibility,
+    // the tab strip, the body (the active tab's tables + sparklines)
+    // and the reducer's slice (the period the toggle drives)
+    visible: !els["stats-modal"].hidden,
+    title: els["stats-modal-title"].textContent,
+    tabs: dump(els["stats-tabs"]),
+    body: dump(els["stats-body"]),
+    slice: st.statsModal || null,
   },
   goalPicker: {
     visible: !els["goal-picker"].hidden,
@@ -11477,6 +11701,56 @@ async def test_app_js_carries_the_header_surface(client: TestClient) -> None:
         assert marker in body, marker
 
 
+async def test_index_carries_the_stats_modal(client: TestClient) -> None:
+    """The statistics modal (the TUI Ctrl+G dialog's web counterpart):
+    the header's icon-only bar-chart entry + the shared modal chrome
+    (the body renders fresh per renderStatsModal)."""
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        'id="stats-open"',
+        'id="stats-modal"',
+        'id="stats-modal-title"',
+        'id="stats-modal-close"',
+        'id="stats-backdrop"',
+        'id="stats-tabs"',
+        'id="stats-body"',
+    ):
+        assert marker in body, marker
+    # The entry is an icon-only header button (the gear/panel discipline),
+    # trailing the deps toggle in the header's right group.
+    hdr = body[body.index('id="hdr"') : body.index("</header>")]
+    assert 'id="stats-open"' in hdr
+    start = body.index('id="stats-open"')
+    btn_start = body.rindex("<button", 0, start)
+    btn = body[btn_start : body.index("</button>", start) + len("</button>")]
+    assert "<svg" in btn, "the statistics entry must render the chart icon"
+    assert 'aria-label="statistics"' in btn
+    assert ">statistics<" not in btn, "no text label on the icon-only button"
+    assert body.index('id="deps-toggle"') < body.index('id="stats-open"')
+
+
+async def test_app_js_carries_the_stats_surface(client: TestClient) -> None:
+    resp = await client.get("/app.js", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        "openStatsModal",
+        "closeStatsModal",
+        "setStatsTab",
+        "setStatsPeriod",
+        "loadStats",
+        "renderStatsModal",
+        "renderStatsProjectBody",
+        "renderStatsTokensBody",
+        "sparkline",
+        "createElementNS",
+        "/stats?days=",
+    ):
+        assert marker in body, marker
+
+
 async def test_task_header_endpoint_payload(client: TestClient) -> None:
     # GET /tasks/{id}/header: the identity fields + the ticking timer's
     # anchor (status_changed_at), the cost, the rounds and the goal —
@@ -12213,6 +12487,253 @@ async def test_context_modal_failure_degrades_to_error_toast(
     (toast,) = dom["toasts"]
     assert toast["class"] == "toast error"
     assert toast["children"][0]["text"] == "context failed"
+    assert toast["children"][1]["text"] == "boom"
+
+
+# -- the statistics modal (the header's chart button; the TUI Ctrl+G
+#    dialog's web counterpart over GET /stats) --------------------------------------
+
+
+def stats_payload_fixture() -> dict[str, Any]:
+    """A canned GET /stats payload: two project days (one with finished
+    stays, one empty), one usage day with two model keys + the period
+    totals, one frozen-cost agent row."""
+    return {
+        "project": {
+            "days": [
+                {
+                    "date": "2026-12-07",
+                    "created": 0,
+                    "completed": 0,
+                    "cancelled": 0,
+                    "failed": 0,
+                    "avg_dev_seconds": None,
+                    "avg_testing_seconds": None,
+                    "avg_resolver_seconds": None,
+                },
+                {
+                    "date": "2026-12-08",
+                    "created": 2,
+                    "completed": 1,
+                    "cancelled": 1,
+                    "failed": 0,
+                    "avg_dev_seconds": 3720.0,
+                    "avg_testing_seconds": None,
+                    "avg_resolver_seconds": 90.0,
+                },
+            ],
+        },
+        "usage": {
+            "days": [
+                {
+                    "date": "2026-12-08",
+                    "models": [
+                        {
+                            "key": "coding/openai/gpt-5",
+                            "requests": 2,
+                            "input": 3000,
+                            "output": 200,
+                            "cache_read": 1500,
+                            "cache_write": 0,
+                            "hit_rate": 0.5,
+                            "cost_usd": 1.9,
+                        },
+                        {
+                            "key": "tester/openai/gpt-5",
+                            "requests": 1,
+                            "input": 4000,
+                            "output": 100,
+                            "cache_read": 0,
+                            "cache_write": 0,
+                            "hit_rate": 0.0,
+                            "cost_usd": None,
+                        },
+                    ],
+                },
+            ],
+            "totals": {
+                "requests": 3,
+                "input": 7000,
+                "output": 300,
+                "cache_read": 1500,
+                "cache_write": 0,
+                "hit_rate": 1500 / 7000,
+                "cost_usd": 1.9,
+            },
+            "agents": [
+                {
+                    "date": "2026-12-08",
+                    "role": "coding",
+                    "sessions": 4,
+                    "avg_cost_usd": 0.125,
+                    "total_cost_usd": 0.5,
+                },
+            ],
+        },
+    }
+
+
+def stats_routes() -> list[dict[str, Any]]:
+    """The canned /stats transport: both window sizes answer with the
+    same fixture (the period switch is asserted on the REQUEST path)."""
+    return [
+        route("GET", r"^/stats\?days=14$", json_=stats_payload_fixture()),
+        route("GET", r"^/stats\?days=30$", json_=stats_payload_fixture()),
+    ]
+
+
+OPEN_STATS_SEQ = [
+    {"op": {"op": "wireForms"}},
+    {"click": "stats-open"},
+    {"wait": 0},
+]
+
+
+@requires_node
+async def test_stats_modal_project_tab_renders_table_and_sparklines(
+    tmp_path: Path,
+) -> None:
+    dom = run_webui(tmp_path, routes=stats_routes(), sequence=OPEN_STATS_SEQ)
+    assert dom["statsModal"]["visible"] is True
+    assert dom["statsModal"]["title"] == "statistics"
+    tabs = dom["statsModal"]["tabs"]["children"]
+    assert [t["text"] for t in tabs] == ["Проект", "Токены"]
+    assert tabs[0]["class"] == "stats-tab active"
+    body = dom["statsModal"]["body"]["children"]
+    # The window toggle opens the tab: the active 14 preselected.
+    period = body[0]
+    assert [c["text"] for c in period["children"]] == ["14 дн.", "30 дн."]
+    assert period["children"][0]["class"] == "stats-period-btn active"
+    # The funnel table, newest day on top, the on-the-fly averages
+    # human-formatted ("—" when nothing finished that day).
+    table = body[1]
+    assert table["tag"] == "TABLE"
+    head = table["children"][0]["children"][0]["children"]
+    assert [c["text"] for c in head] == [
+        "Дата", "Создано", "Выполнено", "Отменено", "Провалено",
+        "Разработка", "Тесты", "Резолв",
+    ]
+    rows = table["children"][1]["children"]
+    assert [r["children"][0]["text"] for r in rows] == ["2026-12-08", "2026-12-07"]
+    assert [c["text"] for c in rows[0]["children"]] == [
+        "2026-12-08", "2", "1", "1", "0", "1 ч 2 мин", "—", "1 мин 30 с",
+    ]
+    assert rows[1]["children"][5]["text"] == "—"
+    # Two sparklines over the same window (created/completed, oldest →
+    # newest left → right) — inline SVG polylines.
+    sparks = body[2]
+    assert [r["children"][0]["text"] for r in sparks["children"]] == [
+        "Создано",
+        "Выполнено",
+    ]
+    poly = sparks["children"][0]["children"][1]["children"][0]
+    assert poly["tag"] == "POLYLINE"
+    assert poly["attrs"]["points"] == "0.00,19.00 100.00,2.00"
+
+
+@requires_node
+async def test_stats_modal_period_toggle_refetches_the_window(
+    tmp_path: Path,
+) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=stats_routes(),
+        sequence=OPEN_STATS_SEQ
+        + [
+            {"clickIn": {"id": "stats-body", "op": "stats-period", "match": {"days": 30}}},
+            {"wait": 0},
+        ],
+    )
+    # The toggle refetched with the wider window (the TUI "p" key's web
+    # face) and re-rendered from the fresh payload.
+    stats_calls = [c for c in dom["calls"] if c["path"].startswith("/stats")]
+    assert [c["path"] for c in stats_calls] == ["/stats?days=14", "/stats?days=30"]
+    assert dom["statsModal"]["slice"]["period"] == 30
+    period = dom["statsModal"]["body"]["children"][0]
+    assert period["children"][1]["class"] == "stats-period-btn active"
+    assert period["children"][0]["class"] == "stats-period-btn"
+
+
+@requires_node
+async def test_stats_modal_tokens_tab_renders_usage_and_agents(
+    tmp_path: Path,
+) -> None:
+    dom = run_webui(
+        tmp_path,
+        routes=stats_routes(),
+        sequence=OPEN_STATS_SEQ
+        + [
+            {"clickIn": {"id": "stats-tabs", "op": "stats-tab", "match": {"tab": "tokens"}}},
+            {"wait": 0},
+        ],
+    )
+    tabs = dom["statsModal"]["tabs"]["children"]
+    assert tabs[1]["class"] == "stats-tab active"
+    body = dom["statsModal"]["body"]["children"]
+    # One table: the day header row (the day is NOT a column), the model
+    # rows (thousands-separated counters, hit-rate, cost — the unpriced
+    # tester row an EMPTY cell), the Σ-period row.
+    table = body[0]
+    assert table["tag"] == "TABLE"
+    rows = table["children"][1]["children"]
+    assert rows[0]["class"] == "stats-day-row"
+    day_head = rows[0]["children"][0]
+    assert day_head["text"] == "2026-12-08"
+    assert day_head["attrs"]["colspan"] == "7"
+    assert [c["text"] for c in rows[1]["children"]] == [
+        "coding/openai/gpt-5", "2", "3,000", "200", "1,500", "50%", "$1.9",
+    ]
+    assert rows[1]["class"] == "stats-model-row stats-role-coding"
+    assert [c["text"] for c in rows[2]["children"]] == [
+        "tester/openai/gpt-5", "1", "4,000", "100", "0", "0%", "",
+    ]
+    assert rows[2]["class"] == "stats-model-row stats-role-tester"
+    assert rows[3]["class"] == "stats-total-row"
+    assert [c["text"] for c in rows[3]["children"]] == [
+        "Σ период", "3", "7,000", "300", "1,500", "21%", "$1.9",
+    ]
+    # The frozen-cost averages by agent under their own heading.
+    heading = body[1]
+    assert heading["text"] == (
+        "Средняя стоимость сессии по агентам (цены на момент запроса)"
+    )
+    agents = body[2]
+    agent_rows = agents["children"][1]["children"]
+    assert [c["text"] for c in agent_rows[0]["children"]] == [
+        "2026-12-08", "coding", "4", "$0.125", "$0.5",
+    ]
+
+
+@requires_node
+async def test_stats_modal_closes_via_escape_close_and_backdrop(
+    tmp_path: Path,
+) -> None:
+    for closer in (
+        {"key": "Escape"},
+        {"click": "stats-modal-close"},
+        {"click": "stats-backdrop"},
+    ):
+        dom = run_webui(
+            tmp_path, routes=stats_routes(), sequence=OPEN_STATS_SEQ + [closer]
+        )
+        assert dom["statsModal"]["visible"] is False
+
+
+@requires_node
+async def test_stats_modal_failure_degrades_to_error_toast(
+    tmp_path: Path,
+) -> None:
+    # A failed /stats fetch closes the modal and lands an error toast
+    # (the same degradation discipline as every other REST op).
+    dom = run_webui(
+        tmp_path,
+        routes=[route("GET", r"^/stats\?days=14$", status=500, json_={"error": "boom"})],
+        sequence=OPEN_STATS_SEQ,
+    )
+    assert dom["statsModal"]["visible"] is False
+    (toast,) = dom["toasts"]
+    assert toast["class"] == "toast error"
+    assert toast["children"][0]["text"] == "stats failed"
     assert toast["children"][1]["text"] == "boom"
 
 

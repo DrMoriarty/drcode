@@ -93,6 +93,18 @@ Endpoint map (§5):
                             deliberately NO delete
 `GET /principles`           the architecture-principles listing
                             (`PrincipleStore.listing`)
+`GET /stats`                the statistics modal's payload (`?days=14|30`
+                            — the project window): the per-day task
+                            funnel over `StatsStore.snapshot` (created /
+                            completed / cancelled / failed + the average
+                            dev / testing / resolver dwell) and the
+                            per-day, per-model token usage over
+                            `UsageStore` (counters + hit-rate + the
+                            cost per CURRENT catalog prices, the
+                            period totals, and the per-day average
+                            cost of one agent session over the FROZEN
+                            costs) — the same reads the TUI Ctrl+G
+                            dialog renders
 `PATCH /principles/{id}`    body/title edit + a lifecycle status move
 `/ws?token=…`               the live WS stream (epic E3,
                             :mod:`drcode.server.stream_ws`): §3 block
@@ -140,10 +152,12 @@ from ..context_layout import (
     analyze_transcript,
     last_agent,
 )
+from ..cost import price_index, row_cost
 from ..mcp.reads import ProjectView, _clarification_payload
 from ..mcp.reads import get_task as _get_task_json
 from ..models import ImageAttachment, Task, TaskEvent, TaskKind, TaskStatus
 from ..settings import ProjectSettings, ProjectSettingsStore
+from ..stats import DayStats, StatsStore
 from ..task_env import TaskEnvironment
 from ..task_manager import TaskManager
 from ..task_overlap import (
@@ -164,6 +178,7 @@ from ..tui.attachments import (
     SUPPORTED_MEDIA_TYPES,
     load_staged_file,
 )
+from ..usage_store import FIELDS, UsageStore, hit_rate, usage_file
 from . import auth
 from .blocks import StreamHub
 from .stream_ws import make_ws_handler
@@ -1653,6 +1668,164 @@ async def get_task_context(request: web.Request) -> web.Response:
     )
 
 
+# -- statistics (the TUI Ctrl+G dialog's web counterpart) -------------------------
+
+#: The two window sizes `?days=` accepts (the TUI dialog's "p" toggle
+#: flips between exactly these; other periods are out of scope).
+STATS_PERIODS: tuple[int, ...] = (14, 30)
+
+
+def _day_stats_payload(day: DayStats) -> dict[str, Any]:
+    """One day's funnel row: the four counters plus the on-the-fly
+    averages (seconds / finished rounds — ``null`` when nothing of that
+    kind finished that day, never a fake zero). The raw seconds travel,
+    the human formatting stays the client's."""
+    return {
+        "created": day.created,
+        "completed": day.completed,
+        "cancelled": day.cancelled,
+        "failed": day.failed,
+        "avg_dev_seconds": day.dev_seconds / day.dev_rounds
+        if day.dev_rounds > 0
+        else None,
+        "avg_testing_seconds": day.testing_seconds / day.testing_rounds
+        if day.testing_rounds > 0
+        else None,
+        "avg_resolver_seconds": day.resolver_seconds / day.resolver_rounds
+        if day.resolver_rounds > 0
+        else None,
+    }
+
+
+def _project_stats_payload(project_root: Path, days: int) -> dict[str, Any]:
+    """The project half of GET /stats: the zero-filled day window,
+    oldest first — exactly the ``StatsStore.snapshot`` shape the TUI
+    dialog renders its table and sparklines from."""
+    return {
+        "days": [
+            {"date": day_key, **_day_stats_payload(day)}
+            for day_key, day in StatsStore(project_root).snapshot(days)
+        ],
+    }
+
+
+def _usage_stats_payload() -> dict[str, Any]:
+    """The tokens half of GET /stats, over the SAME reads the TUI
+    dialog's usage tab does: the persistent per-day/per-model store,
+    the price index (CURRENT catalog prices — the recomputed column,
+    not the frozen one) and the frozen-cost ledger.
+
+    - ``days`` — newest day first, each day's model rows keyed sorted;
+      an empty day is absent. Per row: the four rendered counters
+      (cache_write is accounted but rendered by nobody — the TUI
+      table's discipline), the day hit-rate (``null`` = no input, an
+      undefined ratio must not read as 0%) and the USD cost per current
+      prices (``null`` = unpriced — never 0).
+    - ``totals`` — the period totals, hit-rate volume-weighted, the
+      cost summed over the computable rows only (``null`` = none).
+    - ``agents`` — the FROZEN-cost averages: one row per (day, role)
+      with priced sessions, aggregated ACROSS the role's models ("the
+      average cost of one session of an agent"), newest day first.
+    """
+    store = UsageStore(path=usage_file())
+    days_map = store.load()
+    costs_map = store.load_costs()
+    prices = price_index()
+    out_days: list[dict[str, Any]] = []
+    totals = dict.fromkeys(FIELDS, 0)
+    total_cost = 0.0
+    priced_rows = 0
+    for day in sorted(days_map, reverse=True):
+        entry = days_map[day]
+        if not entry:
+            continue
+        models: list[dict[str, Any]] = []
+        for key in sorted(entry):
+            counters = entry[key]
+            for counter_field in FIELDS:
+                totals[counter_field] += counters.get(counter_field, 0)
+            # The usage key is "<role>/<model>"; the price index is keyed
+            # by the model part (first-slash strip — the model id itself
+            # may contain slashes).
+            _role, _, model = key.partition("/")
+            row_prices = prices.get(model)
+            cost = row_cost(counters, row_prices) if row_prices else None
+            if cost is not None:
+                total_cost += cost
+                priced_rows += 1
+            models.append(
+                {
+                    "key": key,
+                    **{f: counters.get(f, 0) for f in FIELDS},
+                    "hit_rate": hit_rate(
+                        counters.get("cache_read", 0), counters.get("input", 0)
+                    ),
+                    "cost_usd": cost,
+                }
+            )
+        out_days.append({"date": day, "models": models})
+    aggregated: dict[tuple[str, str], list[float]] = {}
+    for day, entry in costs_map.items():
+        for key, cell in entry.items():
+            role = key.partition("/")[0]
+            acc = aggregated.setdefault((day, role), [0.0, 0.0])
+            acc[0] += float(cell.get("sessions", 0))
+            acc[1] += float(cell.get("cost", 0.0))
+    agents = [
+        {
+            "date": day,
+            "role": role,
+            "sessions": int(sessions),
+            "avg_cost_usd": total / sessions,
+            "total_cost_usd": total,
+        }
+        for (day, role), (sessions, total) in sorted(aggregated.items(), reverse=True)
+        if sessions > 0
+    ]
+    return {
+        "days": out_days,
+        "totals": {
+            **totals,
+            "hit_rate": hit_rate(totals["cache_read"], totals["input"]),
+            "cost_usd": total_cost if priced_rows else None,
+        },
+        "agents": agents,
+    }
+
+
+def _stats_payload(project_root: Path, days: int) -> dict[str, Any]:
+    """Both halves in one payload — the blocking reads (stats.json, the
+    usage file, the catalog behind the price index) run in a worker
+    thread (:func:`get_stats` hops off the event loop for the whole
+    body, the same discipline as the archive search)."""
+    return {
+        "project": _project_stats_payload(project_root, days),
+        "usage": _usage_stats_payload(),
+    }
+
+
+@_json_errors
+async def get_stats(request: web.Request) -> web.Response:
+    """GET /stats — the statistics modal's payload (see the endpoint map).
+    ``?days=`` selects the project window (14 or 30, default 14 — the
+    TUI dialog's "p" toggle; anything else is a 400). The usage half is
+    window-independent: it always covers the whole usage history, the
+    same way the TUI's tokens tab does."""
+    ctx: WebContext = request.app[CTX_KEY]
+    raw = request.query.get("days", str(STATS_PERIODS[0]))
+    try:
+        days = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"days must be one of {', '.join(map(str, STATS_PERIODS))}"
+        ) from None
+    if days not in STATS_PERIODS:
+        raise ValueError(f"days must be one of {', '.join(map(str, STATS_PERIODS))}")
+    project_root = ctx.manager.storage.root
+    payload = await asyncio.to_thread(_stats_payload, project_root, days)
+    return web.json_response(payload)
+
+
 def _wire_task_status_listeners(manager: TaskManager, hub: StreamHub) -> None:
     """Broadcast the task-lifecycle transitions to the WS subscribers
     (the listeners of ``task_manager.py:367-387``). The listener
@@ -1703,6 +1876,7 @@ def make_app(ctx: WebContext) -> web.Application:
     # BEFORE /tasks/{task_id}: aiohttp resolves resources in registration
     # order and the dynamic /tasks/{id} would swallow the literal one.
     app.router.add_get("/tasks/search", search_task_archive)
+    app.router.add_get("/stats", get_stats)
     app.router.add_get("/", static_asset)
     app.router.add_get("/index.html", static_asset)
     app.router.add_get("/app.js", static_asset)

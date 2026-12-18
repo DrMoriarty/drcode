@@ -170,6 +170,14 @@
  *     reducer's settings_changed / goals_changed / principles_changed
  *     cases patch the open screen from the server's post-mutation
  *     frames (no polling);
+ *   openStatsModal / closeStatsModal / setStatsTab / setStatsPeriod —
+ *     the STATISTICS modal (the header's chart button; the TUI Ctrl+G
+ *     dialog's web counterpart) over GET /stats: the «Проект» tab (the
+ *     per-day funnel table + the created/completed SVG sparklines + the
+ *     14/30-day window toggle refetching ?days=) and the «Токены» tab
+ *     (the per-day/per-model usage table + the frozen-cost average
+ *     session cost by agent); a re-open refetches, a failed fetch
+ *     degrades into an error toast;
  *
  * Hardening (the interaction-defect pass):
  *
@@ -364,6 +372,11 @@
       clarifyMulti: {},
       // -- context modal (one modal, one tab per agent of the task) --
       ctxModal: { open: false, task: null, data: null, tab: null, req: 0 },
+      // -- statistics modal (the header's chart button; the TUI Ctrl+G
+      // dialog): tab "project"|"tokens", period 14|30 (the window of
+      // the project tab), data the GET /stats payload (null = fetch in
+      // flight), req the request ordinal discarding stale responses.
+      statsModal: { open: false, tab: "project", period: 14, data: null, req: 0 },
       // -- goal picker (the header's assign/change-goal dialog) --
       goalPicker: { open: false, task: null },
       // -- dependency picker (the header's add-dependency dialog, the
@@ -1925,6 +1938,85 @@
     }
   }
 
+  // -- statistics modal (the header's chart button; the TUI Ctrl+G dialog) -----------
+
+  /* The web counterpart of tui/stats_dialog.py: one modal, two tabs
+   * over GET /stats — «Проект» (the per-day funnel table + the two SVG
+   * sparklines + the 14/30-day window toggle) and «Токены» (the
+   * per-day/per-model usage table + the per-day average session cost
+   * by agent). The dialog is a pure reader like its TUI original: a
+   * re-open refetches (no live updating — reload on open is the
+   * contract), the period switch refetches the wider window, a failed
+   * fetch degrades into an error toast and closes the modal. Escape /
+   * backdrop / × close it. */
+
+  function openStatsModal(state, rest) {
+    /* A fresh dialog every time: the TUI constructs a new StatsDialog
+     * per open (the period back at 14, both tables empty until the
+     * load lands) — the web modal mirrors that by resetting the slice. */
+    state.statsModal = { open: true, tab: "project", period: 14, data: null, req: 0 };
+    state.dom.renderStatsModal(state);
+    loadStats(state, rest);
+    return state;
+  }
+
+  function closeStatsModal(state) {
+    var wasOpen = state.statsModal && state.statsModal.open;
+    state.statsModal = { open: false, tab: "project", period: 14, data: null, req: 0 };
+    if (wasOpen) { state.dom.renderStatsModal(state); }
+    return state;
+  }
+
+  function setStatsTab(state, tab) {
+    if (state.statsModal.open && state.statsModal.data &&
+        (tab === "project" || tab === "tokens")) {
+      state.statsModal.tab = tab;
+      state.dom.renderStatsModal(state);
+    }
+    return state;
+  }
+
+  async function setStatsPeriod(state, rest, days) {
+    /* The «p» toggle's web face: one click per window size (the TUI
+     * toggles 14↔30 with a key). A different window needs a fresh
+     * snapshot — clear the data, re-render (the loading row) and
+     * refetch with ?days=; the usage half is window-independent and
+     * just rides along. */
+    var modal = state.statsModal;
+    if (!modal.open || days !== 14 && days !== 30 || days === modal.period) {
+      return state;
+    }
+    modal.period = days;
+    modal.data = null;
+    state.dom.renderStatsModal(state);
+    await loadStats(state, rest);
+    return state;
+  }
+
+  async function loadStats(state, rest) {
+    if (!rest) { return null; }
+    var modal = state.statsModal;
+    var req = modal.req = (modal.req || 0) + 1;
+    try {
+      var payload = await rest("GET", "/stats?days=" + modal.period, null);
+      var fresh = state.statsModal;
+      // A stale response (the modal closed or a period switch raced it)
+      // is dropped by the ordinal — the same discipline as loadCtx.
+      if (!fresh.open || fresh.req !== req) { return null; }
+      fresh.data = payload;
+      state.dom.renderStatsModal(state);
+      return payload;
+    } catch (e) {
+      closeStatsModal(state);
+      state.dom.toast({
+        severity: "error",
+        title: "stats failed",
+        message: e.message || String(e),
+      });
+      return null;
+    }
+  }
+
   // -- goal picker (the header's assign/change-goal dialog) -------------------------
 
   /* The header's goal button opens a small modal listing the loaded
@@ -2968,6 +3060,12 @@
     var ctxTitleEl = document.getElementById("ctx-modal-title");
     var ctxTabsEl = document.getElementById("ctx-tabs");
     var ctxBodyEl = document.getElementById("ctx-body");
+    // The statistics modal (the header's chart button): the shell +
+    // the tab strip + the body the two tab renderers rebuild.
+    var statsModalEl = document.getElementById("stats-modal");
+    var statsTitleEl = document.getElementById("stats-modal-title");
+    var statsTabsEl = document.getElementById("stats-tabs");
+    var statsBodyEl = document.getElementById("stats-body");
     var goalPickerEl = document.getElementById("goal-picker");
     var goalPickerSelectEl = document.getElementById("goal-picker-select");
     // The task-search dialog (the magnifier button's modal): the shell +
@@ -3830,6 +3928,291 @@
       }
     }
 
+    // -- statistics modal (the TUI Ctrl+G dialog's web counterpart) --
+
+    var SVG_NS = "http://www.w3.org/2000/svg";
+
+    function svgEl(tag) {
+      /* An SVG-namespaced element in the browser; the headless shim
+       * (no createElementNS) degrades to a plain element — the dump
+       * assertions only need the tree shape. */
+      return document.createElementNS
+        ? document.createElementNS(SVG_NS, tag)
+        : document.createElement(tag);
+    }
+
+    function fmtInt(n) {
+      /* Thousands-separated counter — the TUI usage table's f"{n:,}"
+       * cells. */
+      return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    }
+
+    function fmtCostUsd(cost) {
+      /* The mirror of drcode.cost.fmt_cost: the precision scales down
+       * with the value (cents → 4 decimals, sub-cent → 6), trailing
+       * zeros trimmed ("$0.023", "$1,234.50"). */
+      var text;
+      if (cost >= 1) {
+        var parts = cost.toFixed(2).split(".");
+        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+        text = parts.join(".");
+      } else if (cost >= 0.01) {
+        text = cost.toFixed(4);
+      } else {
+        text = cost.toFixed(6);
+      }
+      text = text.replace(/0+$/, "").replace(/\.$/, "");
+      return "$" + (text || "0");
+    }
+
+    function fmtSecondsHuman(seconds) {
+      /* The mirror of drcode.stats.format_seconds: "45 с", "3 мин 20 с",
+       * "1 ч 10 мин". */
+      var total = Math.floor(seconds);
+      if (total < 60) { return total + " с"; }
+      var minutes = Math.floor(total / 60);
+      var sec = total % 60;
+      if (minutes < 60) {
+        return sec ? minutes + " мин " + sec + " с" : minutes + " мин";
+      }
+      var hours = Math.floor(minutes / 60);
+      minutes = minutes % 60;
+      return minutes ? hours + " ч " + minutes + " мин" : hours + " ч";
+    }
+
+    function fmtRate(rate) {
+      /* Hit-rate cell: a percent figure, or an empty cell when the row
+       * has no input tokens (an undefined ratio must not read as "0%"
+       * — the TUI's _fmt_rate discipline). */
+      return rate === null || rate === undefined ? "" : Math.round(rate * 100) + "%";
+    }
+
+    function sparkline(values) {
+      /* The TUI Sparkline's web face: one inline SVG polyline over the
+       * window (oldest → newest left → right), viewBox-stretched to
+       * the row width; an all-zero window is a flat bottom line. */
+      var svg = svgEl("svg");
+      svg.setAttribute("class", "stats-spark");
+      svg.setAttribute("viewBox", "0 0 100 20");
+      svg.setAttribute("preserveAspectRatio", "none");
+      var max = 0;
+      values.forEach(function (v) { if (v > max) { max = v; } });
+      var pts = values.map(function (v, i) {
+        var x = values.length > 1 ? (i * 100) / (values.length - 1) : 50;
+        var y = max > 0 ? 19 - (v / max) * 17 : 19;
+        return x.toFixed(2) + "," + y.toFixed(2);
+      }).join(" ");
+      var poly = svgEl("polyline");
+      poly.setAttribute("points", pts);
+      poly.setAttribute("fill", "none");
+      poly.setAttribute("stroke", "currentColor");
+      poly.setAttribute("stroke-width", "1.5");
+      svg.appendChild(poly);
+      return svg;
+    }
+
+    function statsTable(cls, headers) {
+      var table = el("table", cls);
+      var thead = el("thead");
+      var headRow = el("tr");
+      headers.forEach(function (h) { headRow.appendChild(el("th", null, h)); });
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+      var tbody = el("tbody");
+      table.appendChild(tbody);
+      table._tbody = tbody;
+      return table;
+    }
+
+    function renderStatsProjectBody(modal, payload) {
+      /* The «Проект» tab: the window toggle (14/30 — the TUI "p" key's
+       * web face), the per-day funnel table (newest day on top, the
+       * on-the-fly averages "—" when nothing finished that day) and
+       * the two sparklines over the same window (created/completed,
+       * oldest → newest left → right). */
+      var proj = (payload && payload.project) || {};
+      var days = proj.days || [];
+      var periodRow = el("div", "stats-period-row");
+      [14, 30].forEach(function (d) {
+        var btn = el(
+          "button",
+          "stats-period-btn" + (d === modal.period ? " active" : ""),
+          d + " дн."
+        );
+        btn.action = { op: "stats-period", days: d };
+        periodRow.appendChild(btn);
+      });
+      statsBodyEl.appendChild(periodRow);
+      var table = statsTable("stats-table", [
+        "Дата", "Создано", "Выполнено", "Отменено", "Провалено",
+        "Разработка", "Тесты", "Резолв",
+      ]);
+      var tbody = table._tbody;
+      days.slice().reverse().forEach(function (day) {
+        var row = el("tr");
+        [
+          day.date,
+          String(day.created),
+          String(day.completed),
+          String(day.cancelled),
+          String(day.failed),
+          day.avg_dev_seconds === null || day.avg_dev_seconds === undefined
+            ? "—" : fmtSecondsHuman(day.avg_dev_seconds),
+          day.avg_testing_seconds === null || day.avg_testing_seconds === undefined
+            ? "—" : fmtSecondsHuman(day.avg_testing_seconds),
+          day.avg_resolver_seconds === null || day.avg_resolver_seconds === undefined
+            ? "—" : fmtSecondsHuman(day.avg_resolver_seconds),
+        ].forEach(function (cell) { row.appendChild(el("td", null, cell)); });
+        tbody.appendChild(row);
+      });
+      statsBodyEl.appendChild(table);
+      var sparks = el("div", "stats-sparklines");
+      [
+        ["Создано", "created"],
+        ["Выполнено", "completed"],
+      ].forEach(function (pair) {
+        var rowEl = el("div", "stats-spark-row");
+        rowEl.appendChild(el("span", "stats-spark-label", pair[0]));
+        rowEl.appendChild(sparkline(days.map(function (d) {
+          return d[pair[1]];
+        })));
+        sparks.appendChild(rowEl);
+      });
+      statsBodyEl.appendChild(sparks);
+    }
+
+    function renderStatsTokensBody(payload) {
+      /* The «Токены» tab: one table over the whole usage history —
+       * each day opens with a full-width date header row its model
+       * rows group under (the TUI's day-header discipline; the day is
+       * NOT a column), the row's class carries the agent role so rows
+       * of different roles stay distinguishable, and a Σ-period row
+       * closes the table. Below it — the frozen-cost per-day average
+       * session cost by agent. */
+      var usage = (payload && payload.usage) || {};
+      var columns = 7;
+      if (!(usage.days || []).length) {
+        statsBodyEl.appendChild(el(
+          "div", "stats-empty", "Записей об использовании пока нет."
+        ));
+        return;
+      }
+      var table = statsTable("stats-table stats-usage-table", [
+        "Модель", "Запросы", "Input", "Output", "Cache read", "Hit-rate",
+        "Стоимость",
+      ]);
+      var tbody = table._tbody;
+      (usage.days || []).forEach(function (day) {
+        var headRow = el("tr", "stats-day-row");
+        var headCell = el("td", "stats-day-head", day.date);
+        headCell.setAttribute("colspan", String(columns));
+        headRow.appendChild(headCell);
+        tbody.appendChild(headRow);
+        (day.models || []).forEach(function (m) {
+          var role = String(m.key || "").split("/")[0] || "other";
+          var row = el("tr", "stats-model-row stats-role-" + role);
+          [
+            m.key,
+            fmtInt(m.requests),
+            fmtInt(m.input),
+            fmtInt(m.output),
+            fmtInt(m.cache_read),
+            fmtRate(m.hit_rate),
+            m.cost_usd === null || m.cost_usd === undefined
+              ? "" : fmtCostUsd(m.cost_usd),
+          ].forEach(function (cell) {
+            row.appendChild(el("td", null, String(cell)));
+          });
+          tbody.appendChild(row);
+        });
+      });
+      var t = usage.totals || {};
+      if (t.requests) {
+        var totalRow = el("tr", "stats-total-row");
+        var label = el("td", "stats-day-head", "Σ период");
+        totalRow.appendChild(label);
+        [
+          fmtInt(t.requests),
+          fmtInt(t.input),
+          fmtInt(t.output),
+          fmtInt(t.cache_read),
+          fmtRate(t.hit_rate),
+          t.cost_usd === null || t.cost_usd === undefined
+            ? "" : fmtCostUsd(t.cost_usd),
+        ].forEach(function (cell) {
+          totalRow.appendChild(el("td", null, String(cell)));
+        });
+        tbody.appendChild(totalRow);
+      }
+      statsBodyEl.appendChild(table);
+      if ((usage.agents || []).length) {
+        statsBodyEl.appendChild(el(
+          "div",
+          "stats-sec-title",
+          "Средняя стоимость сессии по агентам (цены на момент запроса)"
+        ));
+        var agentsTable = statsTable("stats-table stats-agents-table", [
+          "День", "Агент", "Сессий", "Средняя", "Всего",
+        ]);
+        var agentsBody = agentsTable._tbody;
+        usage.agents.forEach(function (a) {
+          var row = el("tr");
+          [
+            a.date,
+            a.role,
+            fmtInt(a.sessions),
+            fmtCostUsd(a.avg_cost_usd),
+            fmtCostUsd(a.total_cost_usd),
+          ].forEach(function (cell) {
+            row.appendChild(el("td", null, String(cell)));
+          });
+          agentsBody.appendChild(row);
+        });
+        statsBodyEl.appendChild(agentsTable);
+      }
+    }
+
+    function renderStatsModal(state) {
+      /* The statistics modal: visibility, the two-tab strip and the
+       * selected tab's body (rebuilt per render, the ctx-modal
+       * discipline; no data yet — the explicit loading row). */
+      if (!statsModalEl) { return; }
+      var modal = state.statsModal || { open: false };
+      statsModalEl.hidden = !modal.open;
+      if (!modal.open) { return; }
+      if (statsTitleEl) { statsTitleEl.textContent = "statistics"; }
+      if (statsTabsEl) {
+        while (statsTabsEl.children.length) {
+          statsTabsEl.removeChild(statsTabsEl.children[statsTabsEl.children.length - 1]);
+        }
+        [
+          ["project", "Проект"],
+          ["tokens", "Токены"],
+        ].forEach(function (pair) {
+          var tab = el(
+            "button",
+            "stats-tab" + (pair[0] === modal.tab ? " active" : ""),
+            pair[1]
+          );
+          tab.action = { op: "stats-tab", tab: pair[0] };
+          statsTabsEl.appendChild(tab);
+        });
+      }
+      if (!statsBodyEl) { return; }
+      while (statsBodyEl.children.length) {
+        statsBodyEl.removeChild(statsBodyEl.children[statsBodyEl.children.length - 1]);
+      }
+      if (!modal.data) {
+        statsBodyEl.appendChild(el("div", "ctx-loading", "loading…"));
+        return;
+      }
+      if (modal.tab === "tokens") {
+        renderStatsTokensBody(modal.data);
+      } else {
+        renderStatsProjectBody(modal, modal.data);
+      }
+    }
+
     function flattenGoals(nodes, out) {
       (nodes || []).forEach(function (g) {
         out.push({ id: g.id, title: g.title, type: g.type, status: g.status });
@@ -4240,6 +4623,7 @@
       renderClarify: renderClarify,
       renderHeader: renderHeader,
       renderCtxModal: renderCtxModal,
+      renderStatsModal: renderStatsModal,
       renderGoalPicker: renderGoalPicker,
       renderDepPicker: renderDepPicker,
       renderTaskEdit: renderTaskEdit,
@@ -5072,6 +5456,12 @@
           closeTaskSearch(state, rest);
           return;
         }
+        // The statistics modal (the header's chart button) — the same
+        // rung discipline: Escape is the modal's own cancel.
+        if (state.statsModal && state.statsModal.open) {
+          closeStatsModal(state);
+          return;
+        }
         if (state.depPicker && state.depPicker.open) {
           closeDepPicker(state);
           return;
@@ -5142,6 +5532,49 @@
         if (target && target.action && target.action.op === "ctx-tab") {
           e.preventDefault();
           setCtxTab(state, target.action.agent);
+        }
+      });
+    }
+    // The statistics modal (the header's chart button → #stats-modal):
+    // the open/close trio, the delegated tab strip and the delegated
+    // body (the 14/30 period buttons carry {op: "stats-period"}).
+    var statsOpenBtn = document.getElementById("stats-open");
+    if (statsOpenBtn) {
+      statsOpenBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        openStatsModal(state, rest);
+      });
+    }
+    var statsCloseBtn = document.getElementById("stats-modal-close");
+    if (statsCloseBtn) {
+      statsCloseBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        closeStatsModal(state);
+      });
+    }
+    var statsBackdrop = document.getElementById("stats-backdrop");
+    if (statsBackdrop) {
+      statsBackdrop.addEventListener("click", function () {
+        closeStatsModal(state);
+      });
+    }
+    var statsTabsWireEl = document.getElementById("stats-tabs");
+    if (statsTabsWireEl) {
+      statsTabsWireEl.addEventListener("click", function (e) {
+        var target = e.target;
+        if (target && target.action && target.action.op === "stats-tab") {
+          e.preventDefault();
+          setStatsTab(state, target.action.tab);
+        }
+      });
+    }
+    var statsBodyWireEl = document.getElementById("stats-body");
+    if (statsBodyWireEl) {
+      statsBodyWireEl.addEventListener("click", function (e) {
+        var target = e.target;
+        if (target && target.action && target.action.op === "stats-period") {
+          e.preventDefault();
+          setStatsPeriod(state, rest, target.action.days);
         }
       });
     }
@@ -5313,6 +5746,12 @@
     closeCtxModal: closeCtxModal,
     setCtxTab: setCtxTab,
     loadCtx: loadCtx,
+    // statistics modal (the TUI Ctrl+G dialog's web counterpart)
+    openStatsModal: openStatsModal,
+    closeStatsModal: closeStatsModal,
+    setStatsTab: setStatsTab,
+    setStatsPeriod: setStatsPeriod,
+    loadStats: loadStats,
     // goal picker (the header's assign/change-goal dialog)
     openGoalPicker: openGoalPicker,
     closeGoalPicker: closeGoalPicker,

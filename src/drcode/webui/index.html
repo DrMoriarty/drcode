@@ -20,6 +20,9 @@
          task info» block. Session-scoped only (a page flag in app.js,
          nothing persisted to the settings). -->
     <button id="deps-toggle" type="button" aria-label="toggle dependencies column" title="toggle dependencies column"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg></button>
+    <!-- The statistics entry (the TUI Ctrl+G dialog's web counterpart):
+         an icon-only bar-chart button opening #stats-modal. -->
+    <button id="stats-open" type="button" aria-label="statistics" title="statistics"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="18" y1="20" x2="18" y2="9"/></svg></button>
   </header>
   <aside id="side">
     <!-- The create form lives in the MAIN area (#task-create-panel, an
@@ -797,6 +800,27 @@
         </select>
       </div>
       <ul id="task-search-results" aria-label="task search results"></ul>
+    </div>
+  </div>
+  <!-- The statistics modal (the header's bar-chart button; the TUI
+       Ctrl+G dialog's web counterpart): one modal, two tabs — «Проект»
+       (the per-day funnel table + the created/completed SVG sparklines
+       + the 14/30-day window toggle) and «Токены» (the per-day,
+       per-model usage table + the per-day average session cost by
+       agent). Everything inside renders fresh per renderStatsModal from
+       the GET /stats payload (the ctx-modal discipline: the shared
+       .modal-backdrop/.modal-box chrome, the body is the renderer's);
+       a re-open refetches (no live updating — reload on open is the
+       contract). -->
+  <div id="stats-modal" hidden aria-label="statistics">
+    <div class="modal-backdrop" id="stats-backdrop"></div>
+    <div class="modal-box stats-box" role="dialog" aria-modal="true" aria-labelledby="stats-modal-title">
+      <div class="modal-head">
+        <span id="stats-modal-title">statistics</span>
+        <button id="stats-modal-close" type="button" aria-label="close statistics modal">×</button>
+      </div>
+      <div id="stats-tabs"></div>
+      <div id="stats-body"></div>
     </div>
   </div>
   <div id="toasts"></div>

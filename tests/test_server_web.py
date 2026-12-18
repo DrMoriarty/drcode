@@ -184,6 +184,9 @@ async def test_get_task_detail_and_404(
     assert detail["id"] == task.id
     assert detail["title"] == "Detail me"
     assert detail["pending_input"]["count"] == 1
+    # the nested MCP get_task shape the web editor's seed reads: the
+    # condition text lives under `items`, NOT on pending_input itself
+    assert detail["pending_input"]["items"][0]["text"] == "the body"
 
     missing = await client.get("/tasks/nonexistent", headers=auth_headers())
     assert missing.status == 404
@@ -252,6 +255,32 @@ async def test_patch_rewrites_condition(
     assert fresh.title == "new body"
     # An edit of a queued task does NOT re-advance (the MCP edit rule).
     # (recorded_calls primes the list; nothing was appended)
+
+
+async def test_patch_text_edits_a_hold_task(
+    client: TestClient, manager: TaskManager, hooks: WebHooks
+) -> None:
+    # The web Edit button's scenario (the TUI Ctrl+E analog): the
+    # condition of a HELD task is rewritten over PATCH text — the task
+    # stays on hold, the title is re-derived from the new first line,
+    # and parking is not an advance trigger.
+    recorded_calls(hooks)
+    task = manager.create("Old title", "old body")
+    hold = await client.post(
+        f"/tasks/{task.id}/hold", headers=auth_headers(), json={"on": True}
+    )
+    assert hold.status == 200
+    resp = await client.patch(
+        f"/tasks/{task.id}",
+        headers=auth_headers(),
+        json={"text": "rewritten body"},
+    )
+    assert resp.status == 200
+    fresh = manager.get(task.id)
+    assert fresh.status is TaskStatus.HOLD
+    assert [e.text for e in fresh.pending_input] == ["rewritten body"]
+    assert fresh.title == "rewritten body"
+    assert recorded_calls(hooks) == []
 
 
 async def test_patch_unknown_field_validation(

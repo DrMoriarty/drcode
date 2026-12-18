@@ -1489,6 +1489,7 @@ body.drc-strip-live #app {
 #ctx-modal,
 #goal-picker,
 #dep-picker,
+#task-edit-modal,
 #task-search-modal,
 #settings-panel,
 #principles-modal,
@@ -1504,6 +1505,7 @@ body.drc-strip-live #app {
 #ctx-modal[hidden],
 #goal-picker[hidden],
 #dep-picker[hidden],
+#task-edit-modal[hidden],
 #task-search-modal[hidden],
 #settings-panel[hidden],
 #principles-modal[hidden],
@@ -1834,6 +1836,51 @@ body.drc-strip-live #app {
 }
 
 #dep-picker-save:hover { background: rgba(90, 167, 232, 0.3); }
+
+/* The task-condition editor (the header's Edit dialog): the dep-picker
+ * chrome, a full-width multi-line textarea instead of the select (the
+ * whole condition travels in one PATCH). */
+.task-edit-box { width: min(34rem, 92vw); }
+
+#task-edit-text {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 0.85rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.35rem;
+  resize: vertical;
+}
+
+.task-edit-box .confirm-actions { margin-top: 0.75rem; }
+
+#task-edit-cancel,
+#task-edit-save {
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.7rem;
+  cursor: pointer;
+}
+
+#task-edit-cancel {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+#task-edit-cancel:hover { color: var(--text); border-color: var(--accent); }
+
+#task-edit-save {
+  background: rgba(90, 167, 232, 0.15);
+  color: var(--text);
+  border: 1px solid var(--accent);
+}
+
+#task-edit-save:hover { background: rgba(90, 167, 232, 0.3); }
 
 #confirm-ok {
   background: var(--error);

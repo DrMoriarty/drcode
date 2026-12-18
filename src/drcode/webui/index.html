@@ -127,7 +127,10 @@
            cancel    — every status except completed/cancelled;
            mark done — every status except completed/cancelled;
            retype    — queued / hold / draft (the statuses set_kind
-                       accepts).
+                       accepts);
+           edit      — hold / draft ONLY (the TUI Ctrl+E gate of
+                       action_edit_task — a queued task's condition
+                       still grows through the input row instead).
            The context counter (#th-ctx) stays OUTSIDE the chip run:
            right-pinned, always the last visible element. -->
       <span id="task-toolbar" class="th-toolbar" aria-label="selected task actions">
@@ -147,6 +150,8 @@
           <option value="goal">goal</option>
           <option value="milestone">milestone</option>
         </select>
+        <button id="task-edit" class="th-btn tb-btn" type="button"
+                title="edit the task's condition">edit</button>
         <button id="task-retype" class="th-btn tb-btn" type="button"
                 title="change the task's kind">retype</button>
       </span>
@@ -530,6 +535,30 @@
       <div class="confirm-actions">
         <button id="dep-picker-cancel" type="button">cancel</button>
         <button id="dep-picker-save" type="button">add</button>
+      </div>
+    </div>
+  </div>
+  <!-- The task-condition editor (the header toolbar's edit button), the
+       SAME .modal-backdrop/.modal-box pattern as #dep-picker: the Edit
+       button (hold/draft tasks only — the TUI Ctrl+E gate) opens it
+       with the task's ORIGINAL condition seeded from
+       GET /tasks/{id} (the first still-queued pending_input entry; the
+       TUI's merged-comments view is not reproduced), save PATCHes
+       /tasks/{id} {"text": …} — edit_task rewrites the whole condition
+       and re-derives the title. -->
+  <div id="task-edit-modal" hidden aria-label="edit task condition">
+    <div class="modal-backdrop" id="task-edit-backdrop"></div>
+    <div class="modal-box task-edit-box" role="dialog" aria-modal="true" aria-labelledby="task-edit-title">
+      <div class="modal-head">
+        <span id="task-edit-title">edit condition</span>
+        <button id="task-edit-close" type="button" aria-label="close condition editor">×</button>
+      </div>
+      <div class="task-edit-row">
+        <textarea id="task-edit-text" aria-label="task condition" rows="10"></textarea>
+      </div>
+      <div class="confirm-actions">
+        <button id="task-edit-cancel" type="button">cancel</button>
+        <button id="task-edit-save" type="button">save</button>
       </div>
     </div>
   </div>

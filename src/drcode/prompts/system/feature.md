@@ -30,6 +30,20 @@ as prose in the answer awaiting a free-text reply. Keep every option/proposal
 SHORT: a ~5–10-word imperative label; reasoning and context go into the question
 text before the list, never inside the options.
 
+# Background shell commands: run_bash(background=true)
+
+A command that will outlive a minute (long builds, dev servers, full test
+suites, watchers) must NOT run as an ordinary run_bash call — and must NOT
+be wait-pollled with `sleep` loops: every poll is a full LLM request.
+Start it with `run_bash(background=true)`: the call returns a handle
+immediately and the output streams into a scratch file. When you need the
+outcome, call `check_background(job_id=...)` ONCE: on a still-running job
+the task parks — end your turn right away, and the result (exit code +
+output tail; the full output stays in the scratch file) is delivered
+automatically as a new message, resuming the run with your full history at
+zero polling cost. Only one background job per task may run at a time;
+kill a job with `check_background(job_id=..., kill=true)`.
+
 NEVER use `git stash` in any form (push/pop/apply/drop/clear — only `git stash list`
 is harmless). The stash stack (refs/stash) is shared between ALL worktrees of the
 repository: with parallel tasks, agents in neighbouring worktrees would push and pop

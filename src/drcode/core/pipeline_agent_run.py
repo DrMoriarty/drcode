@@ -32,6 +32,7 @@ from ..agent import (
     sanitized_messages,
     serialize_messages,
 )
+from ..background_jobs import current_job, sweep_orphan_manifests
 from ..core.usage import (
     CONTENT_FILTER_FIRST_REQUEST_RETRIES,
     NETWORK_RETRIES,
@@ -135,6 +136,63 @@ class PipelineAgentRunLayer(CoreState):
             loop.call_soon_threadsafe(self.run_agent, task_id)
 
         return InputDeliveryHooks(advance=advance, restart_run=restart_run)
+
+    def _background_wake(self) -> Callable[[Any, str], None]:
+        """The completion callback injected into every background shell job
+        spawned by this run (see `drcode.background_jobs`): deliver the job's
+        short summary (exit code + capped output tail) into the task's
+        `pending_input` and hand the task back to the pipeline — the same
+        two steps a user send performs, minus any run restart (a LIVE run
+        consumes the summary at its next turn boundary on its own; only a
+        task PARKED on the job — ACTIVE + unfinished, its run already over —
+        is re-queued, from where promote_next lifts it with the full
+        history). Runs on the event loop via `call_soon_threadsafe`: the
+        watcher coroutine is a loop task already, but the seam stays safe
+        for any thread, mirroring `_input_delivery_hooks`."""
+        loop = asyncio.get_running_loop()
+
+        def wake(job: Any, summary: str) -> None:
+            def deliver() -> None:
+                try:
+                    task = self.manager.get(job.task_id)
+                except KeyError:
+                    return
+                if getattr(job, "consumed", False):
+                    # The result already reached a live run through
+                    # check_background (the check and the wake raced, the
+                    # check won) — do not duplicate it into pending input.
+                    return
+                if task.status not in (TaskStatus.ACTIVE, TaskStatus.QUEUED):
+                    # The task was completed or cancelled while the job
+                    # ran: nobody is waiting — say where the output went
+                    # and stop (a silent delivery into a COMPLETED task
+                    # would resurrect cancelled work on the next send).
+                    self._show_event(
+                        task,
+                        f"Background job {job.id} finished after the task "
+                        f"was "
+                        f"{'cancelled' if task.cancelled else 'completed'}"
+                        " — its output stayed in the scratch file "
+                        f"({job.output_path}).",
+                    )
+                    return
+                job.delivered = True
+                task.pending_input.append(PendingInput(text=summary))
+                task.touch()
+                self.manager.storage.save(task)
+                # A parked task (its run over, nothing owns it anymore) is
+                # re-queued and the pipeline advanced; a live run just
+                # consumes the summary at its next turn boundary (the
+                # epilogue re-checks the race — the run may end between
+                # this delivery and its own wind-down).
+                if task.id not in self._agent_runs:
+                    if self.manager.requeue_background_result(task.id):
+                        self.refresh_sidebar()
+                    self._advance()
+
+            loop.call_soon_threadsafe(deliver)
+
+        return wake
 
     def run_agent(self, task_id: str) -> None:
         """(Re)start the development agent for one task, in that task's
@@ -498,6 +556,10 @@ class PipelineAgentRunLayer(CoreState):
             # in-flight run and schedule _advance — the same two steps the
             # TUI performs after a user send on an ACTIVE task.
             input_hooks=self._input_delivery_hooks(),
+            # Completion callback for the run's background shell jobs (see
+            # drcode.background_jobs): delivers exit code + output tail into
+            # pending input and re-queues a task parked on the job.
+            background_wake=self._background_wake(),
             # Per-run read_file dedup (created in _prepare_agent_run next to
             # the gates).
             read_cache=read_cache,
@@ -982,6 +1044,21 @@ class PipelineAgentRunLayer(CoreState):
                 f"starting a new run while {len(orphans)} orphaned tool"
                 f" worker thread(s) from an aborted run are still alive"
                 f" ({names})",
+                kind="orphan",
+            )
+        # Background shell jobs left over by a PREVIOUS app session (see
+        # drcode.background_jobs): the in-process watcher died with the app
+        # and jobs never resurrect — report the leftovers once (the same
+        # visibility-not-recovery remedy as the orphaned threads above) and
+        # leave the log files for the model to read.
+        stale_jobs = sweep_orphan_manifests(task_id)
+        if stale_jobs:
+            listed = "; ".join(stale_jobs)
+            self._log_event(
+                task,
+                f"{len(stale_jobs)} background shell job(s) from a previous "
+                f"app session are no longer tracked (their processes may "
+                f"still be running): {listed}",
                 kind="orphan",
             )
         # Per-task worktree isolation (project setting
@@ -2123,6 +2200,51 @@ class PipelineAgentRunLayer(CoreState):
         # draft is still invalid, say so in its event log — the draft
         # stays parked and the user (or a later run) sees what to fix.
         self._report_invalid_description_drafts(task_id)
+        if (
+            task.status is TaskStatus.ACTIVE
+            and task.pending_input
+            and task_id not in self._agent_runs
+        ):
+            # Input ripened while the last turn ran and the run ended
+            # without consuming it — a background job's summary delivered
+            # into pending_input (the wake skips the re-queue while a run
+            # is still registered), or a comment typed into the winding-
+            # down run. Re-queue at the head so promote_next lifts the run
+            # with the full history — the requeue_answered_clarification
+            # pattern for input that arrives while its run is finishing.
+            # Without this the zombie guard below would re-queue with the
+            # session-failure exclusion instead (the result would sit
+            # until the failed-queue rescue).
+            self.manager.requeue_background_result(task.id)
+            if task.status is TaskStatus.QUEUED:
+                self.refresh_sidebar()
+                self._advance()
+                return
+        if task.status is TaskStatus.ACTIVE and task_id not in self._agent_runs:
+            job = current_job(task_id)
+            if not task.unfinished and job is not None and not job.delivered:
+                # The run PARKED on a background shell job (check_background
+                # on a still-running job): the turn boundary above has
+                # cleared the unfinished marker (the parked exchange looks
+                # complete) and without this guard the auto-completion
+                # below would finish the task while its job still runs —
+                # the wake would then refuse to deliver the result into a
+                # completed task. Re-mark the pause: the task stays
+                # ACTIVE-unfinished until the wake re-queues it with the
+                # job's summary (or the user acts). A DELIVERED job is
+                # excluded: its summary is already in pending_input or was
+                # consumed by the resumed run — the task's story continues
+                # through the ordinary branches below.
+                task.unfinished = True
+                self.manager.storage.save(task)
+                self._show_event(
+                    task,
+                    "The run is parked on a background shell job — it "
+                    "resumes automatically with the job's result when the "
+                    "job finishes.",
+                )
+                self.refresh_sidebar()
+                return
         if (
             task.status is TaskStatus.ACTIVE
             and not task.pending_input

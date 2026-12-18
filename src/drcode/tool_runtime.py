@@ -277,6 +277,8 @@ async def _run_bash_logged(
     root: Path,
     command: str,
     timeout: float | None = None,
+    *,
+    background: bool = False,
 ) -> str:
     from pydantic_ai.exceptions import ModelRetry
 
@@ -331,6 +333,13 @@ async def _run_bash_logged(
             # The OS write sandbox plan (None = flag off or platform
             # unsupported — the degradation was logged above).
             sandbox_plan=sandbox_plan,
+            # Background mode: return a handle at once; the completion wake
+            # (the pipeline layer's closure on deps) delivers the result
+            # into the task's pending input. None = probe builds without a
+            # live pipeline — the result stays readable through
+            # check_background.
+            background=background,
+            background_wake=getattr(deps, "background_wake", None),
         )
     except PathViolation as e:
         log_violation(deps, "run_bash", str(e))

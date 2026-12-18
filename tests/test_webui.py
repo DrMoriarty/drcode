@@ -103,19 +103,19 @@ Four layers are verified:
 - **Task-search dialog (the magnifier button's modal)** — the sidebar
   carries no inline filter block anymore: one icon button opens the
   ``#task-search-modal`` (the shared ``.modal-backdrop``/``.modal-box``
-  chrome), holding the text box (a client-side substring over
-  ``#id``/title/first-prompt, per keystroke), the kind select (the
-  ``GET /tasks?kind=`` refetch) and a scrollable results list rendering
+  chrome), holding the text box (a debounced SERVER search —
+  ``GET /tasks/search?q=`` over ``drcode.task_search``, the TUI Ctrl-F
+  engine), the kind select (the ``GET /tasks?kind=`` refetch) and a
+  scrollable results list rendering
   the SAME per-row info as the TUI Ctrl-F dialog (``#id``,
   ``[status/kind]``, the ❌/unfinished/merge-failed/⎇-unmerged/error
-  markers, the completion-or-creation date, the ~200-char first-prompt
-  snippet — fed by the additive ``first_prompt`` / ``hook_merge_failed``
-  / ``last_error`` / ``completed_at`` / ``unmerged`` keys of
-  ``task_summary``). The
-  engine is the unchanged filter state (``setTaskFilter`` /
-  ``taskMatchesFilters``): the text query is the DIALOG's private
-  dimension (the sidebar behind the dialog never applies it — typing
-  filters only the dialog's result list), the kind select server-refetches
+  markers, the completion-or-creation date, the snippet — server hits
+  carry the match snippet, the no-text client-side fallback rows feed
+  from the ``task_summary`` keys). The engine: the text query is the
+  DIALOG's private dimension (the sidebar behind the dialog never
+  applies it — typing re-searches only the dialog's results; an EMPTY
+  box falls back to the client-side status/kind filter over the loaded
+  list), the kind select server-refetches
   the shared list, a row click selects the task and
   closes the dialog, and ANY close (row pick, ×, backdrop) clears the
   filters — a closed dialog never leaves the sidebar silently filtered.
@@ -2362,6 +2362,30 @@ def task_header_payload(
         "hold": status == "hold",
         "cancelled": False,
         "context": None,
+    }
+    payload.update(over)
+    return payload
+
+
+def search_hit_payload(
+    task_id: str, title: str = "A task", status: str = "queued", **over: Any
+) -> dict[str, Any]:
+    """A `GET /tasks/search` hit (the server/web.py `_hit_payload`
+    shape) as the search-dialog tests' canned route body."""
+    payload: dict[str, Any] = {
+        "id": task_id,
+        "title": title,
+        "status": status,
+        "kind": "feature",
+        "verification": None,
+        "unfinished": False,
+        "hook_merge_failed": False,
+        "unmerged": False,
+        "last_error": "",
+        "date": "2025-06-03",
+        "first_prompt": "",
+        "snippet": "",
+        "score": 1,
     }
     payload.update(over)
     return payload
@@ -5319,11 +5343,12 @@ def search_rows(dom: dict[str, Any]) -> list[dict[str, Any]]:
     return dom["taskSearch"]["results"]["children"]
 
 
-async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
-    # The dialog's search box filters the ALREADY-LOADED list per
-    # keystroke: a case-insensitive substring over "#<id> <title>
-    # <first prompt>", no refetch, the underlying state keeps every
-    # task (a filter reset reveals them).
+async def test_text_query_is_a_debounced_server_search(tmp_path: Path) -> None:
+    # The dialog's search box no longer filters the loaded list: a
+    # debounced GET /tasks/search?q= (the task_search engine) answers
+    # with the server hits, and the sidebar keeps its full list (the
+    # text dimension stays the dialog's private one). A query for
+    # another word hits the endpoint again.
     dom = run_webui(
         tmp_path,
         routes=[
@@ -5337,12 +5362,24 @@ async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
                     ]
                 },
             ),
+            route(
+                "GET",
+                r"^/tasks/search\?q=ALP$",
+                json_={"hits": [search_hit_payload("t1", title="Alpha cache")],
+                       "total": 1},
+            ),
+            route(
+                "GET",
+                r"^/tasks/search\?q=zzz$",
+                json_={"hits": [], "total": 0},
+            ),
         ],
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openTaskSearch"}},
             {"filter": {"id": "task-filter-text", "value": "ALP"}},
+            {"wait": 400},  # the debounce fires, the server answer lands
         ],
     )
     assert dom["taskSearch"]["visible"] is True
@@ -5351,10 +5388,47 @@ async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
     # dimension is the dialog's private one — only the result list
     # narrows)
     assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
-    # client-side only: no second request, the full list stays in state
-    assert [c["path"] for c in dom["calls"]] == ["/tasks"]
+    # the full list stays in state; the query went to the SERVER
     assert [t["id"] for t in dom["state"]["tasks"]] == ["t1", "t2"]
     assert dom["state"]["filters"]["text"] == "ALP"
+    assert [c["path"] for c in dom["calls"]] == [
+        "/tasks",
+        "/tasks/search?q=ALP",
+    ]
+    # a changed query re-searches
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha cache"),
+                        task_summary_payload("t2", title="Beta router"),
+                    ]
+                },
+            ),
+            route(
+                "GET",
+                r"^/tasks/search\?q=zzz$",
+                json_={"hits": [], "total": 0},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-text", "value": "zzz"}},
+            {"wait": 400},
+        ],
+    )
+    assert search_rows(dom)[0]["class"] == "task-search-empty"
+    assert search_rows(dom)[0]["text"] == "no tasks match the filters"
+    assert [c["path"] for c in dom["calls"]] == [
+        "/tasks",
+        "/tasks/search?q=zzz",
+    ]
     # closing the dialog (the × button) clears the box and the filter
     dom = run_webui(
         tmp_path,
@@ -5369,32 +5443,39 @@ async def test_text_filter_is_client_side_and_instant(tmp_path: Path) -> None:
                     ]
                 },
             ),
+            route(
+                "GET",
+                r"^/tasks/search\?q=zzz$",
+                json_={"hits": [], "total": 0},
+            ),
         ],
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openTaskSearch"}},
             {"filter": {"id": "task-filter-text", "value": "zzz"}},
+            {"wait": 400},
             {"click": "task-search-close"},
         ],
     )
     assert dom["taskSearch"]["visible"] is False
     assert dom["state"]["filters"] == {"text": "", "status": "", "kind": ""}
-    # the sidebar is back to the full list
-    assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
-    # the close with only the client-side text filter active: no refetch
-    assert [c["path"] for c in dom["calls"]] == ["/tasks"]
+    # the sidebar is back to the full list; the close itself sent no
+    # search (the reset happens with the dialog already closed)
+    assert [c["path"] for c in dom["calls"]] == [
+        "/tasks",
+        "/tasks/search?q=zzz",
+    ]
 
 
-async def test_text_keystrokes_rebuild_only_the_dialog(
+async def test_text_keystrokes_debounce_into_one_request(
     tmp_path: Path,
 ) -> None:
-    # A text-only filter patch re-renders ONLY the dialog's results
-    # list: the text is the dialog's private dimension (visibleTasks
-    # ignores it), so the sidebar's DOM must stay untouched — the
-    # per-keystroke full rebuild made the sidebar behind the modal
-    # flash and drop its scroll position in a real browser (the node
-    # harness cannot see that, hence the explicit render counters).
+    # A typing pause collapses the keystrokes into ONE server request
+    # (the TUI dialog's 300 ms debounce); the sidebar's DOM stays
+    # untouched — the text is the dialog's private dimension (the node
+    # harness cannot see the real-browser flash, hence the explicit
+    # render counters).
     dom = run_webui(
         tmp_path,
         routes=[
@@ -5408,6 +5489,12 @@ async def test_text_keystrokes_rebuild_only_the_dialog(
                     ]
                 },
             ),
+            route(
+                "GET",
+                r"^/tasks/search\?q=ALP$",
+                json_={"hits": [search_hit_payload("t1", title="Alpha cache")],
+                       "total": 1},
+            ),
         ],
         sequence=[
             {"op": {"op": "loadTasks"}},
@@ -5415,25 +5502,30 @@ async def test_text_keystrokes_rebuild_only_the_dialog(
             {"op": {"op": "openTaskSearch"}},
             {"filter": {"id": "task-filter-text", "value": "A"}},
             {"filter": {"id": "task-filter-text", "value": "ALP"}},
+            {"wait": 400},
         ],
     )
     # exactly ONE sidebar render (the initial loadTasks) — the two
     # keystrokes went to the dialog only
     assert dom["renders"]["tasks"] == 1
-    # the dialog re-rendered per keystroke (open + two filter steps)
-    assert dom["renders"]["taskSearch"] == 3
-    # the results narrowed per keystroke and stay narrowed
+    # the dialog re-rendered per keystroke + the in-flight + the result
+    assert dom["renders"]["taskSearch"] == 5
+    # the debounced query: ONE server search, carrying the LAST text
+    assert [c["path"] for c in dom["calls"]] == [
+        "/tasks",
+        "/tasks/search?q=ALP",
+    ]
     assert [r["children"][0]["text"] for r in search_rows(dom)] == ["#t1"]
     # the sidebar keeps the full, unfiltered row set
     assert [line_of(r)["children"][1]["text"] for r in rows_of(dom)] == ["#t1", "#t2"]
-    # client-side only: a single request
-    assert [c["path"] for c in dom["calls"]] == ["/tasks"]
 
 
-async def test_search_dialog_filters_by_prompt_substring(tmp_path: Path) -> None:
-    # The text filter matches the first-prompt snippet too (the TUI
-    # Ctrl-F haystack): a task whose brief mentions the needle but whose
-    # title does not is still a hit.
+async def test_search_dialog_surfaces_the_server_match_snippet(
+    tmp_path: Path,
+) -> None:
+    # The server engine matches far beyond the loaded list: a task
+    # whose PROMPT BODY mentions the needle (its title does not) is a
+    # hit, and the row shows the match snippet the server built.
     dom = run_webui(
         tmp_path,
         routes=[
@@ -5442,11 +5534,23 @@ async def test_search_dialog_filters_by_prompt_substring(tmp_path: Path) -> None
                 r"^/tasks$",
                 json_={
                     "tasks": [
-                        task_summary_payload(
-                            "t1", title="Alpha", first_prompt="migrate the router"
-                        ),
+                        task_summary_payload("t1", title="Alpha"),
                         task_summary_payload("t2", title="Beta"),
                     ]
+                },
+            ),
+            route(
+                "GET",
+                r"^/tasks/search\?q=redis$",
+                json_={
+                    "hits": [
+                        search_hit_payload(
+                            "t9",
+                            title="Router revamp",
+                            snippet="migrate the session store to redis",
+                        )
+                    ],
+                    "total": 1,
                 },
             ),
         ],
@@ -5454,10 +5558,138 @@ async def test_search_dialog_filters_by_prompt_substring(tmp_path: Path) -> None
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openTaskSearch"}},
-            {"filter": {"id": "task-filter-text", "value": "router"}},
+            {"filter": {"id": "task-filter-text", "value": "redis"}},
+            {"wait": 400},
         ],
     )
+    (row,) = search_rows(dom)
+    assert row["children"][0]["text"] == "#t9"
+    assert (
+        next(c["text"] for c in row["children"] if c["class"] == "sr-snippet")
+        == "migrate the session store to redis"
+    )
+
+
+async def test_search_dialog_status_rides_the_server_query(tmp_path: Path) -> None:
+    # With a text query active, the status select re-runs the SERVER
+    # search carrying BOTH params (?q=&status=) — not just the sidebar's
+    # GET /tasks refetch.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "GET",
+                r"^/tasks\?status=completed$",
+                json_={
+                    "tasks": [
+                        task_summary_payload("t1", title="Alpha", status="completed")
+                    ]
+                },
+            ),
+            route(
+                "GET",
+                r"^/tasks/search\?q=alpha&status=completed$",
+                json_={
+                    "hits": [
+                        search_hit_payload("t1", title="Alpha", status="completed")
+                    ],
+                    "total": 1,
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-text", "value": "alpha"}},
+            {"wait": 400},
+            {"filter": {"id": "task-filter-status", "value": "completed"}},
+            {"wait": 400},
+        ],
+    )
+    assert [c["path"] for c in dom["calls"]] == [
+        "/tasks",
+        "/tasks/search?q=alpha",
+        "/tasks?status=completed",
+        "/tasks/search?q=alpha&status=completed",
+    ]
     assert [r["children"][0]["text"] for r in search_rows(dom)] == ["#t1"]
+
+
+async def test_search_dialog_paginates_server_hits_with_a_cursor(
+    tmp_path: Path,
+) -> None:
+    # The server may return more than the 30-row page (the TUI display
+    # cap): the dialog shows the first page and a "show more" cursor —
+    # one click reveals the rest WITHOUT a second request.
+    hits = [
+        search_hit_payload(f"t{i:02d}", title=f"Alpha {i}") for i in range(35)
+    ]
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "GET",
+                r"^/tasks/search\?q=alpha$",
+                json_={"hits": hits, "total": len(hits)},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-text", "value": "alpha"}},
+            {"wait": 400},
+        ],
+    )
+    rows = search_rows(dom)
+    assert len(rows) == 31  # 30 hits + the cursor row
+    assert rows[0]["children"][0]["text"] == "#t00"
+    assert rows[29]["children"][0]["text"] == "#t29"
+    cursor = rows[30]
+    assert cursor["action"] == {"op": "search-more"}
+    assert cursor["text"] == "show 5 more…"
+    # one click reveals the tail — no second request
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route(
+                "GET",
+                r"^/tasks/search\?q=alpha$",
+                json_={"hits": hits, "total": len(hits)},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openTaskSearch"}},
+            {"filter": {"id": "task-filter-text", "value": "alpha"}},
+            {"wait": 400},
+            {"clickIn": {"id": "task-search-results", "op": "search-more"}},
+        ],
+    )
+    rows = search_rows(dom)
+    assert len(rows) == 35
+    assert rows[34]["children"][0]["text"] == "#t34"
+    assert [c["path"] for c in dom["calls"]] == [
+        "/tasks",
+        "/tasks/search?q=alpha",
+    ]
 
 
 async def test_kind_filter_travels_as_query_param(tmp_path: Path) -> None:
@@ -5743,7 +5975,8 @@ async def test_search_dialog_renders_the_tui_row_info(tmp_path: Path) -> None:
     snippet = next(t for t in texts if t.startswith("word"))
     assert len(snippet) == 201 and snippet.endswith("…")
     assert row["action"] == {"op": "search-select", "task": "t1"}
-    # the empty result renders the explicit empty state
+    # the empty result renders the explicit empty state (the server
+    # answered with no hits)
     dom = run_webui(
         tmp_path,
         routes=[
@@ -5752,12 +5985,18 @@ async def test_search_dialog_renders_the_tui_row_info(tmp_path: Path) -> None:
                 r"^/tasks$",
                 json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
             ),
+            route(
+                "GET",
+                r"^/tasks/search\?q=zzz$",
+                json_={"hits": [], "total": 0},
+            ),
         ],
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openTaskSearch"}},
             {"filter": {"id": "task-filter-text", "value": "zzz"}},
+            {"wait": 400},
         ],
     )
     (empty,) = search_rows(dom)
@@ -5840,12 +6079,19 @@ async def test_search_pick_selects_task_and_closes(tmp_path: Path) -> None:
                 r"^/tasks/t1/messages$",
                 json_={"messages": [], "events": []},
             ),
+            route(
+                "GET",
+                r"^/tasks/search\?q=Alp$",
+                json_={"hits": [search_hit_payload("t1", title="Alpha")],
+                       "total": 1},
+            ),
         ],
         sequence=[
             {"op": {"op": "loadTasks"}},
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openTaskSearch"}},
             {"filter": {"id": "task-filter-text", "value": "Alp"}},
+            {"wait": 400},  # the debounced server search lands
             {"clickIn": {"id": "task-search-results", "op": "search-select"}},
         ],
     )

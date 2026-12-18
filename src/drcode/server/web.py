@@ -120,7 +120,7 @@ from ..context_layout import (
     analyze_transcript,
     last_agent,
 )
-from ..mcp.reads import ProjectView
+from ..mcp.reads import ProjectView, _clarification_payload
 from ..mcp.reads import get_task as _get_task_json
 from ..models import Task, TaskEvent, TaskKind, TaskStatus
 from ..settings import ProjectSettings, ProjectSettingsStore
@@ -654,6 +654,11 @@ def task_header(ctx: WebContext, task: Task) -> dict[str, Any]:
         "context": {"agent": counter_agent, "tokens": counter_tokens}
         if counter_tokens
         else None,
+        # The pending clarification package, structurally (the webui's
+        # interactive answer block renders it instead of the needs-input
+        # chip; null = nothing pending). Same projection the MCP get_task
+        # payload carries — read-only over the existing task state.
+        "clarification": _clarification_payload(task),
     }
 
 

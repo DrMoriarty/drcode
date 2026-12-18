@@ -332,6 +332,18 @@
       headerTask: null,
       header: null,
       headerReq: 0,
+      // -- pending clarification (the interactive answer block) --
+      // clarify: the pending package of clarifyTask (the structured
+      // {questions: [...]} payload of the /header read, live-patched by
+      // the `clarification` WS frame); clarifyPicks: the per-question
+      // manual answers (option text / typed override), clarifyMulti:
+      // the per-question selected combined-option indices of the
+      // multiple-choice toggles — the webui mirror of the TUI's
+      // _clarification_picks / _clarification_multi click bookkeeping.
+      clarifyTask: null,
+      clarify: null,
+      clarifyPicks: {},
+      clarifyMulti: {},
       // -- context modal (one modal, one tab per agent of the task) --
       ctxModal: { open: false, task: null, data: null, tab: null, req: 0 },
       // -- goal picker (the header's assign/change-goal dialog) --
@@ -511,6 +523,22 @@
         state.dom.renderPrinciples(state);
       }
       if (settingsMod) { return settingsMod.applyPrinciplesFrame(state, frame); }
+      return state;
+    }
+    // The pending clarification's live feed: the frame carries the
+    // structured package of the task that just asked (the same payload
+    // the /header read serves). Like the task events it is NOT
+    // addressed to the block view — handled before the epoch logic;
+    // the answering transition is an ordinary task_status frame whose
+    // header refetch carries `clarification: null` (the block hides).
+    if (ev === "clarification") {
+      if (frame.task && frame.task === state.selected && frame.clarification) {
+        state.clarifyTask = frame.task;
+        state.clarify = frame.clarification;
+        state.clarifyPicks = {};
+        state.clarifyMulti = {};
+        state.dom.renderClarify(state);
+      }
       return state;
     }
     // Block lifecycle frames are addressed task/epoch/block: frames of a
@@ -1344,7 +1372,16 @@
       if (state.headerReq !== req) { return null; } // superseded mid-flight
       if (state.headerTask === taskId && payload) {
         state.header = payload;
+        // The clarification package rides the header read: a fresh
+        // payload replaces the block's state wholesale (stale click
+        // picks from a previous package must not leak into the new
+        // one — the TUI's _write_clarification reset rule).
+        state.clarifyTask = taskId;
+        state.clarify = payload.clarification || null;
+        state.clarifyPicks = {};
+        state.clarifyMulti = {};
         state.dom.renderHeader(state);
+        state.dom.renderClarify(state);
       }
       return payload;
     } catch (e) {
@@ -1372,7 +1409,12 @@
     if (taskId !== undefined && state.headerTask !== taskId) { return state; }
     state.headerTask = null;
     state.header = null;
+    state.clarifyTask = null;
+    state.clarify = null;
+    state.clarifyPicks = {};
+    state.clarifyMulti = {};
     state.dom.renderHeader(state);
+    state.dom.renderClarify(state);
     return state;
   }
 
@@ -1597,7 +1639,15 @@
     // render from the sidebar summary, then the full /header fetch.
     state.headerTask = taskId || null;
     state.header = taskId ? fallbackHeader(state, taskId) : null;
+    // The clarify block follows the header: nothing shows until the
+    // fetch lands with a pending package (the sidebar summary carries
+    // no structure).
+    state.clarifyTask = taskId || null;
+    state.clarify = null;
+    state.clarifyPicks = {};
+    state.clarifyMulti = {};
     state.dom.renderHeader(state);
+    state.dom.renderClarify(state);
     if (state.rest && taskId) { loadHeader(state, state.rest, taskId); }
     // The main timeline follows the selection (a no-op when the task's
     // view is already open — its transcript + live tail is complete).
@@ -1860,6 +1910,94 @@
     } finally {
       opRelease(state, "input:" + taskId);
     }
+  }
+
+  function clarifyCombined(q) {
+    /* options + agent_proposals — the clickable list in render order
+     * (the ClarificationItem.combined_options mirror; the proposals'
+     * indices CONTINUE after the plain options). */
+    return ((q && q.options) || []).concat((q && q.agent_proposals) || []);
+  }
+
+  function joinedClarify(q, multi) {
+    /* The "; "-joined rendering of a multiple question's accumulated
+     * toggle set (the TUI's _joined rendering of the draft line — the
+     * set's texts in index order). */
+    var opts = clarifyCombined(q);
+    return (multi || []).slice()
+      .sort(function (a, b) { return a - b; })
+      .map(function (j) { return opts[j]; })
+      .join("; ");
+  }
+
+  function clarifyLineEl(panel, qi) {
+ /* The per-question free-text input of the rendered block (dynamic
+    * element, found over the panel by its id stamp). */
+    var found = null;
+    (function walk(node) {
+      if (found) { return; }
+      if (node.id === "clarify-line-" + qi) { found = node; return; }
+      Array.from(node.children || []).forEach(walk);
+    })(panel);
+    return found;
+  }
+
+  function harvestClarify(state) {
+    /* Adopt the currently typed per-question lines into clarifyPicks
+     * BEFORE a click mutates the draft (the TUI's action_pick_option
+     * rule — free-text answers typed alongside survive a click):
+     * a multiple question's line keeps its override only when it is
+     * non-empty and NOT the click set's own joined rendering; a plain
+     * question's line is adopted as-is (the picked option text is
+     * rendered into the line, so the harvest round-trips it). */
+    var questions = state.clarify && state.clarify.questions;
+    var panel = questions ? document.getElementById("clarify-panel") : null;
+    if (!panel) { return; }
+    questions.forEach(function (q, i) {
+      var input = clarifyLineEl(panel, i);
+      if (!input) { return; }
+      var typed = String(input.value == null ? "" : input.value);
+      if (q.multiple) {
+        if (!typed.trim() || typed === joinedClarify(q, state.clarifyMulti[i])) {
+          delete state.clarifyPicks[i];
+        } else {
+          state.clarifyPicks[i] = typed;
+        }
+      } else {
+        state.clarifyPicks[i] = typed;
+      }
+    });
+  }
+
+  function clarifyDraft(state) {
+    /* The package's answer text: one line per question (the TUI's
+     * Enter-over-the-draft submission) — a multiple question's line is
+     * its typed override or the joined toggle set, a plain question's
+     * its typed/picked text; trailing empty lines pop. An ALL-empty
+     * draft returns "" — the caller decides (an open MULTIPLE question
+     * makes the empty answer a valid "(nothing)", otherwise it is a
+     * no-op). */
+    var questions = state.clarify && state.clarify.questions;
+    if (!questions) { return ""; }
+    var draft = [];
+    questions.forEach(function (q, i) {
+      if (q.multiple) {
+        var manual = state.clarifyPicks[i];
+        draft.push(manual != null ? manual : joinedClarify(q, state.clarifyMulti[i]));
+      } else {
+        draft.push(state.clarifyPicks[i] || "");
+      }
+    });
+    while (draft.length && !String(draft[draft.length - 1]).trim()) { draft.pop(); }
+    return draft.join("\n");
+  }
+
+  function resetClarifyDraft(state) {
+    /* The package was answered (or replaced): the click bookkeeping
+     * resets — the fresh render (post-answer header refetch) starts
+     * clean. */
+    state.clarifyPicks = {};
+    state.clarifyMulti = {};
   }
 
   async function setHold(state, rest, taskId, on) {
@@ -2241,6 +2379,10 @@
     var todoPanelEl = document.getElementById("todo-panel");
     var todoTitleEl = document.getElementById("todo-title");
     var todoListEl = document.getElementById("todo-list");
+    // The pending clarification's answer block (above the input row;
+    // everything inside renders fresh per renderClarify — only the
+    // shell is static markup).
+    var clarifyPanelEl = document.getElementById("clarify-panel");
     var goalsEl = document.getElementById("goals");
     // The «Goals» / «Principles» sections' shells (the static section +
     // head elements renderGoals / renderPrinciples keep synced: the
@@ -2796,6 +2938,93 @@
         row.appendChild(el("span", "todo-text", item.text));
         todoListEl.appendChild(row);
       });
+    }
+
+    function renderClarify(state) {
+      /* The pending clarification's interactive answer block (the
+       * structured-answers surface over the /header payload + the
+       * `clarification` WS frame): one row per question — the clickable
+       * options (pick/fill buttons, checkbox-like toggles for the
+       * multiple-choice questions), one free-text line per
+       * package/multiple question and the send button for
+       * package/multiple submissions. A single non-multiple question
+       * keeps the TUI's flat flow: the click sends the answer
+       * immediately (the plain input row below stays for the free-text
+       * override). Same minimal element surface as every other
+       * renderer here. */
+      if (!clarifyPanelEl) { return; }
+      while (clarifyPanelEl.children.length) {
+        clarifyPanelEl.removeChild(
+          clarifyPanelEl.children[clarifyPanelEl.children.length - 1]
+        );
+      }
+      var questions = state.clarify && state.clarify.questions;
+      var on = !!(
+        state.clarifyTask &&
+        state.clarifyTask === state.selected &&
+        questions &&
+        questions.length
+      );
+      clarifyPanelEl.hidden = !on;
+      if (!on) { return; }
+      var packaged = questions.length > 1;
+      questions.forEach(function (q, qi) {
+        var opts = clarifyCombined(q);
+        var row = el("div", "clarify-q");
+        row.appendChild(el("div", "clarify-qtext",
+          (packaged ? qi + 1 + ". " : "") + q.question +
+          (q.multiple ? " (any number apply)" : "")));
+        opts.forEach(function (opt, oi) {
+          // The agent's own proposals render after the plain options,
+          // with a ★ — indices continue (the TUI's starred block).
+          var star = oi >= (q.options || []).length;
+          if (q.multiple) {
+            var selected = (state.clarifyMulti[qi] || []).indexOf(oi) >= 0;
+            var cb = el("label",
+              "clarify-opt clarify-check" + (selected ? " checked" : "") +
+              (star ? " proposal" : ""));
+            cb.action = { op: "clarify-check", q: qi, o: oi };
+            cb.appendChild(el("span", "clarify-box", selected ? "☑" : "☐"));
+            cb.appendChild(el("span", "clarify-opt-text",
+              (star ? "★ " : "") + opt));
+            row.appendChild(cb);
+          } else {
+            var btn = el("button", "clarify-opt" + (star ? " proposal" : ""),
+              (star ? "★ " : "▸ ") + opt);
+            // A package's click fills the question's line (the send
+            // button submits all the lines as ONE input); a single
+            // question's click sends the answer NOW.
+            btn.action = {
+              op: packaged ? "clarify-fill" : "clarify-pick",
+              q: qi, o: oi,
+            };
+            row.appendChild(btn);
+          }
+        });
+        if (q.multiple) {
+          row.appendChild(el("div", "clarify-hint",
+            "multiple choices allowed — toggle every option you need " +
+            "(click again to unselect); nothing selected means " +
+            "\u201cnone of them\u201d"));
+        }
+        if (packaged || q.multiple) {
+          var input = document.createElement("input");
+          input.className = "clarify-line";
+          input.id = "clarify-line-" + qi;
+          input.placeholder = q.multiple
+            ? "free text overrides the toggles…"
+            : "or type the answer…";
+          input.value =
+            state.clarifyPicks[qi] != null ? state.clarifyPicks[qi] : "";
+          row.appendChild(input);
+        }
+        clarifyPanelEl.appendChild(row);
+      });
+      if (packaged || questions.some(function (q) { return q.multiple; })) {
+        var sendBtn = el("button", "clarify-send", "send answers");
+        sendBtn.action = { op: "clarify-send", task: state.clarifyTask };
+        clarifyPanelEl.appendChild(sendBtn);
+      }
     }
 
     function renderToolbar(header) {
@@ -3396,6 +3625,7 @@
         });
       },
       renderTodos: renderTodos,
+      renderClarify: renderClarify,
       renderHeader: renderHeader,
       renderCtxModal: renderCtxModal,
       renderGoalPicker: renderGoalPicker,
@@ -3597,10 +3827,92 @@
         if (!state.selected) { return; }
         var box = document.getElementById("task-input-text");
         var text = box ? box.value.trim() : "";
-        if (!text) { return; }
+        if (!text) {
+          // The TUI's empty-Enter rule: over an open MULTIPLE-choice
+          // clarification an empty input IS a valid answer — the tool
+          // docstring tells the agent so ("(nothing)"); without one the
+          // empty submit stays a no-op.
+          var qs = state.clarify && state.clarify.questions;
+          if (!qs || !qs.some(function (q) { return q.multiple; })) { return; }
+          text = "(nothing)";
+        }
         sendInput(state, rest, state.selected, text).then(function () {
           if (box) { box.value = ""; }
         });
+      });
+    }
+    // The clarification block's delegated click dispatch (the options /
+    // checkboxes / send button carry .action ops — the same walk the
+    // task list and the merge screen use). The op handlers mirror the
+    // TUI's action_pick_option semantics.
+    var clarifyWire = document.getElementById("clarify-panel");
+    if (clarifyWire) {
+      clarifyWire.addEventListener("click", function (e) {
+        var node = e.target;
+        while (node && node !== clarifyWire && !node.action) {
+          node = node.parentNode;
+        }
+        if (!node || node === clarifyWire || !node.action) { return; }
+        var a = node.action;
+        var qs = state.clarify && state.clarify.questions;
+        if (!qs || !state.selected) { return; }
+        if (a.op === "clarify-pick") {
+          // The flat single-question flow: `q` is 0, `o` the option —
+          // validated against the combined list, then the option's
+          // text goes out as the answer in ONE request.
+          var flat = qs.length === 1 && !qs[0].multiple ? qs[0] : null;
+          var flatOpts = clarifyCombined(flat);
+          if (typeof flatOpts[a.o] !== "string") { return; }
+          sendInput(state, rest, state.selected, flatOpts[a.o]).then(
+            function (task) {
+              if (task) { resetClarifyDraft(state); }
+            }
+          );
+        } else if (a.op === "clarify-fill") {
+          // A package's option click: the typed lines are adopted
+          // first (free-text answers survive a click), then the
+          // question's line is filled with the option's text — Enter
+          // over the input row is NOT needed: the send button submits
+          // all the lines as ONE pending_input.
+          if (!(a.q >= 0 && a.q < qs.length) || qs[a.q].multiple) { return; }
+          var pkgOpts = clarifyCombined(qs[a.q]);
+          if (typeof pkgOpts[a.o] !== "string") { return; }
+          harvestClarify(state);
+          state.clarifyPicks[a.q] = pkgOpts[a.o];
+          state.dom.renderClarify(state);
+        } else if (a.op === "clarify-check") {
+          // A multiple question's toggle: NEVER submits or replaces on
+          // click — the click drops the question's typed override (it
+          // expresses "use the click set") and flips the option in the
+          // accumulated set.
+          if (!(a.q >= 0 && a.q < qs.length) || !qs[a.q].multiple) { return; }
+          var multiOpts = clarifyCombined(qs[a.q]);
+          if (!(a.o >= 0 && a.o < multiOpts.length)) { return; }
+          harvestClarify(state);
+          delete state.clarifyPicks[a.q];
+          var set = state.clarifyMulti[a.q] || [];
+          var at = set.indexOf(a.o);
+          if (at >= 0) { set.splice(at, 1); } else { set.push(a.o); }
+          state.clarifyMulti[a.q] = set;
+          state.dom.renderClarify(state);
+        } else if (a.op === "clarify-send") {
+          // The package/multiple submission: the harvested draft goes
+          // out as ONE input (one line per question). An ALL-empty
+          // draft is a valid "nothing selected" ONLY when a MULTIPLE
+          // question is open (the TUI's empty-Enter rule); a plain
+          // empty draft stays a no-op.
+          harvestClarify(state);
+          var text = clarifyDraft(state);
+          if (!text.trim()) {
+            if (!qs.some(function (q) { return q.multiple; })) { return; }
+            text = "(nothing)";
+          }
+          sendInput(state, rest, a.task || state.selected, text).then(
+            function (task) {
+              if (task) { resetClarifyDraft(state); }
+            }
+          );
+        }
       });
     }
     // The selected task's action toolbar (#task-toolbar in the header

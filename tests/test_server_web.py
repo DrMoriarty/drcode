@@ -2325,3 +2325,87 @@ async def test_principle_mutation_broadcasts_principles_changed(
     assert frame["origin"] == "rest"
     # The fresh listing rides along.
     assert [p["status"] for p in frame["principles"]] == ["accepted"]
+
+
+# -- the clarification structure in the header + the WS frame ---------------------
+
+
+async def test_task_header_carries_clarification_structure(
+    client: TestClient, manager: TaskManager
+) -> None:
+    """GET /tasks/{id}/header carries the pending clarification package
+    STRUCTURALLY (question / options / agent_proposals / multiple per
+    item — the webui's interactive answer block renders it instead of a
+    needs-input chip); a task without a pending package carries null."""
+    from drcode.models import Clarification, ClarificationItem
+
+    pending = manager.create("Ask me", "body")
+    pending.clarification = Clarification(
+        questions=[
+            ClarificationItem(
+                question="Which store?",
+                options=["redis", "sqlite"],
+                agent_proposals=["postgres"],
+                multiple=False,
+            ),
+            ClarificationItem(
+                question="Which extras?",
+                options=["metrics"],
+                multiple=True,
+            ),
+        ]
+    )
+    plain = manager.create("No questions", "body")
+
+    resp = await client.get(f"/tasks/{pending.id}/header", headers=auth_headers())
+    assert resp.status == 200
+    payload = await resp.json()
+    assert payload["clarification"] == {
+        "questions": [
+            {
+                "question": "Which store?",
+                "options": ["redis", "sqlite"],
+                "agent_proposals": ["postgres"],
+                "multiple": False,
+            },
+            {
+                "question": "Which extras?",
+                "options": ["metrics"],
+                "agent_proposals": [],
+                "multiple": True,
+            },
+        ]
+    }
+    resp = await client.get(f"/tasks/{plain.id}/header", headers=auth_headers())
+    assert resp.status == 200
+    assert (await resp.json())["clarification"] is None
+
+
+async def test_clarification_jsonl_event_translates_to_ws_frame() -> None:
+    """The pipeline shell's JSONL ``clarification`` event (the task-stamped
+    structured dump of ``_write_clarification``) translates into the
+    ``clarification`` WS frame — a subscribed client receives the package
+    without any REST polling; a broken payload degrades (observe never
+    raises)."""
+    hub = blocks.StreamHub()
+    sub = hub.subscribe()
+    hub.observe(
+        {
+            "type": "clarification",
+            "task_id": "t1",
+            "clarification": {
+                "questions": [{"question": "Q?", "options": ["a"], "multiple": False}]
+            },
+        }
+    )
+    frame = await asyncio.wait_for(sub.queue.get(), timeout=5)
+    assert frame == {
+        "event": "clarification",
+        "task": "t1",
+        "clarification": {
+            "questions": [{"question": "Q?", "options": ["a"], "multiple": False}]
+        },
+    }
+    # A malformed event (missing fields) is dropped, never raised.
+    hub.observe({"type": "clarification"})
+    assert sub.queue.empty()

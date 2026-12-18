@@ -282,6 +282,17 @@
       </div>
       <ul id="todo-list"></ul>
     </div>
+    <!-- The pending clarification's interactive answer block (the
+         structured answers surface): rendered fresh by renderClarify
+         from the /header payload's `clarification` structure (and the
+         live `clarification` WS frame) — one row per question, the
+         option buttons/checkboxes stamped with .action ops (the
+         delegated click handler in wireForms dispatches them), one
+         free-text line per package/multiple question, the send button
+         for package/multiple submissions. Hidden entirely while the
+         selected task has no pending package — the plain input row
+         below stays for the free-text override. -->
+    <div id="clarify-panel" hidden aria-label="pending clarification"></div>
     <form id="task-input-row">
       <div id="task-input-form">
         <input id="task-input-text" placeholder="send input to the selected task…"

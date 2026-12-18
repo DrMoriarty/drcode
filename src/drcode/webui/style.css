@@ -2608,3 +2608,94 @@ body.drc-strip-live #app {
 
 #goal-edit-title,
 #prin-edit-title { color: var(--accent); font-weight: bold; }
+
+/* -- the pending clarification's interactive answer block ------------------- */
+/* Lives directly above the input row (inside #main-col, like #todo-panel):
+   one row per question of the pending package, the clickable options
+   stamped with .action ops, one free-text line per package/multiple
+   question and the send button for package/multiple submissions. Same
+   show/hide discipline: the `hidden` attribute is the single switch,
+   driven by renderClarify (visible only while the SELECTED task carries
+   a pending package — after the answer the task_status frame refetches
+   the header and the block hides). */
+
+#clarify-panel[hidden] { display: none; }
+
+#clarify-panel {
+  flex: 0 0 auto;
+  max-height: 40vh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  padding: 0.6rem;
+  overflow-y: auto;
+}
+
+.clarify-q {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.clarify-qtext {
+  font-size: 0.8rem;
+  color: var(--text);
+}
+
+.clarify-opt {
+  align-self: flex-start;
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.clarify-opt:hover { border-color: var(--accent); }
+
+/* The agent's own proposals (the ★ block) — visually distinct from the
+   request's own options, same click semantics. */
+.clarify-opt.proposal { color: var(--muted); border-style: dashed; }
+
+/* The multiple-choice rows: a checkbox-like toggle (the box glyph comes
+   from the state, so the shim's plain-text dump shows it too). */
+.clarify-opt.clarify-check { display: flex; align-items: baseline; gap: 0.4rem; }
+.clarify-opt.clarify-check.checked { border-color: var(--accent); color: var(--text); }
+
+.clarify-hint {
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.clarify-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.45rem;
+}
+
+.clarify-send {
+  align-self: flex-end;
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.7rem;
+  cursor: pointer;
+}
+
+.clarify-send:hover { color: var(--text); }

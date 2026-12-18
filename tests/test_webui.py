@@ -79,6 +79,27 @@ Four layers are verified:
   superseded selection is discarded by the request ordinal. No
   interactive toggle: the agent owns the list.
 
+- **The pending clarification's answer block (the structured-answers
+  surface)** — the webui counterpart of the TUI's clickable options
+  (``actions_lifecycle.action_pick_option``): the pending package
+  travels STRUCTURALLY — the ``clarification`` key of the
+  ``GET /tasks/{id}/header`` payload (the MCP get_task projection) plus
+  the live ``clarification`` WS frame (translated from the pipeline
+  shell's task-stamped JSONL event in ``StreamHub.observe``) — and
+  ``#clarify-panel`` (above the input row) renders one row per
+  question: plain options are buttons (a single non-multiple question
+  sends on ONE click; a package's click FILLS the question's line),
+  multiple-choice questions render checkbox-like toggles accumulating
+  a set (typed free text overrides the set, a click drops the
+  override), every package/multiple question carries a free-text line
+  and the send button submits all the lines as ONE input — the TUI's
+  Enter-over-the-draft semantics, including the trailing-empty-line
+  pop and the valid "(nothing)" empty answer over an open MULTIPLE
+  question (the plain input row's empty submit obeys the same rule;
+  the row stays for the free-text override). The block hides when the
+  answer lands (the task_status frame's header refetch carries
+  ``clarification: null``).
+
 - **Task-search dialog (the magnifier button's modal)** — the sidebar
   carries no inline filter block anymore: one icon button opens the
   ``#task-search-modal`` (the shared ``.modal-backdrop``/``.modal-box``
@@ -774,6 +795,40 @@ async def test_app_js_carries_the_todo_surface(client: TestClient) -> None:
         assert marker in body, marker
 
 
+async def test_index_carries_the_clarify_surface(client: TestClient) -> None:
+    """The structured-answers surface: the static #clarify-panel shell
+    sits in #main-col between #todo-panel and the input row (the block
+    renders ABOVE the plain input row — the row stays for the free-text
+    override), app.js carries the block's renderer + the op vocabulary
+    and the `clarification` WS frame case."""
+    resp = await client.get("/", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    assert 'id="clarify-panel"' in body
+    todo_end = body.index('id="todo-list"')
+    panel = body.index('id="clarify-panel"')
+    row = body.index('id="task-input-row"')
+    assert todo_end < panel < row
+
+    resp = await client.get("/app.js", params={"token": TOKEN})
+    assert resp.status == 200
+    body = await resp.text()
+    for marker in (
+        "renderClarify",
+        "clarify-pick",
+        "clarify-fill",
+        "clarify-check",
+        "clarify-send",
+        "clarifyCombined",
+        "joinedClarify",
+        "harvestClarify",
+        "clarifyDraft",
+        # the live feed: the reducer's `clarification` frame case
+        'ev === "clarification"',
+    ):
+        assert marker in body, marker
+
+
 async def test_merge_js_served(client: TestClient) -> None:
     # The merge screen's module (M3) is a third bundled asset, under the
     # same uniform guard as app.js/style.css.
@@ -1375,6 +1430,9 @@ const els = {
   "task-create-hold": Object.assign(new El("input"), { checked: false }),
   "task-input-form": new El("div"),
   "task-input-text": Object.assign(new El("input"), { value: "" }),
+  // the pending clarification's answer block (everything inside renders
+  // fresh per renderClarify)
+  "clarify-panel": Object.assign(new El("div"), { hidden: true }),
   // the confirm-dialog layer (index.html skeleton; the static `hidden`
   // attribute starts it closed, exactly like the served page)
   "confirm-layer": Object.assign(new El("div"), { hidden: true }),
@@ -1658,6 +1716,9 @@ const DYNAMIC_ROOTS = [
   "settings-model-roles", "settings-role-maps",
   "settings-providers", "settings-chains",
   "settings-skills", "goals-modal-list",
+  // the clarify block's per-question free-text lines (dynamic inputs
+  // with the clarify-line-<i> id stamps)
+  "clarify-panel",
 ];
 function findById(id) {
   if (els[id]) { return els[id]; }
@@ -1834,11 +1895,17 @@ for (const step of seq) {
     // A click on a per-row op button inside ANY wired container (the
     // merge screen's file rows / hunk choice buttons): the same
     // walk-up-the-.action dispatch, rooted at the named element.
+    // `match` (optional) narrows the target to the node whose action
+    // ALSO carries these fields — two same-op buttons that differ in
+    // their op payload (the clarify block's per-question options).
     const ci = step.clickIn;
     let found = null;
     (function walk(node) {
       if (found) { return; }
-      if (node.action && node.action.op === ci.op) { found = node; return; }
+      if (node.action && node.action.op === ci.op &&
+          Object.keys(ci.match || {}).every((k) => node.action[k] === ci.match[k])) {
+        found = node; return;
+      }
       Array.from(node.children).forEach(walk);
     })(els[ci.id]);
     if (found) { els[ci.id].fire("click", { target: found }); }
@@ -1930,6 +1997,10 @@ process.stdout.write(JSON.stringify({
     visible: !els["todo-panel"].hidden,
     title: els["todo-title"].textContent,
     list: dump(els["todo-list"]),
+  },
+  clarify: {
+    visible: !els["clarify-panel"].hidden,
+    panel: dump(els["clarify-panel"]),
   },
   create: {
     visible: !els["task-create-panel"].hidden,
@@ -2139,6 +2210,10 @@ process.stdout.write(JSON.stringify({
     filters: st.filters || null,
     todosTask: st.todosTask || null,
     todos: st.todos || [],
+    clarifyTask: st.clarifyTask || null,
+    clarify: st.clarify || null,
+    clarifyPicks: st.clarifyPicks || {},
+    clarifyMulti: st.clarifyMulti || {},
     createDeps: st.createDeps || [],
     createGoalId: st.createGoalId || "",
     goals: st.goals || [],
@@ -11120,3 +11195,446 @@ async def test_provider_delete_and_add(tmp_path: Path) -> None:
         routes=settings_routes(),
     )
     assert field_value(dom["settings"]["providers"], "prov-1-name") == "cloud"
+
+
+# -- the pending clarification's interactive answer block --------------------------
+
+
+def clarify_header(questions: list[dict[str, Any]]) -> dict[str, Any]:
+    """A §5 `GET /tasks/{id}/header` payload with a pending clarification
+    package (the structured answer surface's feed)."""
+    return task_header_payload(
+        "t1", status="clarification", clarification={"questions": questions}
+    )
+
+
+def clarify_routes(header_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """The canned routes of a clarify scenario: the task list (the task
+    awaiting clarification), the todos/transcript reads, ONE /header
+    payload and the answer POST (the task re-queues on send)."""
+    return [
+        route(
+            "GET",
+            r"^/tasks$",
+            json_={"tasks": [task_summary_payload("t1", status="clarification")]},
+        ),
+        route("GET", r"^/tasks/t1$", json_={"todos": []}),
+        route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+        route("GET", r"^/tasks/t1/header$", json_=header_payload),
+        route(
+            "POST",
+            r"^/tasks/t1/input$",
+            json_={"task": task_summary_payload("t1", status="queued")},
+        ),
+    ]
+
+
+CLARIFY_SELECT = [
+    {"op": {"op": "loadTasks"}},
+    {"op": {"op": "wireForms"}},
+    {"op": {"op": "selectTask", "args": ["t1"]}},
+    # selectTask is synchronous, the /header fetch it fires is not.
+    {"wait": 1},
+]
+
+
+def posts(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [c for c in calls if c["method"] == "POST"]
+
+
+def options_of(clarify: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rendered option elements of the clarify block (flattened)."""
+    out: list[dict[str, Any]] = []
+
+    def walk(node: dict[str, Any]) -> None:
+        if node.get("action") and str(node["action"].get("op", "")).startswith(
+            "clarify-"
+        ):
+            out.append(node)
+        for c in node.get("children", []):
+            walk(c)
+
+    walk(clarify["panel"])
+    return out
+
+
+@requires_node
+async def test_clarify_single_question_click_sends_immediately(tmp_path: Path) -> None:
+    """A single-question package of a NON-multiple question keeps the
+    TUI's flat flow: the block renders the question with its options
+    (plain ones first, the agent's ★ proposals after — indices
+    continue), and ONE click sends the option's text as the answer —
+    no draft, no second confirmation."""
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(
+            clarify_header(
+                [
+                    {
+                        "question": "Which store?",
+                        "options": ["redis", "sqlite"],
+                        "agent_proposals": ["postgres"],
+                        "multiple": False,
+                    }
+                ]
+            )
+        ),
+        sequence=CLARIFY_SELECT,
+    )
+    clarify = dom["clarify"]
+    assert clarify["visible"] is True
+    opts = options_of(clarify)
+    assert [o["action"] for o in opts] == [
+        {"op": "clarify-pick", "q": 0, "o": 0},
+        {"op": "clarify-pick", "q": 0, "o": 1},
+        {"op": "clarify-pick", "q": 0, "o": 2},
+    ]
+    assert "★ postgres" in opts[2]["text"]
+    assert posts(dom["calls"]) == []  # nothing sent before the click
+
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(
+            clarify_header(
+                [
+                    {
+                        "question": "Which store?",
+                        "options": ["redis", "sqlite"],
+                        "agent_proposals": ["postgres"],
+                        "multiple": False,
+                    }
+                ]
+            )
+        ),
+        sequence=CLARIFY_SELECT
+        + [
+            {
+                "clickIn": {
+                    "id": "clarify-panel",
+                    "op": "clarify-pick",
+                    "match": {"o": 1},
+                }
+            }
+        ],
+    )
+    assert posts(dom["calls"]) == [
+        {"method": "POST", "path": "/tasks/t1/input", "body": {"text": "sqlite"}}
+    ]
+
+
+@requires_node
+async def test_clarify_package_fills_lines_one_submit(tmp_path: Path) -> None:
+    """A BATCHED package: an option click does NOT send — it fills the
+    question's line (one line per question); typed free text in a
+    question's line survives the other question's click (the harvest
+    rule) and the send button submits ALL the lines as ONE input."""
+    questions = [
+        {"question": "Which store?", "options": ["redis", "sqlite"], "multiple": False},
+        {"question": "Priority?", "options": ["high", "low"], "multiple": False},
+    ]
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(clarify_header(questions)),
+        sequence=CLARIFY_SELECT
+        + [
+            {
+                "clickIn": {
+                    "id": "clarify-panel",
+                    "op": "clarify-fill",
+                    "match": {"q": 0, "o": 1},
+                }
+            },
+            {"set": {"id": "clarify-line-1", "value": "custom prio"}},
+        ],
+    )
+    # A package click never sends alone; the typed override is NOT yet
+    # in the picks (the harvest adopts the typed lines on the NEXT
+    # click/send — the TUI's rule): it is still in the line's value.
+    assert posts(dom["calls"]) == []
+    assert dom["state"]["clarifyPicks"] == {"0": "sqlite", "1": ""}
+    send_btn = [
+        o for o in options_of(dom["clarify"]) if o["action"]["op"] == "clarify-send"
+    ]
+    assert len(send_btn) == 1
+
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(clarify_header(questions)),
+        sequence=CLARIFY_SELECT
+        + [
+            {
+                "clickIn": {
+                    "id": "clarify-panel",
+                    "op": "clarify-fill",
+                    "match": {"q": 0, "o": 1},
+                }
+            },
+            {"set": {"id": "clarify-line-1", "value": "custom prio"}},
+            {"clickIn": {"id": "clarify-panel", "op": "clarify-send"}},
+        ],
+    )
+    assert posts(dom["calls"]) == [
+        {
+            "method": "POST",
+            "path": "/tasks/t1/input",
+            "body": {"text": "sqlite\ncustom prio"},
+        }
+    ]
+
+
+@requires_node
+async def test_clarify_multiple_toggles_and_send(tmp_path: Path) -> None:
+    """A MULTIPLE-choice question never submits or replaces on click:
+    the click TOGGLES the option in the accumulated set (re-rendered as
+    the '; '-joined draft line), the typed free text overrides the set,
+    and a click on the question's options drops the override again (the
+    TUI's _clarification_multi semantics). The package submission sends
+    the joined set line + the other questions' answers."""
+    questions = [
+        {
+            "question": "Which extras?",
+            "options": ["metrics", "tracing"],
+            "agent_proposals": ["profiling"],
+            "multiple": True,
+        },
+        {"question": "Which store?", "options": ["redis"], "multiple": False},
+    ]
+    base = CLARIFY_SELECT + [
+        {
+            "clickIn": {
+                "id": "clarify-panel",
+                "op": "clarify-check",
+                "match": {"q": 0, "o": 0},
+            }
+        },
+        {
+            "clickIn": {
+                "id": "clarify-panel",
+                "op": "clarify-check",
+                "match": {"q": 0, "o": 2},
+            }
+        },
+        {
+            "clickIn": {
+                "id": "clarify-panel",
+                "op": "clarify-fill",
+                "match": {"q": 1, "o": 0},
+            }
+        },
+    ]
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(clarify_header(questions)),
+        sequence=base,
+    )
+    assert dom["state"]["clarifyMulti"] == {"0": [0, 2]}
+    assert dom["state"]["clarifyPicks"] == {"1": "redis"}
+    boxes = [
+        "".join(c["text"] for c in o["children"])
+        for o in options_of(dom["clarify"])
+        if o["action"]["op"] == "clarify-check"
+    ]
+    # The shim stores textContent per node (no folding): the row's
+    # text is the box glyph span + the option-text span.
+    assert boxes == ["☑metrics", "☐tracing", "☑★ profiling"]
+
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(clarify_header(questions)),
+        sequence=base + [{"clickIn": {"id": "clarify-panel", "op": "clarify-send"}}],
+    )
+    assert posts(dom["calls"]) == [
+        {
+            "method": "POST",
+            "path": "/tasks/t1/input",
+            "body": {"text": "metrics; profiling\nredis"},
+        }
+    ]
+
+    # The typed free text overrides the toggle set at submission…
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(clarify_header(questions)),
+        sequence=base
+        + [
+            {"set": {"id": "clarify-line-0", "value": "metrics and tracing, custom"}},
+            {"clickIn": {"id": "clarify-panel", "op": "clarify-send"}},
+        ],
+    )
+    assert posts(dom["calls"]) == [
+        {
+            "method": "POST",
+            "path": "/tasks/t1/input",
+            "body": {"text": "metrics and tracing, custom\nredis"},
+        }
+    ]
+
+    # …and a click on the question's own options drops the override
+    # (the click expresses "use the click set"), toggling again.
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(clarify_header(questions)),
+        sequence=base
+        + [
+            {"set": {"id": "clarify-line-0", "value": "custom"}},
+            {
+                "clickIn": {
+                    "id": "clarify-panel",
+                    "op": "clarify-check",
+                    "match": {"q": 0, "o": 1},
+                }
+            },
+        ],
+    )
+    assert dom["state"]["clarifyMulti"] == {"0": [0, 2, 1]}
+    assert dom["state"]["clarifyPicks"] == {"1": "redis"}
+    assert dom["clarify"]["panel"]  # re-rendered with the toggle set
+
+
+@requires_node
+async def test_clarify_empty_multi_answer_is_valid(tmp_path: Path) -> None:
+    """An unanswered multiple question does not BLOCK a package
+    submission (empty means “none of them”) — the other answers go out;
+    a multiple question open ALONE turns the empty draft into the
+    valid “(nothing)” answer; a plain empty draft is a no-op."""
+    questions = [
+        {"question": "Which store?", "options": ["redis"], "multiple": False},
+        {"question": "Which extras?", "options": ["metrics"], "multiple": True},
+    ]
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(clarify_header(questions)),
+        sequence=CLARIFY_SELECT
+        + [
+            {
+                "clickIn": {
+                    "id": "clarify-panel",
+                    "op": "clarify-fill",
+                    "match": {"q": 0, "o": 0},
+                }
+            },
+            {"clickIn": {"id": "clarify-panel", "op": "clarify-send"}},
+        ],
+    )
+    assert posts(dom["calls"]) == [
+        {"method": "POST", "path": "/tasks/t1/input", "body": {"text": "redis"}}
+    ]
+
+    # A MULTIPLE question alone: nothing selected, nothing typed — the
+    # empty answer is VALID ("(nothing)", the TUI's empty-Enter rule).
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(
+            clarify_header(
+                [
+                    {
+                        "question": "Which extras?",
+                        "options": ["metrics"],
+                        "multiple": True,
+                    }
+                ]
+            )
+        ),
+        sequence=CLARIFY_SELECT
+        + [{"clickIn": {"id": "clarify-panel", "op": "clarify-send"}}],
+    )
+    assert posts(dom["calls"]) == [
+        {"method": "POST", "path": "/tasks/t1/input", "body": {"text": "(nothing)"}}
+    ]
+
+    # The plain input row obeys the same rule: an empty submit over an
+    # open MULTIPLE question sends "(nothing)" too; over a package with
+    # NO multiple question it stays a no-op.
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(
+            clarify_header(
+                [{"question": "Which store?", "options": ["redis"], "multiple": False}]
+            )
+        ),
+        sequence=CLARIFY_SELECT + [{"submit": "task-input-form"}],
+    )
+    assert posts(dom["calls"]) == []
+
+
+@requires_node
+async def test_clarify_ws_frame_feeds_block_and_answer_hides_it(
+    tmp_path: Path,
+) -> None:
+    """The live path without a header refetch: the `clarification` WS
+    frame renders the block for the selected task (the header payload
+    carries no package — the frame is the feed); after the answer the
+    task_status frame triggers the header refetch whose payload has no
+    package — the block hides."""
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(task_header_payload("t1", status="clarification")),
+        sequence=CLARIFY_SELECT
+        + [
+            {
+                "frame": frame(
+                    "clarification",
+                    task="t1",
+                    clarification={
+                        "questions": [
+                            {
+                                "question": "Which store?",
+                                "options": ["redis"],
+                                "agent_proposals": [],
+                                "multiple": False,
+                            }
+                        ]
+                    },
+                )
+            },
+        ],
+    )
+    assert dom["clarify"]["visible"] is True
+    assert dom["state"]["clarifyTask"] == "t1"
+    assert (
+        dom["clarify"]["panel"]["children"][0]["children"][0]["text"] == "Which store?"
+    )
+
+    dom = run_webui(
+        tmp_path,
+        routes=clarify_routes(task_header_payload("t1", status="clarification")),
+        sequence=CLARIFY_SELECT
+        + [
+            {
+                "frame": frame(
+                    "clarification",
+                    task="t1",
+                    clarification={
+                        "questions": [
+                            {
+                                "question": "Q?",
+                                "options": ["redis"],
+                                "agent_proposals": [],
+                                "multiple": False,
+                            }
+                        ]
+                    },
+                )
+            },
+            {
+                "clickIn": {
+                    "id": "clarify-panel",
+                    "op": "clarify-pick",
+                    "match": {"o": 0},
+                }
+            },
+            # The answer re-queued the task; the status frame refetches
+            # the header — no pending package anymore.
+            {
+                "frame": frame(
+                    "task_status", task="t1", old="clarification", status="queued"
+                )
+            },
+            {"wait": 1},
+        ],
+    )
+    assert posts(dom["calls"]) == [
+        {"method": "POST", "path": "/tasks/t1/input", "body": {"text": "redis"}}
+    ]
+    assert dom["clarify"]["visible"] is False
+    assert dom["state"]["clarify"] is None

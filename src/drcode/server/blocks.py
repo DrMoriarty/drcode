@@ -40,7 +40,9 @@ the task-lifecycle events (``task_created`` / ``task_status`` /
 and the merge-surface ``merge_state`` frame (M2) — one per merge
 mutation, built by :func:`merge_state_frame` from a fresh merge
 snapshot, so a WS client follows the report / ``needs_human`` /
-in-progress transitions without polling the REST read surface.
+in-progress transitions without polling the REST read surface — plus
+the ``clarification`` frame (the pending questions package, translated
+from the pipeline shell's JSONL event in :meth:`StreamHub.observe`).
 """
 
 from __future__ import annotations
@@ -64,6 +66,19 @@ def merge_state_frame(task_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
     screen from the frame instead of polling; never raises (the hub's
     own never-raise discipline covers the fan-out)."""
     return {"event": "merge_state", "task": task_id, **snapshot}
+
+
+def clarification_frame(task_id: str | None, payload: Any) -> dict[str, Any]:
+    """The ``clarification`` WS frame: the pending clarifying-questions
+    package (the ``Clarification`` dump the pipeline shell renders —
+    ``{"questions": [{question, options, agent_proposals, multiple}]}``)
+    addressed to its task, so a web client renders the interactive
+    answer block instead of a bare needs-input chip. Emitted by the
+    pipeline's end-of-turn clarification rendering (``_write_clarification``);
+    the package going away is NOT a frame — the answering transition is a
+    ``task_status`` frame, and the header read that follows it carries
+    ``clarification: null``."""
+    return {"event": "clarification", "task": task_id, "clarification": payload}
 
 
 class ServerStreamBlock:
@@ -349,6 +364,14 @@ class StreamHub:
                         "state": event.get("state", "ok"),
                     }
                 )
+            elif etype == "clarification":
+                # The pending clarifying-questions package (the webui's
+                # interactive answer block): the JSONL event carries the
+                # structured dump + its task stamp; a malformed event is
+                # dropped, not broadcast.
+                payload = event.get("clarification")
+                if payload:
+                    self._broadcast(clarification_frame(event.get("task_id"), payload))
             elif etype == "view":
                 # view_task() switched the chat-view generation: the client
                 # must wipe its timeline and re-address by the new epoch.

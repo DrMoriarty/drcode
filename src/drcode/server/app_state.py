@@ -474,7 +474,13 @@ class ServerAppState(PipelineLayer):
             payload: Any = clarification.model_dump(mode="json")
         except Exception:  # noqa: BLE001 - visibility never fatal
             payload = str(clarification)
-        self.server_host.emit("clarification", clarification=payload)
+        # The task stamp lets the WS hub address the frame (the JSONL
+        # envelope itself is task-agnostic); the open chat view IS the
+        # task here — the pipeline writes the package only when the
+        # viewed task is the one that asked.
+        self.server_host.emit(
+            "clarification", task_id=self.viewed_id, clarification=payload
+        )
 
     def _try_delta_view(self, task_id: str) -> bool:
         return False

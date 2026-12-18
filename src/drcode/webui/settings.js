@@ -795,6 +795,35 @@
     }
   }
 
+  async function toggleGoalDone(state, rest, goalId) {
+    /* done/undone is a TOGGLE (the TUI goal tree's D key): an active
+     * goal is marked done, a done one returns to active (an undo for
+     * a mis-strike). Archive stays a separate lifecycle exit — done
+     * means "achieved", archived means "shelved". The registry is
+     * refetched after the PATCH; the sidebar's read-only tree follows
+     * the server's goals_changed broadcast. */
+    if (!goalId || !rest) { return null; }
+    var goal = findGoal(
+      (state.settings && state.settings.goals) || [], goalId);
+    var toDone = !goal || goal.status !== "done";
+    if (!opClaim(state, "goal-patch:" + goalId)) { return null; }
+    try {
+      var updated = await rest("PATCH", "/goals/" + goalId, {
+        status: toDone ? "done" : "active",
+      });
+      toast(state, "information",
+        toDone ? "goal marked done" : "goal returned to active",
+        "#" + goalId);
+      await loadGoals(state, rest);
+      return updated;
+    } catch (e) {
+      toast(state, "error", "goal status failed", e.message || String(e));
+      return null;
+    } finally {
+      opRelease(state, "goal-patch:" + goalId);
+    }
+  }
+
   async function createGoal(state, rest, fields) {
     if (!rest || !fields || !String(fields.title || "").trim()) {
       return null;
@@ -1066,6 +1095,7 @@
     var goalDescEl = document.getElementById("goal-edit-desc");
     var goalNotesEl = document.getElementById("goal-edit-notes");
     var goalParentEl = document.getElementById("goal-edit-parent");
+    var goalDoneEl = document.getElementById("goal-done");
     var prinModalEl = document.getElementById("principles-modal");
     var prinModalListEl = document.getElementById("principles-modal-list");
     var prinModalEditorEl = document.getElementById("prin-modal-editor");
@@ -1243,6 +1273,9 @@
       goalEditorEl.hidden = !goal;
       if (!goal) { return; }
       if (goalTitleEl) { goalTitleEl.textContent = "#" + goal.id + " " + goal.title; }
+      if (goalDoneEl) {
+        goalDoneEl.textContent = goal.status === "done" ? "undone" : "done";
+      }
       if (goalDescEl && s.goalDraft) { goalDescEl.value = s.goalDraft.description; }
       if (goalNotesEl && s.goalDraft) { goalNotesEl.value = s.goalDraft.notes; }
       if (goalParentEl) {
@@ -1313,6 +1346,12 @@
         var editBtn = el("button", "set-goal-btn", "edit");
         editBtn.action = { op: "goal-edit", goal: g.id };
         ops.appendChild(editBtn);
+        // The done/undone toggle: the label mirrors the row's status
+        // (a done goal reads "undone"), the op is the same toggle.
+        var doneBtn = el("button", "set-goal-btn",
+          g.status === "done" ? "undone" : "done");
+        doneBtn.action = { op: "goal-done", goal: g.id };
+        ops.appendChild(doneBtn);
         var archBtn = el("button", "set-goal-btn", "archive");
         archBtn.action = { op: "goal-archive", goal: g.id };
         ops.appendChild(archBtn);
@@ -1528,6 +1567,11 @@
     staticBtn("goal-archive", function () {
       if (s.editingGoal) { archiveGoal(state, rest, s.editingGoal); }
     });
+    // The editor's done/undone toggle (the row button's mirror for the
+    // goal already opened in the editor).
+    staticBtn("goal-done", function () {
+      if (s.editingGoal) { toggleGoalDone(state, rest, s.editingGoal); }
+    });
     // The goals window's own dismissers (the ctx-modal discipline):
     // × and the backdrop close WITHOUT saving (an in-progress edit is
     // discarded — the same semantics as the settings modal's Escape).
@@ -1569,6 +1613,7 @@
         if (a.op === "skill-remove") { removeSkill(state, a.role, a.name); }
         else if (a.op === "goal-edit") { startGoalEdit(state, a.goal); }
         else if (a.op === "goal-archive") { archiveGoal(state, rest, a.goal); }
+        else if (a.op === "goal-done") { toggleGoalDone(state, rest, a.goal); }
         else if (a.op === "prin-edit") { startPrincipleEdit(state, a.principle); }
       });
     }
@@ -1598,6 +1643,7 @@
     saveGoalEdit: saveGoalEdit,
     reparentGoal: reparentGoal,
     archiveGoal: archiveGoal,
+    toggleGoalDone: toggleGoalDone,
     createGoal: createGoal,
     startPrincipleEdit: startPrincipleEdit,
     cancelPrincipleEdit: cancelPrincipleEdit,

@@ -194,7 +194,8 @@ Four layers are verified:
   «save» persists the same set and closes the modal. Goals have NO tab
   here — editing lives in the
   standalone goals window (the sidebar's Goals section entries):
-  create (POST), edit description/notes, reparent, archive (the
+  create (POST), edit description/notes, reparent, the done/undone
+  status toggle (PATCH {status}), archive (the
   registry's only lifecycle exit — no delete). Principles likewise have
   NO tab — editing lives in the standalone principles window
   (the sidebar's «→ all principles…» entry): edit body/status, closing
@@ -1547,6 +1548,7 @@ const els = {
   "goal-edit-notes": Object.assign(new El("textarea"), { value: "" }),
   "goal-edit-parent": Object.assign(new El("select"), { value: "" }),
   "goal-reparent": new El("button"),
+  "goal-done": new El("button"),
   "goal-archive": new El("button"),
   "goal-save": new El("button"),
   "goal-edit-cancel": new El("button"),
@@ -2052,6 +2054,9 @@ process.stdout.write(JSON.stringify({
       notes: els["goal-edit-notes"].value,
       parent: els["goal-edit-parent"].value,
       parentOptions: dump(els["goal-edit-parent"]).children.map((o) => o.value),
+      // the done/undone toggle's mirror label (flips with the seed
+      // goal's status, the row button's parity)
+      doneLabel: els["goal-done"].textContent,
     },
     // the removed principles tab's elements are gone from the DOM
     // entirely (the removal regression probe)
@@ -8617,6 +8622,86 @@ async def test_goal_reparent_and_archive_patch(tmp_path: Path) -> None:
     assert patches[0]["body"] == {"parent_id": "g2"}
     # Archiving IS the lifecycle exit — the registry has no delete.
     assert patches[1]["body"] == {"status": "archived"}
+
+
+async def test_goal_done_toggle_patches_status(tmp_path: Path) -> None:
+    """The row's done/undone button is a TOGGLE (the TUI goal tree's D
+    key): an active goal PATCHes {status: "done"}, a done one PATCHes
+    {status: "active"}. The server's goals_changed broadcast re-renders
+    both the modal tree (the row's toggle label flips — the second
+    PATCH reading the done status back proves the mid-run re-render)
+    and the sidebar's read-only Goals section."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"clickIn": {"id": "goals-modal-list", "op": "goal-done"}},
+            {
+                "frame": {
+                    "event": "goals_changed",
+                    "origin": "rest",
+                    "goals": [goal_payload("g1", status="done")],
+                }
+            },
+            {"clickIn": {"id": "goals-modal-list", "op": "goal-done"}},
+            {
+                "frame": {
+                    "event": "goals_changed",
+                    "origin": "rest",
+                    "goals": [goal_payload("g1")],
+                }
+            },
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/goals/g1$", json_=goal_payload("g1"))],
+    )
+    patches = calls_to(dom, "PATCH", r"^/goals/g1$")
+    assert [p["body"] for p in patches] == [
+        {"status": "done"},
+        {"status": "active"},
+    ]
+    # The final goals_changed frame re-rendered both surfaces: the
+    # modal row's toggle label is back to "done" (row ops: edit,
+    # done/undone, archive) and the sidebar's read-only badge reads
+    # "active".
+    row = dom["settings"]["goals"]["children"][0]
+    assert row["children"][3]["children"][1]["text"] == "done"
+    sidebar = dom["goals"]["children"][0]
+    assert sidebar["children"][2]["text"] == "active"
+
+
+async def test_goal_editor_done_button_mirrors_status(tmp_path: Path) -> None:
+    """The editor's done/undone button (the row toggle's mirror for the
+    goal opened in the editor) labels itself from the seed goal's
+    status and PATCHes the flipped status."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"clickIn": {"id": "goals-modal-list", "op": "goal-edit"}},
+            {"click": "goal-done"},
+        ],
+        routes=settings_routes()
+        + [route("PATCH", r"^/goals/g1$", json_=goal_payload("g1"))],
+    )
+    assert dom["settings"]["goalEditor"]["doneLabel"] == "done"
+    assert calls_to(dom, "PATCH", r"^/goals/g1$")[0]["body"] == {"status": "done"}
+    # A done seed reads "undone" and the click returns it to active.
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openGoalsModal"}},
+            {"clickIn": {"id": "goals-modal-list", "op": "goal-edit"}},
+            {"click": "goal-done"},
+        ],
+        routes=settings_routes(goals=[goal_payload("g1", status="done")])
+        + [route("PATCH", r"^/goals/g1$", json_=goal_payload("g1"))],
+    )
+    assert dom["settings"]["goalEditor"]["doneLabel"] == "undone"
+    assert calls_to(dom, "PATCH", r"^/goals/g1$")[0]["body"] == {"status": "active"}
 
 
 @requires_node

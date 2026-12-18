@@ -467,10 +467,10 @@
        standalone modal over the run view — the ONLY goals editing
        surface (the settings modal has no goals tab): the creation
        form (title/type/parent/description/notes), the full goals
-       registry tree (one row per goal: edit/archive ops) and the goal
-       editor
-       (description/notes + reparent/archive; the title is the row's
-       display line — the server's POST/PATCH /goals accept those).
+       registry tree (one row per goal: edit/done-undone/archive ops)
+       and the goal editor (description/notes + done/undone toggle +
+       reparent/archive; the title is the row's display line — the
+       server's POST/PATCH /goals accept those).
        The SAME .modal-backdrop/.modal-box pattern as #principles-modal. -->
   <div id="goals-modal" hidden aria-label="goals">
     <div class="modal-backdrop" id="goals-backdrop"></div>
@@ -501,6 +501,7 @@
         <div class="dep-add-row">
           <select id="goal-edit-parent" aria-label="goal parent"></select>
           <button id="goal-reparent" type="button">move under</button>
+          <button id="goal-done" type="button">done</button>
           <button id="goal-archive" type="button">archive</button>
         </div>
         <div class="dep-add-row">

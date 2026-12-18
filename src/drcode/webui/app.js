@@ -336,6 +336,11 @@
       // -- dependency picker (the header's add-dependency dialog, the
       // goal-picker pattern) --
       depPicker: { open: false, task: null },
+      // -- task-condition editor (the header's Edit dialog, the TUI
+      // Ctrl+E analog; hold/draft only — the toolbarPlan gate) --
+      // taskEdit: { open, task, text } while the #task-edit-modal is
+      // up (text = the seeded ORIGINAL condition).
+      taskEdit: { open: false, task: null, text: "" },
       // -- principles window (the sidebar's «→ all principles…» modal;
       // the registry + editing state live in state.settings) --
       prinModal: { open: false },
@@ -1228,6 +1233,9 @@
      *   (completed, or cancelled — a completed status with the
      *   cancelled marker);
      * - retype: queued / hold / draft — the statuses set_kind accepts.
+     * - edit: hold / draft ONLY — the TUI Ctrl+E gate of action_edit_task
+     *   (a queued condition still grows through the input row; a started
+     *   task has nothing editable left).
      * A missing header (no selection) hides everything. */
     var status = header ? header.status || "?" : null;
     var cancelled = !!(header && header.cancelled);
@@ -1240,6 +1248,7 @@
       cancel: !!status && !finished,
       done: !!status && !finished,
       retype: status === "queued" || status === "hold" || status === "draft",
+      edit: status === "hold" || status === "draft",
     };
   }
 
@@ -2012,6 +2021,111 @@
     return setDeps(state, rest, taskId, deps);
   }
 
+  // -- the task-condition editor (the header's Edit dialog) -------------------------
+
+  /* The TUI Ctrl+E analog (action_edit_task): the toolbar's edit button
+   * (hold/draft ONLY — the toolbarPlan gate) opens the #task-edit-modal
+   * seeded from GET /tasks/{id}: the ORIGINAL condition is the first
+   * still-queued pending_input entry (the TUI's merged view of every
+   * queued comment is deliberately not reproduced — the web edit
+   * rewrites the source text). Save PATCHes /tasks/{id} {"text": …} —
+   * the server's edit_task replaces the whole condition and re-derives
+   * the title, so a success also refetches the header strip. Cancel /
+   * × / backdrop discard without a request. */
+
+  function originalCondition(payload) {
+    /* The first non-empty pending_input text of the GET /tasks/{id}
+     * detail payload — the task's source condition. The MCP get_task
+     * shape (the detail surface reuses it wholesale) nests the entries
+     * under `items` ({count, items: [{at, text}, …]}); a flat array
+     * (defensive: older/odd payloads) is read as-is. */
+    var pending = (payload && payload.pending_input) || [];
+    var entries = Array.isArray(pending) ? pending : pending.items || [];
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i] && typeof entries[i].text === "string" && entries[i].text) {
+        return entries[i].text;
+      }
+    }
+    return "";
+  }
+
+  function openEditTask(state, rest, taskId) {
+    /* Fetch the detail, then open the modal seeded with the original
+     * condition. A failed fetch degrades into an error toast (no
+     * half-open dialog); a superseded selection (the user moved on
+     * mid-flight) discards the response. */
+    if (!taskId || !rest) { return Promise.resolve(state); }
+    return rest("GET", "/tasks/" + taskId, null).then(
+      function (payload) {
+        if (state.selected !== taskId) { return state; }
+        state.taskEdit = {
+          open: true,
+          task: taskId,
+          text: originalCondition(payload),
+        };
+        state.dom.renderTaskEdit(state);
+        return state;
+      },
+      function (e) {
+        state.dom.toast({
+          severity: "error",
+          title: "edit failed",
+          message: e.message || String(e),
+        });
+        return state;
+      }
+    );
+  }
+
+  function closeEditTask(state) {
+    var wasOpen = state.taskEdit && state.taskEdit.open;
+    state.taskEdit = { open: false, task: null, text: "" };
+    if (wasOpen) { state.dom.renderTaskEdit(state); }
+    return state;
+  }
+
+  async function setCondition(state, rest, taskId, text) {
+    /* PATCH /tasks/{id} {"text": …} — the condition rewrite of
+     * edit_task (the whole condition is replaced; the title is
+     * re-derived server-side → the header strip refetches). */
+    if (!opClaim(state, "edit:" + taskId)) { return null; }
+    try {
+      var payload = await rest("PATCH", "/tasks/" + taskId, { text: text });
+      mergeTask(state, payload.task);
+      state.dom.toast({
+        title: "condition updated",
+        message: "#" + taskId + " condition rewritten",
+        severity: "information",
+      });
+      loadHeader(state, rest, taskId);
+      return payload.task;
+    } catch (e) {
+      state.dom.toast({
+        severity: "error",
+        title: "edit failed",
+        message: e.message || String(e),
+      });
+      return null;
+    } finally {
+      opRelease(state, "edit:" + taskId);
+    }
+  }
+
+  async function saveEditTask(state, rest) {
+    /* The editor's save: the textarea's current value (blank = keep the
+     * dialog open — edit_task's empty-text no-op rule, the caller never
+     * wipes the condition by accident). A successful save closes the
+     * dialog, a failure leaves it open over the error toast. */
+    var ed = state.taskEdit;
+    if (!ed || !ed.open || !ed.task) { return null; }
+    var box = document.getElementById("task-edit-text");
+    var text = box ? String(box.value || "").trim() : "";
+    if (!text) { return null; }
+    var saved = await setCondition(state, rest, ed.task, text);
+    if (saved) { closeEditTask(state); }
+    return saved;
+  }
+
   // -- the real-DOM adapter ------------------------------------------------------
 
   /* The ONLY place that touches `document`. The element surface is kept
@@ -2082,6 +2196,9 @@
     var tbDoneEl = document.getElementById("task-done");
     var tbRetypeEl = document.getElementById("task-retype");
     var tbRetypeKindEl = document.getElementById("task-retype-kind");
+    var tbEditEl = document.getElementById("task-edit");
+    var taskEditEl = document.getElementById("task-edit-modal");
+    var taskEditTextEl = document.getElementById("task-edit-text");
     var ctxModalEl = document.getElementById("ctx-modal");
     var ctxTitleEl = document.getElementById("ctx-modal-title");
     var ctxTabsEl = document.getElementById("ctx-tabs");
@@ -2629,6 +2746,11 @@
         tbRetypeEl.action = plan.retype
           ? { op: "tb-retype", task: header.task } : null;
       }
+      if (tbEditEl) {
+        tbEditEl.hidden = !plan.edit;
+        tbEditEl.action = plan.edit
+          ? { op: "tb-edit", task: header.task } : null;
+      }
     }
 
     function renderHeader(state) {
@@ -2888,6 +3010,18 @@
         depPickerSelectEl.appendChild(opt);
       });
       depPickerSelectEl.value = "";
+    }
+
+    function renderTaskEdit(state) {
+      /* The task-condition editor: the shell's visibility + the
+       * textarea seeded from state.taskEdit.text (an opening dialog
+       * shows the fetched original condition). A missing shell (the
+       * DOM shim of a scenario that does not exercise the dialog)
+       * degrades to a no-op. */
+      if (!taskEditEl) { return; }
+      var ed = state.taskEdit || { open: false };
+      taskEditEl.hidden = !ed.open;
+      if (ed.open && taskEditTextEl) { taskEditTextEl.value = ed.text || ""; }
     }
 
     function renderTaskSearch(state) {
@@ -3168,6 +3302,7 @@
       renderCtxModal: renderCtxModal,
       renderGoalPicker: renderGoalPicker,
       renderDepPicker: renderDepPicker,
+      renderTaskEdit: renderTaskEdit,
       renderTaskSearch: renderTaskSearch,
       renderCreateDeps: renderCreateDeps,
       renderCreateGoal: renderCreateGoal,
@@ -3416,6 +3551,45 @@
         if (state.selected && retypeKind.value) {
           setKind(state, rest, state.selected, retypeKind.value);
         }
+      });
+    }
+    // The condition editor (the Edit button's dialog, the TUI Ctrl+E
+    // analog): open fetches the detail and seeds the textarea, save
+    // PATCHes {"text": …}, ×/cancel/backdrop discard without a request.
+    // Visibility per status stays renderToolbar's job (the toolbarPlan
+    // hold/draft gate) — the handlers fire only from a visible button.
+    var editBtn = document.getElementById("task-edit");
+    if (editBtn) {
+      editBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (state.selected) { openEditTask(state, rest, state.selected); }
+      });
+    }
+    var editCloseBtn = document.getElementById("task-edit-close");
+    if (editCloseBtn) {
+      editCloseBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        closeEditTask(state);
+      });
+    }
+    var editCancelBtn = document.getElementById("task-edit-cancel");
+    if (editCancelBtn) {
+      editCancelBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        closeEditTask(state);
+      });
+    }
+    var editBackdropEl = document.getElementById("task-edit-backdrop");
+    if (editBackdropEl) {
+      editBackdropEl.addEventListener("click", function () {
+        closeEditTask(state);
+      });
+    }
+    var editSaveBtn = document.getElementById("task-edit-save");
+    if (editSaveBtn) {
+      editSaveBtn.addEventListener("click", function (e) {
+        e.preventDefault();
+        saveEditTask(state, rest);
       });
     }
     // The deps editor of the selected task lives in the task header
@@ -3873,6 +4047,7 @@
     markDone: markDone,
     setKind: setKind,
     setDeps: setDeps,
+    setCondition: setCondition,
     addDep: addDep,
     removeDep: removeDep,
     // confirm dialog over the destructive lifecycle ops
@@ -3907,6 +4082,11 @@
     openDepPicker: openDepPicker,
     closeDepPicker: closeDepPicker,
     saveGoalPicker: saveGoalPicker,
+    // the task-condition editor (the header's Edit dialog, Ctrl+E analog)
+    openEditTask: openEditTask,
+    closeEditTask: closeEditTask,
+    saveEditTask: saveEditTask,
+    originalCondition: originalCondition,
     // sidebar «Goals» section (read-only goal tree)
     loadSidebarGoals: loadSidebarGoals,
     loadSidebarPrinciples: loadSidebarPrinciples,

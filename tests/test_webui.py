@@ -144,10 +144,19 @@ Four layers are verified:
   held, merge only for a completed task whose branch survived unmerged
   (the header payload's ``branch`` chip), cancel / mark done everywhere but
   a finished task, retype for the not-yet-started statuses (queued / hold /
-  draft); the destructive pair keeps the confirm dialog, the hold button
+  draft), edit for hold / draft ONLY (the TUI Ctrl+E gate — a queued
+  condition still grows through the input row); the destructive pair keeps
+  the confirm dialog, the hold button
   acts on the selected task, and every visible button carries the ``.action``
   op stamp for the focus-return discipline. The header payload gained the
-  additive ``hold`` / ``cancelled`` markers the matrix reads. The counter click opens ONE context modal
+  additive ``hold`` / ``cancelled`` markers the matrix reads. The Edit
+  button opens the task-condition editor (``#task-edit-modal``, the
+  dep-picker chrome): a dialog seeded with the task's ORIGINAL condition
+  (the first still-queued ``pending_input`` entry of ``GET /tasks/{id}`` —
+  the TUI's merged-comments view is not reproduced), save PATCHes
+  ``/tasks/{id}`` ``{"text": …}`` (the server's ``edit_task`` rewrite),
+  ×/cancel/backdrop discard without a request, a failed seed fetch
+  degrades into an error toast. The counter click opens ONE context modal
   (``#ctx-modal``) over the NEW ``GET /tasks/{id}/context`` — one tab per
   agent (development / testing / resolver; the header counter's agent
   selected by default), each showing the ≈ transcript layout, the exact API
@@ -476,6 +485,7 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="task-input-send"',
         'id="task-retype-kind"',
         'id="task-retype"',
+        'id="task-edit"',
         'id="task-done"',
         'id="task-toolbar"',
         'id="task-deps"',
@@ -484,6 +494,10 @@ async def test_index_carries_the_w2_task_panel(client: TestClient) -> None:
         'id="dep-picker"',
         'id="dep-picker-select"',
         'id="dep-picker-save"',
+        # the task-condition editor (the header Edit button's modal)
+        'id="task-edit-modal"',
+        'id="task-edit-text"',
+        'id="task-edit-save"',
         # the task-search dialog (the magnifier button + the modal that
         # hosts the filter controls; the old inline #task-filters block
         # is gone)
@@ -609,6 +623,7 @@ async def test_index_toolbar_lives_in_the_header_strip(client: TestClient) -> No
         'id="task-done"',
         'id="task-retype-kind"',
         'id="task-retype"',
+        'id="task-edit"',
     ):
         pos = body.index(marker)
         assert hdr_start < toolbar_start < pos < ctx_pos, marker
@@ -1268,6 +1283,16 @@ const els = {
   "dep-picker-select": Object.assign(new El("select"), { value: "" }),
   "dep-picker-cancel": new El("button"),
   "dep-picker-save": new El("button"),
+  // the task-condition editor (the header's Edit dialog, the TUI
+  // Ctrl+E analog): the dep-picker chrome + the seeded textarea
+  "task-edit": new El("button"),
+  "task-edit-modal": Object.assign(new El("div"), { hidden: true }),
+  "task-edit-title": new El("span"),
+  "task-edit-close": new El("button"),
+  "task-edit-backdrop": new El("div"),
+  "task-edit-text": Object.assign(new El("textarea"), { value: "" }),
+  "task-edit-cancel": new El("button"),
+  "task-edit-save": new El("button"),
   // the principles window (the sidebar's «→ all principles…» modal):
   // the shared modal chrome + the registry list + the editor block
   // (the settings tab's editor mirror — one shared draft)
@@ -1845,6 +1870,7 @@ process.stdout.write(JSON.stringify({
       kind: els["task-retype-kind"].value,
       action: els["task-retype"].action || null,
     },
+    edit: { hidden: els["task-edit"].hidden, action: els["task-edit"].action || null },
   },
   ctxModal: {
     visible: !els["ctx-modal"].hidden,
@@ -1861,6 +1887,10 @@ process.stdout.write(JSON.stringify({
     visible: !els["dep-picker"].hidden,
     options: dump(els["dep-picker-select"]).children.map((o) => o.value),
     selected: els["dep-picker-select"].value,
+  },
+  editModal: {
+    visible: !els["task-edit-modal"].hidden,
+    text: els["task-edit-text"].value,
   },
   taskSearch: {
     visible: !els["task-search-modal"].hidden,
@@ -4075,7 +4105,7 @@ def toolbar_scenario(
 
 
 def assert_visible(tb: dict[str, Any], *ops: str) -> None:
-    for op in ("hold", "merge", "cancel", "done", "retype"):
+    for op in ("hold", "merge", "cancel", "done", "retype", "edit"):
         assert tb[op]["hidden"] == (op not in ops), op
         if op not in ops:
             assert tb[op]["action"] is None, op
@@ -4083,9 +4113,11 @@ def assert_visible(tb: dict[str, Any], *ops: str) -> None:
 
 @requires_node
 async def test_toolbar_matrix_queued_and_testing(tmp_path: Path) -> None:
-    # queued: everything but merge applies (hold, cancel, mark done,
-    # retype + the kind picker). testing: only cancel / mark done — a
-    # testing task can neither be held (set_hold's
+    # queued: everything but merge and the condition editor applies
+    # (hold, cancel, mark done, retype + the kind picker) — a queued
+    # task's condition still grows through the input row, so Edit is
+    # hidden (the TUI Ctrl+E gate: hold/draft only). testing: only
+    # cancel / mark done — a testing task can neither be held (set_hold's
     # holdable statuses are queued/clarification) nor re-typed, and the
     # tester owns its completion (mark done is still the user's
     # skip-the-wait exit).
@@ -4097,6 +4129,11 @@ async def test_toolbar_matrix_queued_and_testing(tmp_path: Path) -> None:
     tb = toolbar_scenario(tmp_path, "testing")
     assert_visible(tb, "cancel", "done")
 
+    # active: the same shape as testing — the Edit button (the TUI
+    # Ctrl+E analog) never renders for a started task either.
+    tb = toolbar_scenario(tmp_path, "active")
+    assert_visible(tb, "cancel", "done")
+
 
 @requires_node
 async def test_toolbar_matrix_hold_and_clarification(tmp_path: Path) -> None:
@@ -4106,8 +4143,9 @@ async def test_toolbar_matrix_hold_and_clarification(tmp_path: Path) -> None:
     # status) but NOT re-typable (the not-started gate refuses a task
     # with a pending question — answer it first).
     tb = toolbar_scenario(tmp_path, "hold")
-    assert_visible(tb, "hold", "cancel", "done", "retype")
+    assert_visible(tb, "hold", "cancel", "done", "retype", "edit")
     assert tb["hold"]["label"] == "resume"
+    assert tb["edit"]["action"] == {"op": "tb-edit", "task": "t1"}
 
     tb = toolbar_scenario(tmp_path, "clarification")
     assert_visible(tb, "hold", "cancel", "done")
@@ -4116,10 +4154,11 @@ async def test_toolbar_matrix_hold_and_clarification(tmp_path: Path) -> None:
 
 @requires_node
 async def test_toolbar_matrix_draft(tmp_path: Path) -> None:
-    # A draft: only the draft-conversion path (retype) and the
+    # A draft: the draft-conversion paths (retype AND the condition
+    # editor — the TUI Ctrl+E gate accepts a draft too) and the
     # destructive exits stay.
     tb = toolbar_scenario(tmp_path, "draft")
-    assert_visible(tb, "cancel", "done", "retype")
+    assert_visible(tb, "cancel", "done", "retype", "edit")
 
 
 @requires_node
@@ -4239,6 +4278,170 @@ async def test_toolbar_retype_uses_the_strip_picker(tmp_path: Path) -> None:
     assert patches == [
         {"method": "PATCH", "path": "/tasks/t1", "body": {"kind": "bug"}}
     ]
+
+
+@requires_node
+async def test_edit_button_opens_the_editor_seeded_with_the_original_text(
+    tmp_path: Path,
+) -> None:
+    # The TUI Ctrl+E analog over the web: the strip's Edit button (a
+    # HOLD task) opens the condition editor seeded with the task's
+    # ORIGINAL text — the first still-queued pending_input entry of
+    # GET /tasks/{id} (the TUI's merged view of the queued comments is
+    # deliberately not reproduced).
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [task_summary_payload("t1", title="Alpha", status="hold")]
+                },
+            ),
+            # the detail fetch (the todo panel's AND the editor's seed):
+            # the REAL get_task shape — pending_input is the MCP
+            # {count, items} OBJECT, the original condition + one extra
+            # queued comment ride under `items`
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                json_={
+                    "todos": [],
+                    "pending_input": {
+                        "count": 2,
+                        "items": [
+                            {"at": None, "text": "original body"},
+                            {"at": None, "text": "extra comment"},
+                        ],
+                    },
+                },
+            ),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+            route(
+                "GET",
+                r"^/tasks/t1/header$",
+                json_=task_header_payload("t1", status="hold"),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "task-edit"},  # the detail fetch lands within the flush
+        ],
+    )
+    assert dom["editModal"]["visible"] is True
+    assert dom["editModal"]["text"] == "original body"
+    assert not [c for c in dom["calls"] if c["method"] == "PATCH"]
+
+
+@requires_node
+async def test_edit_save_patches_the_condition_of_a_hold_task(
+    tmp_path: Path,
+) -> None:
+    # Saving the editor PATCHes /tasks/{id} {"text": …} — the server's
+    # edit_task rewrites the whole condition — and closes the dialog.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [task_summary_payload("t1", title="Alpha", status="hold")]
+                },
+            ),
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                json_={
+                    "todos": [],
+                    "pending_input": {
+                        "count": 1,
+                        "items": [{"at": None, "text": "original body"}],
+                    },
+                },
+            ),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+            route(
+                "GET",
+                r"^/tasks/t1/header$",
+                json_=task_header_payload("t1", status="hold"),
+            ),
+            route(
+                "PATCH",
+                r"^/tasks/t1$",
+                json_={
+                    "task": task_summary_payload(
+                        "t1", title="rewritten body", status="hold"
+                    )
+                },
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "task-edit"},
+            {"set": {"id": "task-edit-text", "value": "rewritten body"}},
+            {"click": "task-edit-save"},
+        ],
+    )
+    patches = [c for c in dom["calls"] if c["method"] == "PATCH"]
+    assert patches == [
+        {"method": "PATCH", "path": "/tasks/t1", "body": {"text": "rewritten body"}}
+    ]
+    # a successful save closes the dialog; the edit toast is information
+    assert dom["editModal"]["visible"] is False
+    toasts = [t["children"][0]["text"] for t in dom["toasts"]]
+    assert "condition updated" in toasts
+
+
+@requires_node
+async def test_edit_failed_seed_fetch_degrades_without_a_dialog(
+    tmp_path: Path,
+) -> None:
+    # A failed detail fetch degrades into an error toast; the editor
+    # never opens half-seeded, cancel/backdrop close without a request.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={
+                    "tasks": [task_summary_payload("t1", title="Alpha", status="hold")]
+                },
+            ),
+            # the first GET /tasks/t1 (the todo panel's, global request
+            # #2 after loadTasks's /tasks) succeeds, the editor's seed
+            # fetch (the second /tasks/t1 hit) fails
+            route(
+                "GET",
+                r"^/tasks/t1$",
+                nth=2,
+                json_={"todos": [], "pending_input": {"count": 0, "items": []}},
+            ),
+            route("GET", r"^/tasks/t1$", status=500, json_={"error": "boom"}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+            route(
+                "GET",
+                r"^/tasks/t1/header$",
+                json_=task_header_payload("t1", status="hold"),
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "task-edit"},
+        ],
+    )
+    assert dom["editModal"]["visible"] is False
+    (toast,) = dom["toasts"]
+    assert toast["children"][0]["text"] == "edit failed"
+    assert not [c for c in dom["calls"] if c["method"] == "PATCH"]
 
 
 # -- hardening: double clicks, focus trap, stale loadTasks ---------------------------

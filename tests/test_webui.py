@@ -4981,9 +4981,7 @@ async def test_delete_button_opens_confirm_without_post(tmp_path: Path) -> None:
                 "GET",
                 r"^/tasks$",
                 json_={
-                    "tasks": [
-                        task_summary_payload("t1", title="Alpha", status="hold")
-                    ]
+                    "tasks": [task_summary_payload("t1", title="Alpha", status="hold")]
                 },
             ),
             route("GET", r"^/tasks/t1$", json_={"todos": []}),
@@ -5027,9 +5025,7 @@ async def test_delete_confirm_sends_delete_and_drops_the_row(
                 "GET",
                 r"^/tasks$",
                 json_={
-                    "tasks": [
-                        task_summary_payload("t1", title="Alpha", status="hold")
-                    ]
+                    "tasks": [task_summary_payload("t1", title="Alpha", status="hold")]
                 },
             ),
             route("GET", r"^/tasks/t1$", json_={"todos": []}),
@@ -5095,8 +5091,10 @@ async def test_delete_confirm_failure_keeps_the_row(tmp_path: Path) -> None:
                 "DELETE",
                 r"^/tasks/t1$",
                 status=409,
-                json_={"error": "task #t1 is completed — it still awaits an "
-                       "external review verdict (an open PR)"},
+                json_={
+                    "error": "task #t1 is completed — it still awaits an "
+                    "external review verdict (an open PR)"
+                },
             ),
         ],
         sequence=[
@@ -5284,8 +5282,15 @@ def toolbar_scenario(
 
 def assert_visible(tb: dict[str, Any], *ops: str) -> None:
     for op in (
-        "hold", "merge", "stop", "nudge", "cancel", "done", "delete",
-        "retype", "edit",
+        "hold",
+        "merge",
+        "stop",
+        "nudge",
+        "cancel",
+        "done",
+        "delete",
+        "retype",
+        "edit",
     ):
         assert tb[op]["hidden"] == (op not in ops), op
         if op not in ops:
@@ -12986,13 +12991,26 @@ async def test_stats_modal_project_tab_renders_table_and_sparklines(
     assert table["tag"] == "TABLE"
     head = table["children"][0]["children"][0]["children"]
     assert [c["text"] for c in head] == [
-        "Дата", "Создано", "Выполнено", "Отменено", "Провалено",
-        "Разработка", "Тесты", "Резолв",
+        "Дата",
+        "Создано",
+        "Выполнено",
+        "Отменено",
+        "Провалено",
+        "Разработка",
+        "Тесты",
+        "Резолв",
     ]
     rows = table["children"][1]["children"]
     assert [r["children"][0]["text"] for r in rows] == ["2026-12-08", "2026-12-07"]
     assert [c["text"] for c in rows[0]["children"]] == [
-        "2026-12-08", "2", "1", "1", "0", "1 ч 2 мин", "—", "1 мин 30 с",
+        "2026-12-08",
+        "2",
+        "1",
+        "1",
+        "0",
+        "1 ч 2 мин",
+        "—",
+        "1 мин 30 с",
     ]
     assert rows[1]["children"][5]["text"] == "—"
     # Two sparklines over the same window (created/completed, oldest →
@@ -13016,7 +13034,13 @@ async def test_stats_modal_period_toggle_refetches_the_window(
         routes=stats_routes(),
         sequence=OPEN_STATS_SEQ
         + [
-            {"clickIn": {"id": "stats-body", "op": "stats-period", "match": {"days": 30}}},
+            {
+                "clickIn": {
+                    "id": "stats-body",
+                    "op": "stats-period",
+                    "match": {"days": 30},
+                }
+            },
             {"wait": 0},
         ],
     )
@@ -13039,7 +13063,13 @@ async def test_stats_modal_tokens_tab_renders_usage_and_agents(
         routes=stats_routes(),
         sequence=OPEN_STATS_SEQ
         + [
-            {"clickIn": {"id": "stats-tabs", "op": "stats-tab", "match": {"tab": "tokens"}}},
+            {
+                "clickIn": {
+                    "id": "stats-tabs",
+                    "op": "stats-tab",
+                    "match": {"tab": "tokens"},
+                }
+            },
             {"wait": 0},
         ],
     )
@@ -13057,16 +13087,34 @@ async def test_stats_modal_tokens_tab_renders_usage_and_agents(
     assert day_head["text"] == "2026-12-08"
     assert day_head["attrs"]["colspan"] == "7"
     assert [c["text"] for c in rows[1]["children"]] == [
-        "coding/openai/gpt-5", "2", "3,000", "200", "1,500", "50%", "$1.9",
+        "coding/openai/gpt-5",
+        "2",
+        "3,000",
+        "200",
+        "1,500",
+        "50%",
+        "$1.9",
     ]
     assert rows[1]["class"] == "stats-model-row stats-role-coding"
     assert [c["text"] for c in rows[2]["children"]] == [
-        "tester/openai/gpt-5", "1", "4,000", "100", "0", "0%", "",
+        "tester/openai/gpt-5",
+        "1",
+        "4,000",
+        "100",
+        "0",
+        "0%",
+        "",
     ]
     assert rows[2]["class"] == "stats-model-row stats-role-tester"
     assert rows[3]["class"] == "stats-total-row"
     assert [c["text"] for c in rows[3]["children"]] == [
-        "Σ период", "3", "7,000", "300", "1,500", "21%", "$1.9",
+        "Σ период",
+        "3",
+        "7,000",
+        "300",
+        "1,500",
+        "21%",
+        "$1.9",
     ]
     # The frozen-cost averages by agent under their own heading.
     heading = body[1]
@@ -13076,7 +13124,11 @@ async def test_stats_modal_tokens_tab_renders_usage_and_agents(
     agents = body[2]
     agent_rows = agents["children"][1]["children"]
     assert [c["text"] for c in agent_rows[0]["children"]] == [
-        "2026-12-08", "coding", "4", "$0.125", "$0.5",
+        "2026-12-08",
+        "coding",
+        "4",
+        "$0.125",
+        "$0.5",
     ]
 
 
@@ -13103,7 +13155,9 @@ async def test_stats_modal_failure_degrades_to_error_toast(
     # (the same degradation discipline as every other REST op).
     dom = run_webui(
         tmp_path,
-        routes=[route("GET", r"^/stats\?days=14$", status=500, json_={"error": "boom"})],
+        routes=[
+            route("GET", r"^/stats\?days=14$", status=500, json_={"error": "boom"})
+        ],
         sequence=OPEN_STATS_SEQ,
     )
     assert dom["statsModal"]["visible"] is False

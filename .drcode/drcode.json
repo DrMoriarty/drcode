@@ -1,1 +1,9 @@
-{}
+{
+  "models": {
+    "coding": null,
+    "research": null,
+    "tester": null,
+    "compaction": "vclaude.ru/claude-haiku-5-5",
+    "resolver": null
+  }
+}

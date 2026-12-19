@@ -5437,7 +5437,43 @@
       });
     }
     document.addEventListener("keydown", function (e) {
+      // The Cmd-N / Ctrl-N, Cmd-F / Ctrl-F and Cmd-S / Ctrl-S shortcuts
+      // (the parity of the #task-new-open, #task-search-open and
+      // #settings-open buttons): every branch preventDefaults — both to
+      // keep the browser's own bindings (Cmd-S save, Cmd-F find) out of
+      // the way and to silence the WebKit unhandled-key beep in the
+      // pywebview shell. Cmd/Ctrl-T / -W stay in tabs.js's capture
+      // listener — this bubble-phase handler never touches them.
+      var mod = e.metaKey || e.ctrlKey;
+      if (mod) {
+        var mkey = String(e.key || "").toLowerCase();
+        if (mkey === "n") {
+          e.preventDefault();
+          openCreate(state);
+          return;
+        }
+        if (mkey === "f") {
+          e.preventDefault();
+          openTaskSearch(state);
+          var filterTextKb = document.getElementById("task-filter-text");
+          if (filterTextKb) { filterTextKb.focus(); }
+          return;
+        }
+        if (mkey === "s") {
+          e.preventDefault();
+          openSettingsVia(settingsMod, state, rest);
+          renderOverlays(state);
+          return;
+        }
+        // Any other mod-combo is not ours: leave it to the browser /
+        // the other listeners (tabs.js handled it on the capture phase).
+        return;
+      }
       if (e.key === "Escape") {
+        // Every Escape (handled rung or not) preventDefaults: without
+        // it WebKit (the pywebview shell) plays the system
+        // unhandled-key beep when the modal closes.
+        e.preventDefault();
         // The Escape ladder: the topmost modal wins — the rungs follow
         // the served markup's stacking order (all .modal layers share
         // one z-index, so the later #confirm-layer sits above the

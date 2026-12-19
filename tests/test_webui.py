@@ -2023,6 +2023,9 @@ const st = app.createState(app.browserDom());
 // in a real browser. The wrappers are swapped in once, right after the
 // state exists; the renderers are looked up on st.dom at call time.
 const renders = { tasks: 0, taskSearch: 0 };
+// The per-keydown dispatch log (the preventDefault probe lives in the
+// key step driver below).
+const keylog = [];
 {
   const t = st.dom.renderTasks, s = st.dom.renderTaskSearch;
   st.dom.renderTasks = (x) => { renders.tasks += 1; return t(x); };
@@ -2220,9 +2223,26 @@ for (const step of seq) {
     if (target) { target.fire("click"); }
     await tick();
   } else if (step.key !== undefined) {
+    // The event stub records whether any listener preventDefaulted (the
+    // silence contract: Escape / the Cmd+N-F-S shortcuts must swallow
+    // the key so WebKit never plays the unhandled-key beep).
+    let prevented = false;
     (docListeners.keydown || []).forEach((fn) =>
-      fn({ key: step.key, shiftKey: !!step.shift, preventDefault() {} })
+      fn({
+        key: step.key,
+        shiftKey: !!step.shift,
+        metaKey: !!step.meta,
+        ctrlKey: !!step.ctrl,
+        preventDefault() { prevented = true; },
+      })
     );
+    keylog.push({
+      key: step.key,
+      meta: !!step.meta,
+      ctrl: !!step.ctrl,
+      shift: !!step.shift,
+      prevented,
+    });
     await tick();
   }
 }
@@ -2427,13 +2447,16 @@ process.stdout.write(JSON.stringify({
     visible: !els["confirm-layer"].hidden,
     text: els["confirm-text"].textContent,
   },
-  // where the focus sits (the confirm-dialog focus discipline)
+  // where the focus sits (the confirm-dialog focus discipline); `ref`
+  // names the els-registry key the focused element lives under (the
+  // focus assertions of the keyboard shortcuts read it).
   active: activeEl
     ? {
         tag: activeEl.tagName,
         class: activeEl.className,
         text: activeEl.textContent,
         action: activeEl.action || null,
+        ref: Object.keys(els).find((k) => els[k] === activeEl) || null,
       }
     : null,
   toasts: dump(els.toasts).children,
@@ -2569,6 +2592,9 @@ process.stdout.write(JSON.stringify({
   },
   calls: calls,
   renders: renders,
+  // per-keydown dispatch log (in sequence order): which key fired and
+  // whether a listener preventDefaulted it (the beep-silence probe).
+  keylog: keylog,
 }));
 })();
 """
@@ -7100,6 +7126,127 @@ async def test_search_dialog_backdrop_click_closes(tmp_path: Path) -> None:
     )
     assert dom["taskSearch"]["visible"] is False
     assert dom["state"]["filters"]["kind"] == ""
+
+
+@requires_node
+async def test_escape_closes_modals_and_preventdefaults(tmp_path: Path) -> None:
+    # The silence contract: every Escape dispatch preventDefaults (an
+    # unhandled key makes WebKit — the pywebview shell — play the
+    # system unhandled-key beep) AND the topmost modal closes. Probed
+    # over two ladder rungs: the confirm dialog and the task-search
+    # modal. A plain (non-Escape, no-modifier) key stays unhandled.
+    dom = run_webui(
+        tmp_path,
+        routes=[
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+            route("GET", r"^/tasks/t1$", json_={"todos": []}),
+            route("GET", r"^/tasks/t1/messages$", json_={"messages": []}),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "selectTask", "args": ["t1"]}},
+            {"click": "tb-cancel"},  # rung 1: the confirm dialog is open
+            {"key": "Escape"},
+            {"op": {"op": "openTaskSearch"}},  # rung 2: the search modal
+            {"key": "Escape"},
+            {"key": "a"},  # a plain key: NOT swallowed
+        ],
+    )
+    assert dom["confirm"]["visible"] is False
+    assert dom["state"]["confirm"] is None
+    assert dom["taskSearch"]["visible"] is False
+    kl = dom["keylog"]
+    assert [k["key"] for k in kl] == ["Escape", "Escape", "a"]
+    assert all(k["prevented"] for k in kl[:2])
+    assert kl[2]["prevented"] is False
+
+
+@requires_node
+async def test_shortcuts_open_create_and_search_silently(tmp_path: Path) -> None:
+    # Cmd-N / Ctrl-N opens the create panel, Cmd/Ctrl-F the task-search
+    # dialog (with the text box focused, the #task-search-open parity)
+    # — each branch preventDefaults (the beep-silence contract, and the
+    # browser's own Cmd-F find binding stays out of the way).
+    dom = run_webui(
+        tmp_path,
+        routes=settings_routes()
+        + [
+            route(
+                "GET",
+                r"^/tasks$",
+                json_={"tasks": [task_summary_payload("t1", title="Alpha")]},
+            ),
+        ],
+        sequence=[
+            {"op": {"op": "loadTasks"}},
+            {"op": {"op": "wireForms"}},
+            {"key": "n", "meta": True},
+            {"key": "f", "ctrl": True},  # the cross-platform modifier
+        ],
+    )
+    kl = dom["keylog"]
+    assert [(k["key"], k["meta"], k["ctrl"]) for k in kl] == [
+        ("n", True, False),
+        ("f", False, True),
+    ]
+    assert all(k["prevented"] for k in kl)
+    # Cmd-N: the create panel is open (the #task-new-open parity).
+    assert dom["create"]["visible"] is True
+    assert dom["state"]["view"] == "create"
+    # Ctrl-F: the search dialog open + the text box focused.
+    assert dom["taskSearch"]["visible"] is True
+    assert dom["active"]["ref"] == "task-filter-text"
+
+
+@requires_node
+async def test_shortcut_opens_settings_silently(tmp_path: Path) -> None:
+    # Cmd/Ctrl-S opens the settings screen — the #settings-open parity,
+    # preventDefaulted like every shortcut branch. (A run of its own:
+    # opening one overlay collapses the others — the create panel
+    # included — so the three surfaces cannot share one dump.)
+    dom = run_webui(
+        tmp_path,
+        routes=settings_routes(),
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"key": "s", "meta": True},
+            {"wait": 50},  # the settings screen's reads settle
+        ],
+    )
+    kl = dom["keylog"]
+    assert [(k["key"], k["meta"], k["ctrl"]) for k in kl] == [("s", True, False)]
+    assert all(k["prevented"] for k in kl)
+    assert dom["settings"]["visible"] is True
+    for path in ("/settings", "/settings/models"):
+        assert calls_to(dom, "GET", f"^{re.escape(path)}$")
+
+
+@requires_node
+async def test_shortcut_keys_do_not_hijack_other_mod_combos(tmp_path: Path) -> None:
+    # Only n/f/s are ours: other Cmd-combos (Cmd-T/Cmd-W live in
+    # tabs.js's capture listener) fall through unhandled — the webui
+    # keydown handler neither preventDefaults nor opens anything.
+    dom = run_webui(
+        tmp_path,
+        routes=settings_routes(),
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"key": "t", "meta": True},
+            {"key": "w", "ctrl": True},
+            {"key": "k", "meta": True},
+        ],
+    )
+    kl = dom["keylog"]
+    assert len(kl) == 3
+    assert all(k["prevented"] is False for k in kl)
+    assert dom["create"]["visible"] is False
+    assert dom["taskSearch"]["visible"] is False
+    assert dom["settings"]["visible"] is False
 
 
 async def test_ws_events_patch_a_filtered_list(tmp_path: Path) -> None:

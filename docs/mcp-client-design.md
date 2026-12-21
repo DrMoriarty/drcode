@@ -373,8 +373,12 @@ pydantic-ai 2.x — фаза 2 вместе с `DeferredLoadingToolset`).
 }
 ```
 
-- `client_id` обязателен (динамическая регистрация не используется);
-  `client_secret`, `scope`, `callback_port`, `redirect_uri` — необязательны.
+- `client_id` НЕОБЯЗАТЕЛЕН: когда он задан (и непуст), флоу идёт как
+  статически зарегистрированный клиент; когда не задан (или пуст) —
+  fastmcp выполняет динамическую регистрацию клиента (Dynamic Client
+  Registration, RFC 7591) на registration endpoint'е сервера, никакого
+  предварительного клиента регистрировать не нужно. `client_secret`,
+  `scope`, `callback_port`, `redirect_uri` — необязательны.
 - `redirect_uri` служит для валидации И задаёт фактический redirect флоу:
   из него берётся порт, конфликт с `callback_port` — джанк. Если задан —
   redirect флоу совпадает с ним ЦЕЛИКОМ (scheme, host, port, path:

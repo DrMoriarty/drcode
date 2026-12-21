@@ -78,8 +78,11 @@ DEFAULT_TOOL_BUDGET_TOKENS = 10_000
 class McpOAuthConfig(BaseModel):
     """The `oauth` block of an http server record (authorization-code flow).
 
-    `client_id` is required (static pre-registered client — dynamic client
-    registration is not used); `client_secret` is optional. `scope` is the
+    `client_id` is OPTIONAL: when absent (or empty), fastmcp performs
+    dynamic client registration (DCR, RFC 7591) on the server's
+    registration endpoint — no pre-registered client needed. When set,
+    the flow runs as a static pre-registered client. `client_secret` is
+    optional. `scope` is the
     space-separated scope string. `callback_port` fixes the local callback
     HTTP server's port (fastmcp picks a random free port when absent);
     `redirect_uri` pins the redirect of the flow EXACTLY (scheme, host,
@@ -98,7 +101,7 @@ class McpOAuthConfig(BaseModel):
 
     model_config = ConfigDict(extra="ignore")  # tolerant to unknown keys
 
-    client_id: str
+    client_id: str | None = None
     client_secret: str | None = None
     scope: str | None = None
     callback_port: int | None = None
@@ -124,8 +127,12 @@ class McpOAuthConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> McpOAuthConfig:
+        # An absent/empty client_id is a valid configuration — fastmcp
+        # performs dynamic client registration (DCR, RFC 7591) on the
+        # server's registration endpoint. Normalize "" → None so the
+        # builder's "client_id set?" check sees exactly one falsy shape.
         if not self.client_id:
-            raise ValueError("oauth block requires a non-empty 'client_id'")
+            self.client_id = None
         if self.callback_port is not None and not (1 <= self.callback_port <= 65535):
             raise ValueError("'callback_port' must be in range 1..65535")
         redirect_port: int | None = None
@@ -195,10 +202,12 @@ class McpServerEntry(BaseModel):
     # http:
     url: str = ""
     headers: dict[str, str] = Field(default_factory=dict)
-    # http + OAuth 2.0 authorization-code flow (static client): when set,
-    # the client authenticates via fastmcp's OAuth provider instead of
-    # static `headers`. Only meaningful for transport="http" (ignored for
-    # stdio). Junk block → the record is dropped with a warning.
+    # http + OAuth 2.0 authorization-code flow: when set, the client
+    # authenticates via fastmcp's OAuth provider instead of static
+    # `headers`. `client_id` inside is optional — without it fastmcp
+    # performs dynamic client registration (RFC 7591). Only meaningful
+    # for transport="http" (ignored for stdio). Junk block → the record
+    # is dropped with a warning.
     oauth: McpOAuthConfig | None = None
     # common (tools_allow/tools_deny budgets are stage 2, the fields are
     # part of the format already — tolerated and preserved, unused):

@@ -632,6 +632,12 @@ def _build_oauth_provider(server: McpServerEntry, oauth_cls=None, warn=None):
     browser authorize flow fires once per credential lifetime, not per
     run. `warn` carries the backend-degradation note to the callers'
     service-event sink.
+
+    `client_id` is passed to fastmcp ONLY when the record sets one: with
+    `client_id=None` fastmcp performs dynamic client registration (DCR,
+    RFC 7591) on the server's registration endpoint — so the kwarg must
+    stay absent, not merely None (the contract of `OAuth.client_id:
+    str | None = None` in fastmcp 4.2.5).
     """
     from fastmcp.client.auth import OAuth
 
@@ -641,11 +647,12 @@ def _build_oauth_provider(server: McpServerEntry, oauth_cls=None, warn=None):
     assert oauth is not None  # callers check before building the provider
     kwargs: dict[str, Any] = {
         "scopes": oauth.scope,
-        "client_id": oauth.client_id,
         "client_secret": oauth.client_secret,
         "callback_port": oauth.callback_port,
         "token_storage": _oauth_token_storage(warn or _default_notify),
     }
+    if oauth.client_id:
+        kwargs["client_id"] = oauth.client_id
     if oauth.redirect_uri:
         parts = urlsplit(oauth.redirect_uri)
         if oauth_cls is OAuth:

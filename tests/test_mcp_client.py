@@ -564,6 +564,44 @@ def test_oauth_minimal_block_only_client_id() -> None:
     assert entry.oauth.effective_redirect_uri is None
 
 
+@pytest.mark.parametrize("raw", [{}, {"client_id": ""}, {"client_id": "   "}])
+def test_oauth_without_client_id_is_valid_dcr(raw: object) -> None:
+    # `client_id` is optional: absent (or empty) means fastmcp performs
+    # dynamic client registration (DCR, RFC 7591) on the server's
+    # registration endpoint — the record is NOT junk anymore.
+    entry = McpServerEntry.model_validate(
+        {"id": "x", "transport": "http", "url": "https://x/mcp", "oauth": raw}
+    )
+    assert entry.oauth is not None
+    assert entry.oauth.client_id is None
+
+
+def test_oauth_dcr_record_loads_without_warning(project_root: Path) -> None:
+    # A record whose oauth block omits client_id must not only validate —
+    # it must survive the file-level tolerance as a normal server,
+    # silently (no drop warning, nothing to debug).
+    user_config(
+        {
+            "servers": [
+                {
+                    "id": "dcr",
+                    "transport": "http",
+                    "url": "https://x/mcp",
+                    "oauth": {},
+                }
+            ],
+            "roles": {"coding": ["dcr"]},
+        }
+    )
+    config, warnings = McpServersStore(
+        project_path=project_servers_file(project_root)
+    ).load()
+    assert [s.id for s in config.servers] == ["dcr"]
+    assert warnings == []
+    oauth = config.servers[0].oauth
+    assert oauth is not None and oauth.client_id is None
+
+
 def test_oauth_default_redirect_unchanged_without_redirect_uri() -> None:
     # The fastmcp default shape is kept when no redirect_uri is given —
     # the exact-redirect pinning must not change it.
@@ -583,8 +621,6 @@ def test_oauth_default_redirect_unchanged_without_redirect_uri() -> None:
 @pytest.mark.parametrize(
     "oauth",
     [
-        {},  # no client_id
-        {"client_id": ""},  # empty client_id
         "yes",  # not even a dict
         {"client_id": "c", "callback_port": 0},  # out of range
         {"client_id": "c", "callback_port": 70000},
@@ -675,29 +711,25 @@ def test_stdio_record_tolerates_oauth_block() -> None:
 
 
 class _FakeOAuth:
-    """Records the constructor kwargs — no network, no browser."""
+    """Records the constructor kwargs — no network, no browser.
+
+    Everything beyond `mcp_url` arrives as **kwargs (mirroring fastmcp's
+    keyword-only-style OAuth API), so a test can tell an ABSENT kwarg
+    (`"client_id" not in kwargs` — fastmcp's DCR path) from a None one.
+    """
 
     last: _FakeOAuth | None = None
 
-    def __init__(
-        self,
-        mcp_url=None,
-        scopes=None,
-        client_id=None,
-        client_secret=None,
-        callback_port=None,
-        callback_host=None,
-        redirect_uri=None,
-        token_storage=None,
-    ):
+    def __init__(self, mcp_url=None, **kwargs):
         self.mcp_url = mcp_url
-        self.scopes = scopes
-        self.client_id = client_id
-        self.client_secret = client_secret
-        self.callback_port = callback_port
-        self.callback_host = callback_host
-        self.redirect_uri = redirect_uri
-        self.token_storage = token_storage
+        self.scopes = kwargs.get("scopes")
+        self.client_id = kwargs.get("client_id")
+        self.client_secret = kwargs.get("client_secret")
+        self.callback_port = kwargs.get("callback_port")
+        self.callback_host = kwargs.get("callback_host")
+        self.redirect_uri = kwargs.get("redirect_uri")
+        self.token_storage = kwargs.get("token_storage")
+        self.kwargs = kwargs
         _FakeOAuth.last = self
 
 
@@ -802,6 +834,61 @@ def test_oauth_without_redirect_uri_passes_no_host(
     assert provider is not None
     assert provider.redirect_uri is None
     assert provider.callback_host is None
+
+
+def test_oauth_dcr_provider_built_without_client_id(
+    monkeypatch, project_root: Path
+) -> None:
+    # oauth without client_id → DCR mode: the provider is built with the
+    # `client_id` kwarg ABSENT (fastmcp >= 4.2.5 then registers the
+    # client dynamically, RFC 7591) — not merely None.
+    _patch_stack(monkeypatch)
+    record = {
+        "id": "dcr",
+        "transport": "http",
+        "url": "https://x/mcp",
+        "oauth": {},
+    }
+    user_config({"servers": [record], "roles": {"coding": ["dcr"]}})
+    mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    provider = _FakeOAuth.last
+    assert provider is not None
+    assert provider.client_id is None
+    assert "client_id" not in provider.kwargs
+
+
+def test_oauth_empty_client_id_builds_provider_without_client_id(
+    monkeypatch, project_root: Path
+) -> None:
+    # An empty (or whitespace) client_id normalizes to None in the config
+    # and takes the same DCR path as an absent one.
+    _patch_stack(monkeypatch)
+    record = {
+        "id": "dcr",
+        "transport": "http",
+        "url": "https://x/mcp",
+        "oauth": {"client_id": "   "},
+    }
+    user_config({"servers": [record], "roles": {"coding": ["dcr"]}})
+    mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    provider = _FakeOAuth.last
+    assert provider is not None
+    assert provider.client_id is None
+    assert "client_id" not in provider.kwargs
+
+
+def test_oauth_static_client_id_still_reaches_the_provider(
+    monkeypatch, project_root: Path
+) -> None:
+    # Regression on the static-client path: an explicit client_id is
+    # passed through as before (DCR must not kick in).
+    _patch_stack(monkeypatch)
+    user_config({"servers": [OAUTH_RECORD], "roles": {"coding": ["idp-mcp"]}})
+    mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    provider = _FakeOAuth.last
+    assert provider is not None
+    assert provider.client_id == "idp-mcp-agent-prod"
+    assert provider.kwargs["client_id"] == "idp-mcp-agent-prod"
 
 
 # -- persistent token storage (§9 addendum: Keyring → FileTree → Memory) -----

@@ -240,9 +240,14 @@ async def test_dialog_switches_branch(git_app, git_root) -> None:  # type: ignor
             what="dialog dismissed after the switch",
         )
         assert git_app._git_branch() == "feature"
-        # The label repaints immediately (the dialog callback), not on the
-        # next 5 s poll tick.
-        assert "feature" in str(git_app.project_info.render().plain)
+        # The label repaints via the dialog callback, not on the next 5 s
+        # poll tick — under parallel load the repaint callback's message
+        # may still be in flight at this point, so wait for it.
+        await wait_until(
+            lambda: "feature" in str(git_app.project_info.render().plain),
+            pilot=pilot,
+            what="label repainted after switch",
+        )
 
 
 async def test_dialog_blocks_on_dirty_tree(git_app, git_root) -> None:  # type: ignore[no-untyped-def]

@@ -2204,6 +2204,7 @@ class PipelineAgentRunLayer(CoreState):
             task.status is TaskStatus.ACTIVE
             and task.pending_input
             and task_id not in self._agent_runs
+            and self.resolved_config(self._task_role(task)).is_ready
         ):
             # Input ripened while the last turn ran and the run ended
             # without consuming it — a background job's summary delivered
@@ -2215,6 +2216,15 @@ class PipelineAgentRunLayer(CoreState):
             # Without this the zombie guard below would re-queue with the
             # session-failure exclusion instead (the result would sit
             # until the failed-queue rescue).
+            #
+            # Model not configured: SKIP the re-queue — the same exception
+            # _guard_zombie_exit makes below. Re-queueing here would
+            # promote the task into a run that fails at the same guard
+            # without setting _agent_failed (no promotion exclusion, no
+            # backoff) — an instant requeue→promote→guard-fail hot loop
+            # that floods the message queues (~500 runs/s) and starves
+            # the UI. The guard's own event already promised the prompt
+            # is kept ACTIVE until a model is available.
             self.manager.requeue_background_result(task.id)
             if task.status is TaskStatus.QUEUED:
                 self.refresh_sidebar()

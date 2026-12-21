@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import time
+import zlib
+from collections.abc import Callable
 
+import pytest
 from rich.style import Style
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.content import Content
 
-from drcode.core.blocks import diff_text, linkify
+from drcode.core.blocks import diff_text, linkify, markdown_text, streamable_markdown
 from drcode.core.blocks import json_text as _json_text
 from drcode.core.blocks import stamp_label as _stamp_label
 from drcode.tui.blocks import AssistantBlock, ToolCallBlock, UserBlock
@@ -449,3 +452,75 @@ async def test_assistant_block_streaming_tail_links_mentions() -> None:
         rendered = block.render()
     # The raw (unformatted) streaming tail is linkified too.
     assert _clicks(rendered) == [("#69c8bd30", "app.open_task('69c8bd30')")]
+
+
+# A broken rich/pygments lazy import inside a frozen bundle surfaces as
+# ImportError; a bundle swapped under a live process as zlib.error — the
+# real crash-20261221-172755 case. Neither may escape the render helpers.
+_CRASHES = [
+    ImportError("cannot import name 'get_lexer_by_name'"),
+    zlib.error("Error -3 while decompressing data: incorrect header check"),
+]
+
+
+@pytest.mark.parametrize("crash", _CRASHES)
+@pytest.mark.parametrize(
+    ("call", "needle"),
+    [
+        (lambda: markdown_text("# heading\n\nbody text", 80), "body text"),
+        (lambda: streamable_markdown("para one\npara two", 80), "para one"),
+        (lambda: diff_text("foo\nshared\n", "bar\nshared\n"), "+bar"),
+        (lambda: _json_text('{"command": "ls"}'), '"command"'),
+    ],
+)
+def test_render_helpers_degrade_to_plain_text_on_pygments_crash(
+    monkeypatch: pytest.MonkeyPatch,
+    crash: Exception,
+    call: Callable[[], Text],
+    needle: str,
+) -> None:
+    """Any exception raised by the rich render (broken lazy import,
+    zlib.error) degrades the helpers to plain, unstyled Text carrying the
+    original text — never an escape."""
+
+    def boom(self, renderable, options=None):
+        raise crash
+
+    monkeypatch.setattr("rich.console.Console.render", boom)
+    result = call()
+    assert isinstance(result, Text)
+    assert needle in result.plain
+    assert result.spans == []  # degraded, not partially styled
+
+
+@pytest.mark.parametrize("crash", _CRASHES)
+def test_markdown_text_keeps_full_source_on_degrade(
+    monkeypatch: pytest.MonkeyPatch, crash: Exception
+) -> None:
+    def boom(self, renderable, options=None):
+        raise crash
+
+    monkeypatch.setattr("rich.console.Console.render", boom)
+    result = markdown_text("# heading\n\nbody text", 80)
+    assert result.plain == "# heading\n\nbody text"
+
+
+async def test_assistant_block_render_degrades_when_pygments_crashes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The crash site itself (AssistantBlock.render) survives a broken
+    pygments import and renders the raw message text instead."""
+
+    def boom(self, renderable, options=None):
+        raise zlib.error("Error -3 while decompressing data: incorrect header check")
+
+    monkeypatch.setattr("rich.console.Console.render", boom)
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield AssistantBlock("hello **world**")
+
+    async with _Host().run_test() as pilot:
+        rendered = pilot.app.query_one(AssistantBlock).render()
+    assert "hello" in rendered.plain
+    assert "world" in rendered.plain

@@ -47,10 +47,18 @@ class SidebarLayer(DrCodeState):
     def refresh_project_info(self) -> None:
         """Top of the sidebar, above the model status: working directory
         with the git branch (`~/pr/drcode:main`), then a blank line. The
-        app name/version moved onto the activity-status line below."""
+        app name/version moved onto the activity-status line below.
+
+        Inside a git repository the whole label is a click target
+        (`@click` action, the todo-panel-header mechanism — Textual
+        underlines link spans on hover): clicking opens the branch-switch
+        dialog. Without git (no `.git` → no branch) the label stays
+        plain — there is nothing to switch."""
         branch = self._git_branch()
         dir_text = literal(self._display_dir())
-        where = f"{dir_text}:{branch}" if branch else dir_text
+        where = f"{dir_text}:{literal(branch)}" if branch else dir_text
+        if branch:
+            where = f"[@click=app.action_switch_branch]{where}[/]"
         self.project_info.update(f"[dim]{where}[/]\n")
 
     def _poll_git_branch(self) -> None:

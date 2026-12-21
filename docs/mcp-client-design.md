@@ -19,7 +19,8 @@ MCP-сервер (`src/drcode/mcp/`, Streamable HTTP на loopback + stdio-пр�
   построенный на fastmcp-клиенте. `MCPToolsetClient = FastMCPClient | ClientTransport |
   FastMCP | FastMCP1Server | AnyUrl | Path | str` (mcp.py:712-718). URL-строка
   автоматически строит Streamable HTTP-транспорт (mcp.py:1037-1044); stdio — через
-  `StdioTransport` fastmcp или pre-built `Client`. Таймауты: `init_timeout` (default 5 с),
+  `StdioTransport` fastmcp или pre-built `Client`. Таймауты: `init_timeout` (default 5 с;
+  у http-записи с блоком `oauth` без явного значения эффективный дефолт 300 с — см. §9),
   `read_timeout` (default 300 с). Соединение **ленивое и refcounted**:
   `list_tools`/`direct_call_tool` сами делают `async with self` (mcp.py:1304-1310, 1425).
 - `Agent(model, ..., toolsets: Sequence[AgentToolset] | None = None)` — штатный параметр
@@ -119,7 +120,7 @@ tolerant-валидаторы в двух разных системах;
       "tools_allow": [],                       // пусто = все тула сервера
       "tools_deny": [],
       "prefix": "ssh",                         // опционально; дефолт = id
-      "init_timeout": 5.0,                     // сек
+      "init_timeout": 5.0,                     // сек; у http+oauth-записи без явного значения — 300 (§9)
       "call_timeout": 300.0,                   // сек (read_timeout)
       "enabled": true
     }
@@ -393,7 +394,15 @@ pydantic-ai 2.x — фаза 2 вместе с `DeferredLoadingToolset`).
   сохраняется; провал/отказ авторизации деградирует через SafeToolset §5
   (пустой тулсет + service event, ран продолжается).
 - Клиент с OAuth собирается pre-built (как stdio-ветка): таймауты несут на
-  себе, `init_timeout`/`read_timeout` у MCPToolset не передаются.
+  себе, `init_timeout`/`read_timeout` у MCPToolset не передаются. Без явного
+  `init_timeout` запись получает 300 с (`OAUTH_INIT_TIMEOUT`,
+  `client_config.py`), а не 5 с: первый коннект должен уместить весь
+  интерактивный OAuth-флоу (discovery → DCR → браузер → колбэк → обмен
+  кода) в `anyio.fail_after(init_timeout)` (`fastmcp/client/client.py:920-938`),
+  окно которой совпадает с собственным `callback_timeout=300` fastmcp
+  (`fastmcp/client/auth/oauth.py:222`); явное значение записи всегда
+  побеждает, мусорное деградирует к 300 (§3.1, никогда не фатально).
+  Записи без `oauth` не меняются (дефолт 5 с).
 - Мусорный блок `oauth` → запись целиком отбрасывается С предупреждением
   (в отличие от молчаливого отброса обычного джанка — тихо пропавший
   аутентифицированный сервер неотлаживаем; значений полей в тексте нет).

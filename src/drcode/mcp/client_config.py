@@ -66,6 +66,17 @@ MCP_ROLE_KEYS: tuple[str, ...] = (
 DEFAULT_INIT_TIMEOUT = 5.0
 DEFAULT_CALL_TIMEOUT = 300.0
 
+# An http record with an `oauth` block that does NOT set `init_timeout`
+# explicitly resolves to this instead of DEFAULT_INIT_TIMEOUT: the first
+# connect must fit the whole interactive OAuth flow (discovery → DCR →
+# browser round-trip → local callback → code exchange) inside
+# `anyio.fail_after(init_timeout)` of the fastmcp client
+# (fastmcp/client/client.py:920-938), whose own callback window is
+# 300 s (fastmcp/client/auth/oauth.py:222) — a 5 s default would kill
+# the flow before the user reaches the consent screen. An explicit
+# `init_timeout` in the record always wins.
+OAUTH_INIT_TIMEOUT = 300.0
+
 # §3.3 of the design doc: after a successful list_tools the tool list is
 # cost-estimated by the chars/4 heuristic (transcript.estimate_tokens); a
 # server whose list exceeds the budget does NOT attach — one full catalog
@@ -214,7 +225,11 @@ class McpServerEntry(BaseModel):
     tools_allow: list[str] = Field(default_factory=list)
     tools_deny: list[str] = Field(default_factory=list)
     prefix: str | None = None  # default tool-name prefix = id
-    init_timeout: float = DEFAULT_INIT_TIMEOUT
+    # Optional, deliberately: on an http+oauth record "not set" must stay
+    # distinguishable from an explicit 5.0 (the record-level normalizer
+    # keeps it None; junk also degrades to None, §3.1 "never fatal").
+    # Resolve through `effective_init_timeout`, never read the raw field.
+    init_timeout: float | None = None
     call_timeout: float = DEFAULT_CALL_TIMEOUT  # read_timeout of the client
     enabled: bool = True
 
@@ -239,16 +254,24 @@ class McpServerEntry(BaseModel):
         for key in ("prefix", "cwd"):
             if isinstance(data.get(key), str):
                 data[key] = data[key].strip() or None
-        timeout_fields = (
-            ("init_timeout", DEFAULT_INIT_TIMEOUT),
-            ("call_timeout", DEFAULT_CALL_TIMEOUT),
-        )
-        for key, default in timeout_fields:
-            value = data.get(key)
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                data[key] = default  # junk → default, never fatal
-            elif value <= 0:
-                data[key] = default
+        # init_timeout on an http+oauth record: only an explicit valid
+        # value is stored; absent or junk stays None and resolves to
+        # OAUTH_INIT_TIMEOUT at build time (substituting the 5 s default
+        # here would make "not set" and "explicitly 5.0"
+        # indistinguishable). Junk never raises — §3.1 degrade contract.
+        oauth_http = data.get("transport") == "http" and data.get("oauth") is not None
+        value = data.get("init_timeout")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            data["init_timeout"] = None if oauth_http else DEFAULT_INIT_TIMEOUT
+        elif oauth_http:
+            data["init_timeout"] = float(value)
+        call_value = data.get("call_timeout")
+        if (
+            isinstance(call_value, bool)
+            or not isinstance(call_value, (int, float))
+            or call_value <= 0
+        ):
+            data["call_timeout"] = DEFAULT_CALL_TIMEOUT
         return data
 
     @model_validator(mode="after")
@@ -260,6 +283,19 @@ class McpServerEntry(BaseModel):
         if self.transport == "http" and not self.url:
             raise ValueError("http server requires 'url'")
         return self
+
+    @property
+    def effective_init_timeout(self) -> float:
+        """The init timeout the builder must use: an explicit record value
+        always wins; an http+oauth record without one gets
+        OAUTH_INIT_TIMEOUT (the interactive flow needs the 300 s window —
+        see the constant); everything else falls back to
+        DEFAULT_INIT_TIMEOUT."""
+        if self.init_timeout is not None:
+            return self.init_timeout
+        if self.transport == "http" and self.oauth is not None:
+            return OAUTH_INIT_TIMEOUT
+        return DEFAULT_INIT_TIMEOUT
 
 
 def _record_label(raw: dict[str, Any]) -> str:

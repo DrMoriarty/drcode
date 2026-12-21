@@ -705,6 +705,12 @@ def _build_toolset(
     for every record with an `oauth` block, no config field involved; a
     backend degradation surfaces as a warning (service event), never a
     run failure.
+
+    Init timeout: an explicit record `init_timeout` always wins; an
+    http+oauth record without one gets OAUTH_INIT_TIMEOUT (300 s — the
+    interactive OAuth flow must fit into the first connect window,
+    matching fastmcp's own callback_timeout); every other record keeps
+    DEFAULT_INIT_TIMEOUT (5 s).
     """
     prefix = resolve_prefix(server)
     if prefix in used_prefixes:
@@ -735,16 +741,20 @@ def _build_toolset(
         # refuses init_timeout/read_timeout alongside one.
         client = client_cls(
             transport,
-            init_timeout=server.init_timeout,
+            init_timeout=server.effective_init_timeout,
             timeout=server.call_timeout,
         )
         inner = toolset_cls(client, **common)
     elif server.oauth is not None:
         auth = _build_oauth_provider(server, oauth_cls, warn=warn)
+        # No explicit init_timeout → the 300 s oauth window
+        # (`effective_init_timeout`): the whole interactive flow
+        # (discovery → DCR → browser → callback → code exchange) must fit
+        # inside the first connect's `anyio.fail_after(init_timeout)`.
         client = client_cls(
             server.url,
             auth=auth,
-            init_timeout=server.init_timeout,
+            init_timeout=server.effective_init_timeout,
             timeout=server.call_timeout,
         )
         inner = toolset_cls(client, **common)
@@ -752,7 +762,7 @@ def _build_toolset(
         inner = toolset_cls(
             server.url,
             headers=server.headers or None,
-            init_timeout=server.init_timeout,
+            init_timeout=server.effective_init_timeout,
             read_timeout=server.call_timeout,
             **common,
         )

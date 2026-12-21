@@ -30,6 +30,7 @@ from drcode.config import Config
 from drcode.mcp import client_toolsets
 from drcode.mcp.client_config import (
     MCP_SERVERS_FILENAME,
+    OAUTH_INIT_TIMEOUT,
     McpServerEntry,
     McpServersFile,
     McpServersStore,
@@ -774,17 +775,97 @@ def test_oauth_http_record_builds_prebuilt_client_with_auth(
     assert provider.callback_port == 19876
     assert provider.client_secret is None
     # The pre-built Client carries the auth provider and the timeouts
-    # itself (MCPToolset must NOT get init_timeout/read_timeout).
+    # itself (MCPToolset must NOT get init_timeout/read_timeout). No
+    # explicit init_timeout → the 300 s oauth window (OAUTH_INIT_TIMEOUT),
+    # not the 5 s DEFAULT_INIT_TIMEOUT: the whole interactive flow
+    # (discovery → DCR → browser → callback → code exchange) must fit
+    # inside the first connect's `anyio.fail_after(init_timeout)`.
     inner = toolsets[0].wrapped.wrapped.wrapped.wrapped
     assert isinstance(inner, _FakeMCPToolset)
     assert isinstance(inner.client, _FakeClient)
     assert inner.client.auth is provider
-    assert inner.client.init_timeout == 5.0
+    assert inner.client.init_timeout == OAUTH_INIT_TIMEOUT == 300.0
     assert inner.client.timeout == 300.0
     assert "init_timeout" not in inner.kwargs
     assert "read_timeout" not in inner.kwargs
     # The full §2.2 wrapper chain is intact for oauth records too.
     assert isinstance(toolsets[0], SafeToolset)
+
+
+def test_oauth_record_init_timeout_defaults_to_300() -> None:
+    # No explicit init_timeout: the record keeps None (so "not set" stays
+    # distinguishable from an explicit 5.0) and resolves to the 300 s
+    # oauth window — the interactive flow (discovery → DCR → browser →
+    # callback → code exchange) must fit inside the first connect.
+    entry = McpServerEntry.model_validate(OAUTH_RECORD)
+    assert entry.init_timeout is None
+    assert entry.effective_init_timeout == OAUTH_INIT_TIMEOUT == 300.0
+
+
+def test_oauth_record_explicit_init_timeout_wins() -> None:
+    # An explicit value in the record always beats the oauth default —
+    # including an explicit 5.0.
+    entry = McpServerEntry.model_validate({**OAUTH_RECORD, "init_timeout": 30})
+    assert entry.init_timeout == 30.0
+    assert entry.effective_init_timeout == 30.0
+
+
+def test_oauth_record_junk_init_timeout_degrades_to_300() -> None:
+    # §3.1 degrade contract: junk never raises; on an oauth record it
+    # degrades to the oauth window (300 s), not to 5 s.
+    entry = McpServerEntry.model_validate({**OAUTH_RECORD, "init_timeout": "junk"})
+    assert entry.init_timeout is None
+    assert entry.effective_init_timeout == 300.0
+
+
+def test_http_record_without_oauth_keeps_default_init_timeout() -> None:
+    # The new oauth window does not leak into plain http records: absent
+    # or junk init_timeout still degrades to DEFAULT_INIT_TIMEOUT (5 s).
+    plain = {"id": "h", "transport": "http", "url": "https://x/mcp"}
+    assert McpServerEntry.model_validate(plain).effective_init_timeout == 5.0
+    assert (
+        McpServerEntry.model_validate(
+            {**plain, "init_timeout": "junk"}
+        ).effective_init_timeout
+        == 5.0
+    )
+    assert (
+        McpServerEntry.model_validate(
+            {**plain, "init_timeout": 7}
+        ).effective_init_timeout
+        == 7.0
+    )
+    # A stdio record carrying an (ignored) oauth block is NOT an oauth
+    # record: it keeps the 5 s default too.
+    stdio_oauth = McpServerEntry.model_validate(
+        {"id": "s", "transport": "stdio", "command": "x", "oauth": {"client_id": "c"}}
+    )
+    assert stdio_oauth.effective_init_timeout == 5.0
+
+
+def test_oauth_builder_uses_300_default_init_timeout(
+    monkeypatch, project_root: Path
+) -> None:
+    _patch_stack(monkeypatch)
+    user_config({"servers": [OAUTH_RECORD], "roles": {"coding": ["idp-mcp"]}})
+    toolsets = mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    inner = toolsets[0].wrapped.wrapped.wrapped.wrapped
+    assert inner.client.init_timeout == 300.0
+
+
+def test_oauth_builder_keeps_explicit_init_timeout(
+    monkeypatch, project_root: Path
+) -> None:
+    _patch_stack(monkeypatch)
+    user_config(
+        {
+            "servers": [{**OAUTH_RECORD, "init_timeout": 30.0}],
+            "roles": {"coding": ["idp-mcp"]},
+        }
+    )
+    toolsets = mcp_toolsets_for(AgentRole.CODING, project_root=project_root)
+    inner = toolsets[0].wrapped.wrapped.wrapped.wrapped
+    assert inner.client.init_timeout == 30.0
 
 
 def test_oauth_client_secret_reaches_the_provider(

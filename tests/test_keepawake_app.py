@@ -16,6 +16,7 @@ import pytest
 
 from drcode.models import TaskKind, TaskStatus
 from drcode.tui.app import DrCodeApp
+from tests.network_mocks import wait_until
 
 
 class SpyKeepAwake:
@@ -68,6 +69,18 @@ async def test_assertion_held_while_queued_and_released_when_settled(
         assert task.status in (TaskStatus.QUEUED, TaskStatus.ACTIVE)
         assert spy.active and spy.starts >= 1
         held_at = spy.starts
+
+        # The _advance above promoted the task and dispatched its agent run
+        # (the worker stops at the no-model guard). Wait for it to wind
+        # down: under load the run may still be registered when the task is
+        # completed below, and a run in flight legitimately holds the
+        # assertion (_keepawake_busy checks agent_running first) — the
+        # "settled" step would then race the guard run's teardown.
+        await wait_until(
+            lambda: not app.agent_running,
+            pilot,
+            what="the guard agent run winds down",
+        )
 
         # The pipeline settles: nothing in QUEUED/ACTIVE/TESTING any more
         # → the assertion is released.

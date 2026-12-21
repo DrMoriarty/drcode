@@ -296,10 +296,20 @@ async def wait_until(
     fixture strips DRCODE_* vars from the app's Config, but env vars exported
     around the pytest process itself are untouched, so operators on
     slow/loaded machines can raise the deadline without touching the code.
+
+    A pilot-bearing poll tolerates textual's WaitForScreenTimeout: every
+    pilot.pause runs a screen-drain check with a HARDCODED 30 s timeout of
+    its own (textual.pilot.Pilot._wait_for_screen), unaffected by
+    DRCODE_TEST_WAIT_TIMEOUT. Under load the app's message pumps can fall
+    that far behind without being dead — treat the raise as "not yet" and
+    keep polling until OUR deadline (a genuinely hung app still fails here,
+    with the pred-specific message instead of the drain-check one).
     """
     import asyncio
     import os
     import time
+
+    from textual.pilot import WaitForScreenTimeout
 
     if timeout is None:
         try:
@@ -312,7 +322,10 @@ async def wait_until(
         if time.monotonic() > deadline:
             raise AssertionError(f"timed out waiting for: {what}")
         if pilot is not None:
-            await pilot.pause(0.01)
+            try:
+                await pilot.pause(0.01)
+            except WaitForScreenTimeout:
+                await asyncio.sleep(0.01)
         else:
             await asyncio.sleep(0.01)
 

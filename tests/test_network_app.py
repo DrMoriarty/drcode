@@ -787,10 +787,21 @@ async def test_model_not_configured_keeps_prompt_pending(project_root: Path) -> 
         await wait_until(
             lambda: bool(event_texts(task)), pilot, what="guard event logged"
         )
-    assert any("Model is not configured" in t for t in event_texts(task))
-    assert task.status is TaskStatus.ACTIVE
-    assert [e.text for e in task.pending_input] == ["some prompt"]
-    assert not app.agent_running
+        # The guard run's registry entry is released in the worker's
+        # finally, right after the guard event — wait for it so the
+        # assertions below are not racing the run's wind-down.
+        await wait_until(
+            lambda: not app.agent_running,
+            pilot,
+            what="the guard agent run winds down",
+        )
+        # Asserted INSIDE the app's lifetime: after run_test exits the
+        # workers are being dismantled and the app state is no longer
+        # stable under load.
+        assert any("Model is not configured" in t for t in event_texts(task))
+        assert task.status is TaskStatus.ACTIVE
+        assert [e.text for e in task.pending_input] == ["some prompt"]
+        assert not app.agent_running
 
 
 async def test_preparation_failure_surfaces_and_requeues(

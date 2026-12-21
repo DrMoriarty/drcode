@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from rich.cells import cell_len
-from rich.console import Console
+from rich.console import Console, ConsoleOptions, RenderableType
 from rich.markdown import Markdown
 from rich.style import Style
 from rich.syntax import Syntax
@@ -177,6 +177,31 @@ def append_stamp(header: Text, stamp: str, width: int) -> None:
     header.append(stamp, "dim italic")
 
 
+def _render_to_text(
+    console: Console,
+    renderable: RenderableType,
+    options: ConsoleOptions,
+    fallback: str,
+) -> Text:
+    """Render `renderable` through a detached Console into a Text; ANY
+    failure (a broken rich/pygments lazy import, `zlib.error` from a
+    corrupted bundle, anything else) degrades to a plain `Text(fallback)`
+    instead of escaping — a render glitch must never kill the app
+    (principle 717651f7). No service-event machinery exists in `core/`,
+    so the degradation is silent.
+    """
+    try:
+        result = Text()
+        for segment in console.render(renderable, options):
+            result.append(segment.text, segment.style)
+        return result
+    # Blind catch is the point: the failure modes are arbitrary (broken
+    # lazy import → ImportError, bundle swapped under a live process →
+    # zlib.error, …) and none may escape into a render path.
+    except Exception:  # noqa: BLE001
+        return Text(fallback)
+
+
 def markdown_text(text: str, width: int) -> Text:
     """Render markdown to a styled Text at a fixed width.
 
@@ -184,13 +209,14 @@ def markdown_text(text: str, width: int) -> Text:
     RichVisual strips carry no "offset" meta, so a drag inside the widget
     degrades to a select-all of the whole block, and no selection highlight
     is ever painted. A Text is promoted to Content, which supports both.
+    On any rich/pygments failure the original markdown text is returned
+    unstyled (see _render_to_text).
     """
     console = Console(width=width, legacy_windows=False, file=io.StringIO())
     options = console.options.update(width=width, highlight=False)
-    result = Text()
-    for segment in console.render(Markdown(text, code_theme="ansi_dark"), options):
-        result.append(segment.text, segment.style)
-    return result
+    return _render_to_text(
+        console, Markdown(text, code_theme="ansi_dark"), options, text
+    )
 
 
 def streamable_markdown(text: str, width: int) -> Text:
@@ -250,7 +276,8 @@ def diff_text(old: str, new: str) -> Text:
     tool-call arguments, never from the live file, which may have changed
     since). Rendered at JSON_RENDER_WIDTH so pygments never hard-wraps a
     line — the widget soft-wraps instead and the result stays
-    width-independent and cacheable.
+    width-independent and cacheable. On any rich/pygments failure the
+    plain diff text is returned unstyled (see _render_to_text).
     """
     diff = "\n".join(
         difflib.unified_diff(
@@ -262,9 +289,9 @@ def diff_text(old: str, new: str) -> Text:
     )
     console = Console(width=JSON_RENDER_WIDTH, legacy_windows=False, file=io.StringIO())
     options = console.options.update(width=JSON_RENDER_WIDTH)
-    result = Text()
-    for segment in console.render(Syntax(diff, "diff", theme="ansi_dark"), options):
-        result.append(segment.text, segment.style)
+    result = _render_to_text(
+        console, Syntax(diff, "diff", theme="ansi_dark"), options, diff
+    )
     if result.plain.endswith("\n"):
         result.right_crop(1)
     return result
@@ -279,7 +306,8 @@ def json_text(text: str) -> Text:
     Anything unparsable (a truncated or non-JSON argument string) falls
     back to plain text. Rendered through a detached Console into a plain
     Text — the same trick as markdown_text — so Textual's mouse selection
-    still works over the block.
+    still works over the block. On any rich/pygments failure the plain text
+    is returned unstyled (see _render_to_text).
     """
     try:
         parsed = json.loads(text)
@@ -289,9 +317,9 @@ def json_text(text: str) -> Text:
         text = json.dumps(parsed, indent=2, ensure_ascii=False)
     console = Console(width=JSON_RENDER_WIDTH, legacy_windows=False, file=io.StringIO())
     options = console.options.update(width=JSON_RENDER_WIDTH)
-    result = Text()
-    for segment in console.render(Syntax(text, "json", theme="ansi_dark"), options):
-        result.append(segment.text, segment.style)
+    result = _render_to_text(
+        console, Syntax(text, "json", theme="ansi_dark"), options, text
+    )
     if result.plain.endswith("\n"):
         result.right_crop(1)
     return result

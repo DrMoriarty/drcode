@@ -939,6 +939,10 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         # Snapshot of the task state the sidebar was last rendered from; the
         # poller compares against it to redraw only on actual change.
         self._sidebar_snapshot: tuple = ()
+        # Last branch seen by the 5 s `.git/HEAD` poll (_poll_git_branch):
+        # a content comparison — the project-info label is redrawn only
+        # when the branch actually changed (an external `git switch`).
+        self._git_branch_snapshot: str | None = None
         # Mounted sidebar rows by key (("header", section) / ("task", id)):
         # refresh_sidebar() reuses these widgets instead of rebuilding the
         # whole list every time (a full rebuild of a few hundred tasks
@@ -1788,6 +1792,10 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         # candidate, see _install_rerun_candidates).
         self.set_interval(10, self._poll_pending_installs)
         self.refresh_project_info()
+        # Prime the branch snapshot so the first _poll_git_branch tick
+        # (5 s later) does not redraw the just-rendered label (content
+        # comparison against what is on screen right now).
+        self._git_branch_snapshot = self._git_branch()
         self._render_chat_hint()
         # First frame with the sidebar SKELETON: on a large archive the
         # tasks are not loaded yet — the sections fill in when the
@@ -1800,6 +1808,11 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         # also mutate mid-run (agent tools, promote_next in the worker
         # finally-blocks) where no one calls refresh_sidebar().
         self.set_interval(1.0, self._poll_sidebar)
+        # External branch switch (`git switch` in a terminal / IDE) must
+        # move the `~/pr/drcode:branch` label without a restart: a light
+        # `.git/HEAD` poll — a single small file read per tick, redraw
+        # only on a content change (see _poll_git_branch).
+        self.set_interval(5, self._poll_git_branch)
         # External task pickup: task files written by other processes
         # (drcode --feature-request, one-shot GitHub sync) join the running
         # app's queue without a restart (see _poll_new_tasks).

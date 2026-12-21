@@ -53,6 +53,25 @@ class SidebarLayer(DrCodeState):
         where = f"{dir_text}:{branch}" if branch else dir_text
         self.project_info.update(f"[dim]{where}[/]\n")
 
+    def _poll_git_branch(self) -> None:
+        """Light poll (5 s interval, registered in on_mount): watch
+        `.git/HEAD` for a branch switch made OUTSIDE this session
+        (`git switch` in a terminal or the IDE) and re-render the
+        project-info line when it changed.
+
+        The comparison is by CONTENT — the branch parsed on the previous
+        poll vs now — so with no change the widget is not redrawn at all.
+        A missing `.git` or an unreadable HEAD just yields `None` (the
+        branch-less label, same as at startup) and never raises: the
+        poller must survive a repository that appears or disappears
+        under a live session.
+        """
+        branch = self._git_branch()
+        if branch == self._git_branch_snapshot:
+            return
+        self._git_branch_snapshot = branch
+        self.refresh_project_info()
+
     def _display_dir(self) -> str:
         """Working directory with the home prefix collapsed to `~`."""
         path = self.project_root

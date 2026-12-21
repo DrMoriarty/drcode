@@ -371,3 +371,21 @@ class TaskEnvironment(_WorktreeLifecycleMixin, _BranchStateMixin):
         if code != 0:
             return []
         return [line.strip() for line in out.splitlines() if line.strip()]
+
+    def switch_branch(self, branch: str, create: bool = False) -> tuple[bool, str]:
+        """Switch the MAIN checkout's HEAD to `branch` (`git switch`,
+        optionally `-c` to create it first) — the mechanics behind the
+        sidebar's branch-switch dialog. Runs in the project root; task
+        worktree branches (`drcode/<id>`) are the CALLER's concern — the
+        dialog refuses them before ever reaching here.
+
+        Returns (ok, combined git output); a failed switch leaves the
+        checkout untouched (git's own refusal — a dirty tree colliding
+        with the target, an unknown branch — is the error text the
+        dialog surfaces). Blocking git — callers wrap in to_thread."""
+        args = ["switch"]
+        if create:
+            args.append("-c")
+        args.append(branch)
+        code, out = self._git(*args)
+        return code == 0, out

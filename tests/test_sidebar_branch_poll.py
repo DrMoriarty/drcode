@@ -125,3 +125,42 @@ async def test_poll_survives_missing_git(app: DrCodeApp) -> None:
         app._poll_git_branch()
         await pilot.pause()
         assert ":" not in _label(app).rstrip()
+
+
+# -- clickability (the branch-switch dialog entry) --------------------------------
+
+
+def _click_actions(app: DrCodeApp) -> list[str]:
+    """The @click actions carried by the project-info line's styled
+    spans (the span-meta technique of test_blocks.py, on Textual's
+    Content)."""
+    from textual.content import Content
+
+    rendered = app.project_info.render()
+    assert isinstance(rendered, Content)
+    actions: list[str] = []
+    for span in rendered.spans:
+        style = span.style
+        if isinstance(style, str):
+            # The raw markup word ("@click=app.action…") — no color part.
+            if "@click=" in style:
+                actions.append(style.split("@click=", 1)[1].split()[0])
+            continue
+        if "@click" in style.meta:
+            actions.append(str(style.meta["@click"]))
+    return actions
+
+
+async def test_label_clickable_in_git_repo(git_app: DrCodeApp) -> None:
+    async with git_app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        assert "app.action_switch_branch" in _click_actions(git_app)
+
+
+async def test_label_not_clickable_without_git(app: DrCodeApp) -> None:
+    """No `.git` — no branch, no click target (nothing to switch)."""
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        assert _click_actions(app) == []

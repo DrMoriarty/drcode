@@ -321,6 +321,8 @@ class DrCodeState(CoreState, App[None]):
 
     def refresh_project_info(self) -> None: ...
 
+    def action_switch_branch(self) -> None: ...
+
     def refresh_connection(self) -> None: ...
 
     def _sidebar_fingerprint(self) -> tuple: ...
@@ -362,6 +364,9 @@ class DrCodeState(CoreState, App[None]):
     # Armed-ESC window-expiry timer (the arm/ disarm state machine itself
     # is UI-neutral and lives in core.state).
     _esc_disarm_timer: Timer | None
+
+    # Last observed `.git/HEAD` branch (see SidebarLayer._poll_git_branch).
+    _git_branch_snapshot: str | None
 
     # -- copy toast ---------------------------------------------------------
     _copy_toast_timer: Timer | None

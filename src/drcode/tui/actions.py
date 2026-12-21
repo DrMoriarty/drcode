@@ -14,6 +14,10 @@ mirroring the ``ChatViewLayer`` style):
 - :mod:`drcode.tui.actions_lifecycle` — user commands over tasks (done,
   cancel, ESC run-stop, nudge, queue ordering, dependencies,
   hold/resume/delete) and submitting user input to a task;
+- :mod:`drcode.tui.actions_merge` — opening the merge-conflict screen
+  (Ctrl+M, the header ⎇ counter) and the unmerged-work list;
+- :mod:`drcode.tui.actions_branch` — the branch-switch dialog behind the
+  sidebar's clickable project label;
 - :mod:`drcode.tui.actions_models` — per-role model selection, custom
   models and the provider catalog;
 - :mod:`drcode.tui.actions_settings` — navigation, the project-settings
@@ -28,6 +32,7 @@ untouched.
 
 from __future__ import annotations
 
+from .actions_branch import BranchActionsLayer
 from .actions_forms import TaskFormLayer
 from .actions_goals import GoalsActionsLayer
 from .actions_lifecycle import TaskLifecycleLayer
@@ -44,6 +49,7 @@ class ActionsLayer(
     PrinciplesActionsLayer,
     TaskLifecycleLayer,
     MergeActionsLayer,
+    BranchActionsLayer,
     ModelSelectionLayer,
     SettingsLayer,
     DrCodeState,

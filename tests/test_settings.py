@@ -1676,20 +1676,24 @@ async def test_voice_tts_test_returns_base64_wav(
     # base64 WAV for the browser's Audio element (the server has no
     # speakers)
     assert payload["ok"] is True
-    assert payload["phrase"] == (
-        "Voice connection check passed, everything is fine"
-    )
+    assert payload["phrase"] == ("Voice connection check passed, everything is fine")
     assert base64.b64decode(payload["audio"]) == wav
     assert seen["url"] == "http://audio.local/v1/audio/speech"
     assert seen["config"].tts_voice == "alloy"
 
 
-async def test_voice_tts_test_russian_phrase(voice_client, patched_voice_client) -> None:
+async def test_voice_tts_test_russian_phrase(
+    voice_client, patched_voice_client
+) -> None:
     patched_voice_client(lambda request: httpx.Response(200, content=b"RIFF"))
     resp = await voice_client.post(
         "/settings/voice/tts-test",
         headers=CATALOG_AUTH,
-        json={"api_url": "http://audio.local/v1", "tts_model": "tts-1", "language": "ru"},
+        json={
+            "api_url": "http://audio.local/v1",
+            "tts_model": "tts-1",
+            "language": "ru",
+        },
     )
     payload = await resp.json()
     assert payload["ok"] is True
@@ -1706,7 +1710,11 @@ async def test_voice_tts_test_synthesis_failure_is_a_result(
     resp = await voice_client.post(
         "/settings/voice/tts-test",
         headers=CATALOG_AUTH,
-        json={"api_url": "http://audio.local/v1", "tts_model": "tts-1", "language": "ru"},
+        json={
+            "api_url": "http://audio.local/v1",
+            "tts_model": "tts-1",
+            "language": "ru",
+        },
     )
     assert resp.status == 200
     payload = await resp.json()
@@ -1762,7 +1770,8 @@ async def test_settings_patch_voice_sentinel_keeps_stored_key(
 
 
 def test_mask_settings_masks_voice_api_key() -> None:
-    assert mask_settings(ProjectSettings(voice_api_key="sk-voice"))[
-        "voice_api_key"
-    ] == "***"
+    assert (
+        mask_settings(ProjectSettings(voice_api_key="sk-voice"))["voice_api_key"]
+        == "***"
+    )
     assert mask_settings(ProjectSettings())["voice_api_key"] == ""

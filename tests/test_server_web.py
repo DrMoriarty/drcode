@@ -613,9 +613,7 @@ async def test_delete_refuses_running_and_not_started_statuses(
     clarification = manager.create("Clarification", "body")
     clarification.status = TaskStatus.AWAITING_CLARIFICATION
     manager.storage.save(clarification)
-    resp = await client.delete(
-        f"/tasks/{clarification.id}", headers=auth_headers()
-    )
+    resp = await client.delete(f"/tasks/{clarification.id}", headers=auth_headers())
     assert resp.status == 409
 
     active = manager.create("Active", "body")
@@ -653,9 +651,7 @@ async def test_delete_completed_with_open_review_is_refused(
     # The task survives.
     assert manager.get(task.id) is task
     # The header payload carries the gate input for the webui's button.
-    header = await client.get(
-        f"/tasks/{task.id}/header", headers=auth_headers()
-    )
+    header = await client.get(f"/tasks/{task.id}/header", headers=auth_headers())
     assert (await header.json())["review_pending"] is True
 
     # After the verdict lands (review_pending cleared) deletion works.

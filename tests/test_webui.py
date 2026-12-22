@@ -9856,8 +9856,18 @@ async def test_settings_screen_opens_and_renders_all_groups(tmp_path: Path) -> N
     for path in ("/goals", "/principles"):
         assert not calls_to(dom, "GET", f"^{re.escape(path)}$")
     for group in (
-        "tasks", "git", "limits", "subagents", "context", "skills",
-        "github", "notify", "voice", "models-roles", "providers", "chains",
+        "tasks",
+        "git",
+        "limits",
+        "subagents",
+        "context",
+        "skills",
+        "github",
+        "notify",
+        "voice",
+        "models-roles",
+        "providers",
+        "chains",
     ):
         if group == "tasks":
             assert s["tabs"][group]["btn"] == "active"
@@ -13296,9 +13306,7 @@ async def test_stats_modal_tokens_tab_renders_usage_and_agents(
     ]
     # The frozen-cost averages by agent under their own heading.
     heading = body[1]
-    assert heading["text"] == (
-        "Average session cost by agent (prices at request time)"
-    )
+    assert heading["text"] == ("Average session cost by agent (prices at request time)")
     agents = body[2]
     agent_rows = agents["children"][1]["children"]
     assert [c["text"] for c in agent_rows[0]["children"]] == [

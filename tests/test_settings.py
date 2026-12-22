@@ -848,6 +848,81 @@ async def test_project_environment_footer_button_column(
         )
 
 
+# -- resolver_autostart ---------------------------------------------------------
+
+
+def test_resolver_autostart_default_false() -> None:
+    """The autostart checkbox is OFF by default: every AUTOMATIC resolver
+    trigger stays a silent no-op until the user opts in (the manual
+    A / a path is never gated, so the human path always works)."""
+    assert ProjectSettings().resolver_autostart is False
+
+
+def test_store_resolver_autostart_roundtrip(project_root: Path) -> None:
+    store = ProjectSettingsStore(project_root)
+    store.save(ProjectSettings(resolver_autostart=True))
+    assert store.load().resolver_autostart is True
+    store.save(ProjectSettings(resolver_autostart=False))
+    assert store.load().resolver_autostart is False
+
+
+def test_store_resolver_autostart_missing_key_defaults_false(
+    project_root: Path,
+) -> None:
+    """An old settings.json without the key degrades to the default
+    (principle 0c5910b6), not to an error."""
+    store = _write_raw_settings(project_root, {"max_dev_rounds": 5})
+    loaded = store.load()
+    assert loaded.max_dev_rounds == 5
+    assert loaded.resolver_autostart is False
+
+
+def test_resolver_autostart_survives_copy_task_settings() -> None:
+    """The Agent-runtime dialog applies its draft through the shared
+    field-by-field merge — the new flag must be among the copied fields
+    or Apply would silently drop it."""
+    from drcode.tui.task_settings_dialog import copy_task_settings
+
+    dst = ProjectSettings()
+    src = ProjectSettings(resolver_autostart=True)
+    copy_task_settings(dst, src)
+    assert dst.resolver_autostart is True
+    dst = ProjectSettings(resolver_autostart=True)
+    copy_task_settings(dst, ProjectSettings())
+    assert dst.resolver_autostart is False
+
+
+async def test_resolver_autostart_toggle_in_agent_runtime_dialog(
+    project_root: Path,
+) -> None:
+    """The Agent-runtime dialog carries the ts-resolver-autostart toggle
+    right after the Verification one: it reflects the settings value and
+    Apply persists the flipped value through copy_task_settings."""
+    from textual.widgets import Button, RadioButton
+
+    from drcode.tui.app import DrCodeApp
+    from drcode.tui.task_settings_dialog import AgentRuntimeDialog
+
+    app = DrCodeApp(project_root)
+    async with app.run_test() as pilot:
+        await pilot.press("escape")  # skip the first-start setup dialog
+        await pilot.pause()
+        app.action_open_agent_runtime()
+        await pilot.pause()
+        dialog = app.screen
+        assert isinstance(dialog, AgentRuntimeDialog)
+        toggle = dialog.query_one("#ts-resolver-autostart", RadioButton)
+        assert toggle.value is False
+        toggle.value = True
+        await pilot.pause()
+        assert dialog._draft.resolver_autostart is True
+        assert dialog._original.resolver_autostart is False
+        dialog.query_one("#ts-apply", Button).press()
+        await pilot.pause()
+        assert app.settings.resolver_autostart is True
+        assert ProjectSettingsStore(project_root).load().resolver_autostart is True
+
+
 # -- local_network_allow ------------------------------------------------------
 
 

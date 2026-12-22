@@ -66,7 +66,12 @@ def isolated(project_root: Path) -> Path:
     _git(project_root, "add", "-A")
     _git(project_root, "commit", "-q", "-m", "init")
     ProjectSettingsStore(project_root).save(
-        ProjectSettings(task_isolation=TaskIsolation.WORKTREE)
+        ProjectSettings(
+            task_isolation=TaskIsolation.WORKTREE,
+            # These tests exercise the AUTOMATIC resolver triggers, which
+            # the resolver_autostart setting (default off) gates.
+            resolver_autostart=True,
+        )
     )
     return project_root
 

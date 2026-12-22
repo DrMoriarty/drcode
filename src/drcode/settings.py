@@ -876,6 +876,17 @@ class ProjectSettings(BaseModel):
     # report becomes a draft too, which does not disturb the loop itself
     # (the failed task has already completed by then).
     agent_creates_drafts: bool = False
+    # Automatic conflict-resolver autostart: when on, the three automatic
+    # triggers of a resolver round behave as before — the startup scan of
+    # the unmerged-work tracking, the hook-merge failure marker and the
+    # re-stamped `hook_merge_failed` at the audit (all funneled through
+    # `PipelineResolverLayer._maybe_start_resolver`). OFF (the default)
+    # makes every AUTOMATIC trigger a silent no-op: a parked conflict
+    # waits for the human path (the ConflictScreen's `A` key / the
+    # unmerged list's `a` — `launch_resolver` is never gated by this
+    # flag). The manual path lives in `_resolver_start_refusal`, which
+    # this setting deliberately does not touch.
+    resolver_autostart: bool = False
     # Agent-generated task titles: when on, the FIRST activation of a task
     # asks the model serving the task (the same role config the run itself
     # uses) to write a short title from the task's description — before the

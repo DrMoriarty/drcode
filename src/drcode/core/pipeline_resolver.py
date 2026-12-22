@@ -372,7 +372,13 @@ class PipelineResolverLayer(CoreState):
         for one (see `_resolver_start_refusal`). Triggered from the
         hook-merge failure marker and the startup scan; silently does
         nothing otherwise (a conflict without a model is business as
-        usual — the human path)."""
+        usual — the human path). The `resolver_autostart` project setting
+        gates this AUTOMATIC path only: off (the default) makes every
+        auto-trigger a silent no-op, while the manual `launch_resolver`
+        (the `A`/`a` keys) stays available — its guard,
+        `_resolver_start_refusal`, deliberately never reads the flag."""
+        if not self.settings.resolver_autostart:
+            return
         if self._resolver_start_refusal(task_id) is None:
             self.run_resolver(task_id)
 

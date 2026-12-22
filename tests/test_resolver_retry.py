@@ -73,7 +73,12 @@ def isolated(project_root: Path) -> Path:
     _git(project_root, "add", "-A")
     _git(project_root, "commit", "-q", "-m", "init")
     ProjectSettingsStore(project_root).save(
-        ProjectSettings(task_isolation=TaskIsolation.WORKTREE)
+        ProjectSettings(
+            task_isolation=TaskIsolation.WORKTREE,
+            # These tests exercise the AUTOMATIC resolver triggers, which
+            # the resolver_autostart setting (default off) gates.
+            resolver_autostart=True,
+        )
     )
     return project_root
 
@@ -98,6 +103,55 @@ def conflicted_task(isolated: Path) -> Any:
     _git(isolated, "add", "-A")
     _git(isolated, "commit", "-q", "-m", "base work")
     return task
+
+
+# -- the resolver_autostart gate (the Agent-runtime checkbox) --------------------
+
+
+async def test_resolver_autostart_gate(
+    isolated: Path,
+    conflicted_task: Any,
+    configured_env: None,
+) -> None:
+    """`resolver_autostart` (the Agent-runtime checkbox, default OFF)
+    gates ONLY the automatic triggers (`_maybe_start_resolver` — the
+    startup scan, the hook-merge failure marker, the re-stamped audit):
+    off, the call is a silent no-op; the MANUAL `launch_resolver`
+    (the ConflictScreen's `A` / the unmerged list's `a`) starts the round
+    regardless. On, the autotrigger behaves as before."""
+    task = conflicted_task
+    app = DrCodeApp(isolated)
+
+    async def _noop() -> None:
+        return None
+
+    app._unmerged_work_startup_scan = _noop  # type: ignore[method-assign]
+    app._poll_git_indicator = _noop  # type: ignore[method-assign]
+    app._poll_pending_installs = _noop  # type: ignore[method-assign]
+    app.run_agent = lambda task_id: None  # type: ignore[method-assign]
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        started: list[str] = []
+        app.run_resolver = lambda task_id: started.append(task_id)  # type: ignore[method-assign]
+
+        # OFF (the checkbox default): the automatic trigger is a silent
+        # no-op — the fixture enables the flag, so turn it off first.
+        app.settings.resolver_autostart = False
+        app._maybe_start_resolver(task.id)
+        await pilot.pause()
+        assert started == []
+
+        # …while the manual path is never gated by the flag.
+        assert app.launch_resolver(task.id) is True
+        await pilot.pause()
+        assert started == [task.id]
+
+        # ON: the autotrigger works as before.
+        app.settings.resolver_autostart = True
+        app._maybe_start_resolver(task.id)
+        await pilot.pause()
+        assert started == [task.id, task.id]
 
 
 async def test_retry_survives_stale_needs_human(

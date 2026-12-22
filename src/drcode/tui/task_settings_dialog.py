@@ -152,6 +152,7 @@ def copy_task_settings(dst: ProjectSettings, src: ProjectSettings) -> None:
     dst.web_fetch_block_hosts = list(src.web_fetch_block_hosts)
     dst.local_network_allow = list(src.local_network_allow)
     dst.agent_creates_drafts = src.agent_creates_drafts
+    dst.resolver_autostart = src.resolver_autostart
     dst.generate_task_titles = src.generate_task_titles
     dst.task_sizer = src.task_sizer
     dst.eviction_hint = src.eviction_hint
@@ -1309,6 +1310,14 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
                         value=d.verification is Verification.TESTER,
                         toggle_id="ts-verification",
                     )
+                    yield ToggleRow(
+                        "Resolver autostart — a parked merge conflict is "
+                        "handed to the automatic conflict resolver "
+                        "(startup scan, failed hook merge); off: conflicts "
+                        "wait for the manual A / a key",
+                        value=d.resolver_autostart,
+                        toggle_id="ts-resolver-autostart",
+                    )
                     yield Label("Max development rounds", classes="ts-label ts-gap")
                     yield Select(
                         [(dev_rounds_label(n), n) for n in DEV_ROUNDS_OPTIONS],
@@ -1446,6 +1455,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         self._set_select("#ts-web-fetch-mode", d.web_fetch_mode)
         self._set_toggle("#ts-code-index-mode", d.code_index_mode is CodeIndexMode.ON)
         self._set_toggle("#ts-verification", d.verification is Verification.TESTER)
+        self._set_toggle("#ts-resolver-autostart", d.resolver_autostart)
         self._set_select("#ts-dev-rounds", d.max_dev_rounds)
         self._set_select("#ts-nudge", d.stall_nudge)
         self._set_select("#ts-esc-abort", d.esc_abort)
@@ -1477,6 +1487,7 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
             "#ts-web-fetch-block": d.web_fetch_block_hosts != o.web_fetch_block_hosts,
             "#ts-local-network-allow": d.local_network_allow != o.local_network_allow,
             "#ts-verification": d.verification is not o.verification,
+            "#ts-resolver-autostart": (d.resolver_autostart != o.resolver_autostart),
             "#ts-dev-rounds": d.max_dev_rounds != o.max_dev_rounds,
             "#ts-nudge": d.stall_nudge is not o.stall_nudge,
             "#ts-esc-abort": d.esc_abort is not o.esc_abort,
@@ -1784,6 +1795,12 @@ class AgentRuntimeDialog(TaskSettingsDialogBase):
         value = Verification.TESTER if event.value else Verification.NONE
         if value is not self._draft.verification:
             self._draft.verification = value
+            self._refresh()
+
+    @on(RadioButton.Changed, "#ts-resolver-autostart")
+    def _resolver_autostart_changed(self, event: RadioButton.Changed) -> None:
+        if event.value != self._draft.resolver_autostart:
+            self._draft.resolver_autostart = event.value
             self._refresh()
 
     @on(Select.Changed, "#ts-dev-rounds")

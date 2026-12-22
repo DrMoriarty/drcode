@@ -37,17 +37,21 @@
  *   GET/POST /goals, PATCH /goals/{id}      — the goals registry
  *   GET /principles, PATCH /principles/{id} — the principles registry
  *
- * The screen is organized as FOUR tabs (project / agents / github /
- * models); the ONE common footer (no per-tab save buttons) saves them:
- * saveAllSettings PATCHes every tab that carries a real draft-vs-base
- * diff and PUTs the models only when the models draft differs —
- * «apply» then stays open, «save» closes the modal. Every field whose
- * draft value differs from its loaded base carries the .set-dirty
- * highlight (one accent frame for text/checkbox/select and the dynamic
- * models-tab inputs; toggled live in the field listeners — returning a
- * value to its original clears the class at once — and recomputed on
- * every render, so a successful apply/save re-seed clears them all
- * naturally).
+ * The screen is organized as TWELVE sidebar groups (tasks / git /
+ * limits / subagents / context / skills / github / notify / voice /
+ * models-roles / providers / chains) — a vertical nav left, the group's
+ * content right; a click is a pure client-side switch (setSettingsTab).
+ * The ONE common footer (no per-group save buttons) saves them:
+ * saveAllSettings PATCHes every PATCH family (project / agents /
+ * github — the groups sharing the draft) that carries a real
+ * draft-vs-base diff and PUTs the models / providers / chains drafts
+ * when they differ — «apply» then stays open, «save» closes the modal.
+ * Every field whose draft value differs from its loaded base carries
+ * the .set-dirty highlight (one accent frame for text/checkbox/select
+ * and the dynamically rendered inputs; toggled live in the field
+ * listeners — returning a value to its original clears the class at
+ * once — and recomputed on every render, so a successful apply/save
+ * re-seed clears them all naturally).
  * The goals registry has NO tab here — editing lives in the standalone
  * goals window (the sidebar's Goals section entries, below);
  * loadGoals serves that window and its WS frames. The principles
@@ -62,25 +66,28 @@
  *
  * Editing model — one draft per surface:
  *
- *   - the three settings tabs share ONE draft seeded from the GET dump
- *     (secrets stay masked in the draft); every input listener writes
- *     back into it, every render fills the fields FROM it, so a
- *     re-render (a frame, a tab switch) never clobbers typing;
+ *   - the project / agents / github PATCH families' groups share ONE
+ *     draft seeded from the GET dump (secrets stay masked in the
+ *     draft); every input listener writes back into it, every render
+ *     fills the fields FROM it, so a re-render (a frame, a group
+ *     switch) never clobbers typing;
  *   - a save diffs the draft against its seed and sends ONLY the
- *     changed fields — the PATCH form of one tab never clobbers the
- *     fields of the other tabs (and a masked secret is NEVER echoed
+ *     changed fields — the PATCH form of one family never clobbers
+ *     the other families' fields (and a masked secret is NEVER echoed
  *     back: "***" in an input is the GET sentinel, not a value);
- *   - the models tab has its own draft (slots as "unset"/"custom"/
+ *   - the models family (the models-roles / providers / chains groups)
+ *     has its own drafts: the slots draft (as "unset"/"custom"/
  *     "named:provider/model" strings + full custom entries with the
- *     masked key) and saves with one PUT carrying every group — the
- *     exact draft shape the TUI dialog applies;
- *   - the models tab also hosts the user-level provider catalog and
- *     the fallback chains (the TUI catalog / chains screens' web
- *     counterparts): the catalog is one draft list saved WHOLESALE by
- *     the common footer, the chains are one draft map (role → ordered
- *     refs) saved in one PUT; check / fetch act on the draft values
- *     without saving; a masked api_key ("***") is echoed back as the
- *     sentinel and the server keeps the stored plaintext key.
+ *     masked key) saves with one PUT carrying every group — the exact
+ *     draft shape the TUI dialog applies; the user-level provider
+ *     catalog is one draft list saved WHOLESALE by the common footer
+ *     (its model lists render into fixed-height scroll containers and
+ *     narrow live under a case-insensitive substring filter — view
+ *     state only, never saved), the chains are one draft map
+ *     (role → ordered refs) saved in one PUT; check / fetch act on the
+ *     draft values without saving; a masked api_key ("***") is echoed
+ *     back as the sentinel and the server keeps the stored plaintext
+ *     key.
  *   - the goal/principle editors are one static block each, seeded on
  *     open (state.settings.goalDraft / prinDraft) and diffed on save.
  *
@@ -100,22 +107,24 @@
  * Structure:
  *   initSettingsState(state)         — the screen's state slice
  *   openSettings / closeSettings     — the routing (state.view = "settings")
- *   setSettingsTab(state, tab)       — the tab switch (pure client-side)
+ *   setSettingsTab(state, group)     — the sidebar group switch (pure
+ *                                      client-side)
  *   loadSettings / loadModels /      — the read surface (one ordinal per
  *   loadGoals / loadPrinciples         resource; loadGoals serves the
  *                                      goals window and loadPrinciples
  *                                      the principles window — not a
  *                                      settings tab)
- *   saveSettingsTab(state, rest, tab, patch?)
+ *   saveSettingsTab(state, rest, family, patch?)
  *                                    — the PATCH (diffed draft → 400s
  *                                      degrade into toasts; a staged
  *                                      patch may be passed by the
  *                                      saveAll chain)
  *   saveAllSettings(state, rest, close)
  *                                    — the common footer's engine
- *                                      (per-tab PATCHes over the real
- *                                      diffs + the conditional models
- *                                      PUT; close=true exits the modal)
+ *                                      (per-family PATCHes over the
+ *                                      real diffs + the conditional
+ *                                      models/providers/chains PUTs;
+ *                                      close=true exits the modal)
  *   modelsDraftDiffers(state)        — the models PUT gate (draft vs base)
  *   saveModels(state, rest)          — the PUT (validated draft)
  *   addSkill / removeSkill           — the skills_enabled editor
@@ -189,86 +198,162 @@
   var CHAIN_ROLES = ["coding", "research", "tester", "compaction", "resolver"];
   var CHAIN_MAX = 3;
 
-  /* The three ProjectSettings tabs: id → draft key (dotted for the
-   * nested git_policy), kind → the value codec. Two-valued enum fields
-   * (task_isolation off/worktree, code_index_mode off/on, task_sizer
-   * off/on) use kind "boolenum" with def.on — the on-side enum string —
-   * rendering as a CHECKBOX: checked ⇔ def.on, unchecked ⇔ the server's
-   * "off"; the draft keeps the server's string shape, so the PATCH body
-   * is the plain enum either way. The project tab mirrors the TUI's
-   * Project-environment dialog, the agents tab the Agent-runtime one
-   * (tui/task_settings_dialog.py); the github/notify tab additionally
-   * hosts the VOICE section (the TUI voice_dialog's web parity — the
-   * audio-API fields, the four announcement toggles, the language and
-   * the check button over the two voice routes above). The models tab,
-   * the skills editor and the goal/principle editors render dynamically
-   * (see the renderers) — they are not part of this table. */
-  var TAB_FIELDS = {
-    project: [
-      { id: "set-completed_retention", key: "completed_retention", kind: "text" },
-      { id: "set-verification", key: "verification", kind: "text" },
-      { id: "set-gp-tester", key: "git_policy.tester", kind: "text" },
-      { id: "set-gp-research", key: "git_policy.research", kind: "text" },
-      { id: "set-task_isolation", key: "task_isolation", kind: "boolenum", on: "worktree" },
-      { id: "set-isolation_start_branch", key: "isolation_start_branch", kind: "text" },
-      { id: "set-parallel_tasks", key: "parallel_tasks", kind: "num" },
-      { id: "set-parallel_testers", key: "parallel_testers", kind: "num" },
-      { id: "set-worktree_removal", key: "worktree_removal", kind: "text" },
-      { id: "set-worktree_snapshot", key: "worktree_snapshot", kind: "text" },
-      { id: "set-keep_awake", key: "keep_awake", kind: "bool" },
-      { id: "set-mcp_enabled", key: "mcp_enabled", kind: "bool" },
-      { id: "set-hard_sandbox", key: "hard_sandbox", kind: "bool" },
-      { id: "set-principles_mode", key: "principles_mode", kind: "text" },
-      { id: "set-agent_creates_drafts", key: "agent_creates_drafts", kind: "bool" },
-      { id: "set-generate_task_titles", key: "generate_task_titles", kind: "bool" },
-      { id: "set-max_dev_rounds", key: "max_dev_rounds", kind: "num" },
-      { id: "set-esc_abort", key: "esc_abort", kind: "text" },
-    ],
-    agents: [
-      { id: "set-subagents_coder", key: "subagents_coder", kind: "num" },
-      { id: "set-subagents_researcher", key: "subagents_researcher", kind: "num" },
-      { id: "set-web_fetch_mode", key: "web_fetch_mode", kind: "text" },
-      { id: "set-web_fetch_allow_hosts", key: "web_fetch_allow_hosts", kind: "hosts" },
-      { id: "set-web_fetch_block_hosts", key: "web_fetch_block_hosts", kind: "hosts" },
-      { id: "set-local_network_allow", key: "local_network_allow", kind: "hosts" },
-      { id: "set-code_index_mode", key: "code_index_mode", kind: "boolenum", on: "on" },
-      { id: "set-eviction_hint", key: "eviction_hint", kind: "bool" },
-      { id: "set-auto_context_unloading", key: "auto_context_unloading", kind: "bool" },
-      { id: "set-todo_tail", key: "todo_tail", kind: "bool" },
-      { id: "set-background_compaction", key: "background_compaction", kind: "bool" },
-      { id: "set-thinking_keep_recent_turns", key: "thinking_keep_recent_turns", kind: "num" },
-      { id: "set-compaction_resume_min_tokens", key: "compaction_resume_min_tokens", kind: "num" },
-      { id: "set-stall_nudge", key: "stall_nudge", kind: "text" },
-      { id: "set-tool_batch_limit", key: "tool_batch_limit", kind: "num" },
-      { id: "set-task_sizer", key: "task_sizer", kind: "boolenum", on: "on" },
-      { id: "set-redact_secrets_on_completion", key: "redact_secrets_on_completion", kind: "bool" },
-    ],
-    github: [
-      { id: "set-github_enabled", key: "github_enabled", kind: "bool" },
-      { id: "set-github_token", key: "github_token", kind: "secret" },
-      { id: "set-github_repo", key: "github_repo", kind: "text" },
-      { id: "set-github_sync_interval", key: "github_sync_interval", kind: "text" },
-      { id: "set-notifications_enabled", key: "notifications_enabled", kind: "bool" },
-      { id: "set-ntfy_topic", key: "ntfy_topic", kind: "text" },
-      // the voice section (the TUI voice_dialog's web parity): the
-      // audio-API connection + models, the four announcement toggles,
-      // the language ("" = auto). The key is a masked secret — the
-      // same sentinel discipline as github_token.
-      { id: "set-voice_api_url", key: "voice_api_url", kind: "text" },
-      { id: "set-voice_api_key", key: "voice_api_key", kind: "secret" },
-      { id: "set-voice_asr_model", key: "voice_asr_model", kind: "text" },
-      { id: "set-voice_tts_model", key: "voice_tts_model", kind: "text" },
-      { id: "set-voice_tts_voice", key: "voice_tts_voice", kind: "text" },
-      { id: "set-voice_tts_completed", key: "voice_tts_completed", kind: "bool" },
-      { id: "set-voice_tts_tester_failed", key: "voice_tts_tester_failed", kind: "bool" },
-      { id: "set-voice_tts_queue_empty", key: "voice_tts_queue_empty", kind: "bool" },
-      { id: "set-voice_tts_clarification", key: "voice_tts_clarification", kind: "bool" },
-      { id: "set-voice_language", key: "voice_language", kind: "text" },
-    ],
+  /* The settings screen's GROUP table: the sidebar's twelve groups,
+   * each a { title, family, fields } triple. `family` names the draft
+   * family the group's fields edit — the PATCH surface of
+   * saveAllSettings (project/agents/github families share the one
+   * GET /settings dump draft; the "models" family has no static
+   * fields, its three groups render dynamically over the models /
+   * providers / chains drafts). The three project-family groups mirror
+   * the TUI's Project-environment dialog, subagents/context the
+   * Agent-runtime one (tui/task_settings_dialog.py); the github /
+   * notify / voice groups carry the VOICE section (the TUI
+   * voice_dialog's web parity — the audio-API fields, the four
+   * announcement toggles, the language and the check button over the
+   * two voice routes above); the models-roles / providers / chains
+   * groups are the exact web mirror of the three TUI model windows
+   * (ProjectModelSettingsDialog / ModelCatalogScreen /
+   * AgentChainsScreen). The skills editor, the model slots and the
+   * catalogs render dynamically (see the renderers) — they are not
+   * part of this table. */
+  var GROUPS = {
+    tasks: {
+      title: "Выполнение задач",
+      family: "project",
+      fields: [
+        { id: "set-completed_retention", key: "completed_retention", kind: "text" },
+        { id: "set-verification", key: "verification", kind: "text" },
+        { id: "set-max_dev_rounds", key: "max_dev_rounds", kind: "num" },
+        { id: "set-agent_creates_drafts", key: "agent_creates_drafts", kind: "bool" },
+        { id: "set-generate_task_titles", key: "generate_task_titles", kind: "bool" },
+        { id: "set-esc_abort", key: "esc_abort", kind: "text" },
+      ],
+    },
+    git: {
+      title: "Git и репозиторий",
+      family: "project",
+      fields: [
+        { id: "set-gp-tester", key: "git_policy.tester", kind: "text" },
+        { id: "set-gp-research", key: "git_policy.research", kind: "text" },
+        { id: "set-task_isolation", key: "task_isolation", kind: "boolenum", on: "worktree" },
+        { id: "set-isolation_start_branch", key: "isolation_start_branch", kind: "text" },
+        { id: "set-worktree_removal", key: "worktree_removal", kind: "text" },
+        { id: "set-worktree_snapshot", key: "worktree_snapshot", kind: "text" },
+      ],
+    },
+    limits: {
+      title: "Ограничения и среда",
+      family: "project",
+      fields: [
+        { id: "set-parallel_tasks", key: "parallel_tasks", kind: "num" },
+        { id: "set-parallel_testers", key: "parallel_testers", kind: "num" },
+        { id: "set-keep_awake", key: "keep_awake", kind: "bool" },
+        { id: "set-mcp_enabled", key: "mcp_enabled", kind: "bool" },
+        { id: "set-hard_sandbox", key: "hard_sandbox", kind: "bool" },
+        { id: "set-principles_mode", key: "principles_mode", kind: "text" },
+      ],
+    },
+    subagents: {
+      title: "Субагенты",
+      family: "agents",
+      fields: [
+        { id: "set-subagents_coder", key: "subagents_coder", kind: "num" },
+        { id: "set-subagents_researcher", key: "subagents_researcher", kind: "num" },
+        { id: "set-task_sizer", key: "task_sizer", kind: "boolenum", on: "on" },
+      ],
+    },
+    context: {
+      title: "Контекст и инструменты",
+      family: "agents",
+      fields: [
+        { id: "set-code_index_mode", key: "code_index_mode", kind: "boolenum", on: "on" },
+        { id: "set-eviction_hint", key: "eviction_hint", kind: "bool" },
+        { id: "set-auto_context_unloading", key: "auto_context_unloading", kind: "bool" },
+        { id: "set-todo_tail", key: "todo_tail", kind: "bool" },
+        { id: "set-background_compaction", key: "background_compaction", kind: "bool" },
+        { id: "set-thinking_keep_recent_turns", key: "thinking_keep_recent_turns", kind: "num" },
+        { id: "set-compaction_resume_min_tokens", key: "compaction_resume_min_tokens", kind: "num" },
+        { id: "set-stall_nudge", key: "stall_nudge", kind: "text" },
+        { id: "set-tool_batch_limit", key: "tool_batch_limit", kind: "num" },
+        { id: "set-redact_secrets_on_completion", key: "redact_secrets_on_completion", kind: "bool" },
+        // the web-fetch cage (a tool's network gating — "инструменты"):
+        // the mode, the allow/block host lists and the local-network
+        // exception (comma text ⇄ arrays)
+        { id: "set-web_fetch_mode", key: "web_fetch_mode", kind: "text" },
+        { id: "set-web_fetch_allow_hosts", key: "web_fetch_allow_hosts", kind: "hosts" },
+        { id: "set-web_fetch_block_hosts", key: "web_fetch_block_hosts", kind: "hosts" },
+        { id: "set-local_network_allow", key: "local_network_allow", kind: "hosts" },
+      ],
+    },
+    skills: { title: "Skills", family: "agents", fields: [] },
+    github: {
+      title: "GitHub",
+      family: "github",
+      fields: [
+        { id: "set-github_enabled", key: "github_enabled", kind: "bool" },
+        { id: "set-github_token", key: "github_token", kind: "secret" },
+        { id: "set-github_repo", key: "github_repo", kind: "text" },
+        { id: "set-github_sync_interval", key: "github_sync_interval", kind: "text" },
+      ],
+    },
+    notify: {
+      title: "Уведомления",
+      family: "github",
+      fields: [
+        { id: "set-notifications_enabled", key: "notifications_enabled", kind: "bool" },
+        { id: "set-ntfy_topic", key: "ntfy_topic", kind: "text" },
+      ],
+    },
+    voice: {
+      title: "Голос",
+      family: "github",
+      fields: [
+        { id: "set-voice_api_url", key: "voice_api_url", kind: "text" },
+        { id: "set-voice_api_key", key: "voice_api_key", kind: "secret" },
+        { id: "set-voice_asr_model", key: "voice_asr_model", kind: "text" },
+        { id: "set-voice_tts_model", key: "voice_tts_model", kind: "text" },
+        { id: "set-voice_tts_voice", key: "voice_tts_voice", kind: "text" },
+        { id: "set-voice_tts_completed", key: "voice_tts_completed", kind: "bool" },
+        { id: "set-voice_tts_tester_failed", key: "voice_tts_tester_failed", kind: "bool" },
+        { id: "set-voice_tts_queue_empty", key: "voice_tts_queue_empty", kind: "bool" },
+        { id: "set-voice_tts_clarification", key: "voice_tts_clarification", kind: "bool" },
+        { id: "set-voice_language", key: "voice_language", kind: "text" },
+      ],
+    },
+    "models-roles": { title: "Модели по ролям", family: "models", fields: [] },
+    providers: { title: "Провайдеры", family: "models", fields: [] },
+    chains: { title: "Fallback-цепочки", family: "models", fields: [] },
   };
 
+  /* The sidebar order (Object key order is the definition order —
+   * pinned here for clarity). */
+  var GROUP_IDS = [
+    "tasks", "git", "limits", "subagents", "context", "skills",
+    "github", "notify", "voice", "models-roles", "providers", "chains",
+  ];
+
+  /* The PATCH families of saveAllSettings (the "models" family saves
+   * through the conditional PUTs, not a PATCH). */
+  var PATCH_FAMILIES = ["project", "agents", "github"];
+
+  function groupFields(group) {
+    return (GROUPS[group] || {}).fields || [];
+  }
+
+  function familyDefs(family) {
+    /* Every static field def of one PATCH family: the groups sharing
+     * the family's draft, concatenated in sidebar order. */
+    var out = [];
+    GROUP_IDS.forEach(function (g) {
+      if ((GROUPS[g].family) === family) {
+        out = out.concat(GROUPS[g].fields);
+      }
+    });
+    return out;
+  }
+
   function allDefs() {
-    return TAB_FIELDS.project.concat(TAB_FIELDS.agents, TAB_FIELDS.github);
+    return familyDefs("project").concat(familyDefs("agents"), familyDefs("github"));
   }
 
   function draftGet(src, def) {
@@ -359,7 +444,7 @@
   }
 
   function fieldChanged(state, def) {
-    /* The static TAB_FIELDS comparison: draft vs base through the
+    /* The static GROUPS comparison: draft vs base through the
      * same canon the PATCH diff uses; a masked secret never counts as
      * changed ("***" is the GET sentinel, not a value). */
     var s = state.settings;
@@ -438,7 +523,8 @@
   function initSettingsState(state) {
     if (state.settings) { return state; }
     state.settings = {
-      tab: "project",
+      tab: "tasks",          // the active sidebar group
+      provFilter: "",        // the providers group's model-id filter
       loaded: false,
       settings: null,        // the masked ProjectSettings dump
       models: null,          // the GET /settings/models projection
@@ -623,9 +709,9 @@
     }
   }
 
-  // -- the settings PATCH (the three ProjectSettings tabs) ---------------------------
+  // -- the settings PATCH (the three ProjectSettings families) ------------------------
 
-  function buildPatch(state, tab) {
+  function buildPatch(state, family) {
     /* Diff the draft against its seed → the partial PATCH body. The
      * git_policy sub-fields always travel TOGETHER (the server's whole-
      * model merge replaces the nested object) and only when either
@@ -636,7 +722,7 @@
     var patch = {};
     var gp = null;
     var gpChanged = false;
-    TAB_FIELDS[tab].forEach(function (def) {
+    familyDefs(family).forEach(function (def) {
       var value = draftGet(s.draft, def);
       if (def.kind === "secret" && value === SECRET_MASK) { return; }
       var dotted = def.key.indexOf("git_policy.") === 0;
@@ -650,7 +736,7 @@
       }
     });
     if (gpChanged && gp) { patch.git_policy = gp; }
-    if (tab === "agents" && !eq(s.skills, s.skillsBase)) {
+    if (family === "agents" && !eq(s.skills, s.skillsBase)) {
       patch.skills_enabled = copy(s.skills);
     }
     return patch;
@@ -674,19 +760,20 @@
   }
 
   async function saveAllSettings(state, rest, close) {
-    /* The common footer's engine: PATCH /settings for every project
-     * tab that carries a REAL draft-vs-base diff (an unchanged tab
-     * sends nothing) + PUT /settings/models only when the models
-     * draft differs from its base — then either stays open (apply)
-     * or closes the modal (save). Every patch is staged UP FRONT:
-     * each saveSettingsTab re-seeds the drafts from the server dump,
-     * which would otherwise wipe the edits staged for the tabs saved
-     * later. A failed save aborts the rest (the error toast is
-     * already up) and keeps the modal open either way. */
+    /* The common footer's engine: PATCH /settings for every PATCH
+     * family whose groups carry a REAL draft-vs-base diff (an
+     * unchanged family sends nothing) + the models / providers /
+     * chains PUTs only when their drafts differ from their bases —
+     * then either stays open (apply) or closes the modal (save). Every
+     * patch is staged UP FRONT: each saveSettingsTab re-seeds the
+     * drafts from the server dump, which would otherwise wipe the
+     * edits staged for the families saved later. A failed save aborts
+     * the rest (the error toast is already up) and keeps the modal
+     * open either way. */
     var s = state.settings;
     if (!rest || !s || !s.draft) { return; }
-    var staged = ["project", "agents", "github"].map(function (tab) {
-      return { tab: tab, patch: buildPatch(state, tab) };
+    var staged = PATCH_FAMILIES.map(function (family) {
+      return { family: family, patch: buildPatch(state, family) };
     });
     var putModels = modelsDraftDiffers(state);
     var putProviders = providersDraftDiffers(state);
@@ -694,7 +781,7 @@
     for (var i = 0; i < staged.length; i++) {
       var item = staged[i];
       if (!Object.keys(item.patch).length) { continue; }
-      var dump = await saveSettingsTab(state, rest, item.tab, item.patch);
+      var dump = await saveSettingsTab(state, rest, item.family, item.patch);
       if (!dump) { return; }
     }
     if (putModels && !(await saveModels(state, rest))) { return; }
@@ -703,11 +790,11 @@
     if (close) { closeSettings(state); }
   }
 
-  async function saveSettingsTab(state, rest, tab, patch) {
-    if (!rest || !TAB_FIELDS[tab]) { return null; }
+  async function saveSettingsTab(state, rest, family, patch) {
+    if (!rest || PATCH_FAMILIES.indexOf(family) < 0) { return null; }
     if (!state.settings.draft) { return null; }
-    patch = patch || buildPatch(state, tab);
-    var key = "settings-save:" + tab;
+    patch = patch || buildPatch(state, family);
+    var key = "settings-save:" + family;
     if (!opClaim(state, key)) { return null; }
     try {
       var dump = await rest("PATCH", "/settings", patch);
@@ -715,7 +802,7 @@
         state.settings.settings = dump;
         seedSettingsDrafts(state, dump);
       }
-      toast(state, "information", "settings saved", tab);
+      toast(state, "information", "settings saved", family);
       state.dom.renderSettings(state);
       return dump;
     } catch (e) {
@@ -1638,7 +1725,8 @@
   function settingsDom() {
     var panelEl = document.getElementById("settings-panel");
     var titleEl = document.getElementById("settings-title");
-    var tabIds = ["project", "agents", "github", "models"];
+    var groupIds = GROUP_IDS;
+    var provFilterEl = document.getElementById("settings-prov-filter");
     var skillsEl = document.getElementById("settings-skills");
     var modelRolesEl = document.getElementById("settings-model-roles");
     var roleMapsEl = document.getElementById("settings-role-maps");
@@ -1664,8 +1752,8 @@
 
     function fillStatic(state) {
       var s = state.settings;
-      tabIds.forEach(function (tab) {
-        (TAB_FIELDS[tab] || []).forEach(function (def) {
+      GROUP_IDS.forEach(function (group) {
+        groupFields(group).forEach(function (def) {
           var node = document.getElementById(def.id);
           if (!node || !s.draft) { return; }
           var v = draftGet(s.draft, def);
@@ -1999,6 +2087,11 @@
       if (!s.pDraft.length) {
         provEl.appendChild(el("li", "muted", "(no providers yet)"));
       }
+      // The case-insensitive substring filter over the model ids (the
+      // TUI #mc-model-filter parity): empty → every row, non-empty →
+      // only the matching ones (the original mi indices survive, so
+      // the delete/add ops stay correct on the filtered view).
+      var filter = (s.provFilter || "").toLowerCase();
       s.pDraft.forEach(function (p, pi) {
         var li = el("li", "prov-row");
         var head = el("div", "prov-head");
@@ -2042,7 +2135,12 @@
         head.appendChild(delBtn);
         li.appendChild(head);
         var modelsUl = el("ul", "prov-models");
+        var shown = 0;
         (p.models || []).forEach(function (m, mi) {
+          if (filter && String(m.id || "").toLowerCase().indexOf(filter) < 0) {
+            return;
+          }
+          shown += 1;
           var mrow = el("li", "prov-model-row");
           var idInp = el("input", "prov-model-id");
           idInp.id = "prov-" + pi + "-model-" + mi + "-id";
@@ -2100,6 +2198,10 @@
           mrow.appendChild(mDel);
           modelsUl.appendChild(mrow);
         });
+        if (filter && (p.models || []).length && !shown) {
+          modelsUl.appendChild(el("li", "muted",
+            "(no models match \u00ab" + filter + "\u00bb)"));
+        }
         li.appendChild(modelsUl);
         var addRow = el("div", "dep-add-row");
         var newModel = el("input", "prov-new-model");
@@ -2166,13 +2268,13 @@
       var open = state.view === "settings";
       panelEl.hidden = !open;
       if (titleEl) { titleEl.textContent = "settings"; }
-      tabIds.forEach(function (tab) {
-        var btn = document.getElementById("tab-" + tab);
+      groupIds.forEach(function (group) {
+        var btn = document.getElementById("tab-" + group);
         if (btn) {
-          btn.className = tab === state.settings.tab ? "active" : "";
+          btn.className = group === state.settings.tab ? "active" : "";
         }
-        var pane = document.getElementById("settings-tab-" + tab);
-        if (pane) { pane.hidden = !open || tab !== state.settings.tab; }
+        var pane = document.getElementById("settings-tab-" + group);
+        if (pane) { pane.hidden = !open || group !== state.settings.tab; }
       });
       fillStatic(state);
       renderSkills(state);
@@ -2258,10 +2360,9 @@
     }
 
     // Tab buttons + the panel head.
-    ["project", "agents", "github", "models"]
-      .forEach(function (tab) {
-        staticBtn("tab-" + tab, function () { setSettingsTab(state, tab); });
-      });
+    GROUP_IDS.forEach(function (group) {
+      staticBtn("tab-" + group, function () { setSettingsTab(state, group); });
+    });
     staticBtn("settings-close", function () { closeSettings(state); });
     // The modal backdrop click closes too (the ctx-modal discipline):
     // the backdrop sits behind the modal box, so any click on it is a
@@ -2272,8 +2373,8 @@
         closeSettings(state);
       });
     }
-    // The ONE common footer: «apply» persists every changed tab and
-    // stays open, «save» persists the same and closes the modal.
+    // The ONE common footer: «apply» persists every changed family
+    // and stays open, «save» persists the same and closes the modal.
     staticBtn("settings-apply", function () {
       saveAllSettings(state, rest, false);
     });
@@ -2300,6 +2401,20 @@
         nameEl.value = "";
       }
     });
+
+    // The providers group's model filter (the TUI #mc-model-filter
+    // parity): a case-insensitive substring over every provider's
+    // model ids, applied per keystroke by a re-render. Pure VIEW
+    // state — it lives outside every draft and never travels in a
+    // request body; the input is static markup, so a re-render never
+    // clobbers the typing focus.
+    var provFilterNode = document.getElementById("settings-prov-filter");
+    if (provFilterNode) {
+      provFilterNode.addEventListener("input", function () {
+        s.provFilter = String(provFilterNode.value || "").toLowerCase();
+        state.dom.renderSettings(state);
+      });
+    }
 
     // The voice section's check button (the draft values are probed,
     // no save — the TUI dialog's Check parity).

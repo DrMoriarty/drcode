@@ -2446,14 +2446,17 @@ body.drc-strip-live #app {
 
 /* A MODAL over the run view (the ctx-modal discipline: the shared fixed
  * layer above + .modal-backdrop / .modal-box chrome; the `hidden`
- * attribute is the single show/hide switch). The box HUGS the content:
- * its width is the panes' 34rem form width + the shared .modal-box
- * 2rem horizontal padding — a wider box left a ~12rem dead column
- * right of the panes (the footer stretched there, the forms did not). */
+ * attribute is the single show/hide switch). The box is a FIXED-HEIGHT
+ * two-column layout: the group sidebar left + the main part right —
+ * the MAIN part is the only scroll container, so the head, the sidebar
+ * and the footer stay put while long forms scroll (the sidebar scrolls
+ * independently when a short viewport overflows IT). */
 .settings-box {
-  width: min(36rem, 94vw);
-  max-height: 85vh;
-  overflow-y: auto;
+  width: min(64rem, 94vw);
+  height: min(90vh, 52rem);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 #settings-head {
@@ -2512,44 +2515,70 @@ body.drc-strip-live #app {
 
 #deps-toggle svg { display: block; }
 
-#settings-tabs {
+/* The body splits into the vertical group sidebar (left) and the
+ * scrolling main part (right); `min-height: 0` lets both shrink under
+ * the box's fixed height instead of overflowing it. */
+#settings-body {
+  flex: 1 1 auto;
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-  margin-bottom: 0.7rem;
+  min-height: 0;
 }
 
-#settings-tabs button {
+/* The TWELVE-GROUP sidebar: one nav button per group, the active one
+ * accented; own overflow scroll (a short viewport never hides an
+ * entry). */
+#settings-sidebar {
+  flex: 0 0 11rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  padding-right: 0.5rem;
+}
+
+#settings-sidebar button {
   background: transparent;
   color: var(--muted);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: 4px;
   font: inherit;
-  font-size: 0.74rem;
-  padding: 0.15rem 0.6rem;
+  font-size: 0.76rem;
+  text-align: left;
+  padding: 0.25rem 0.55rem;
   cursor: pointer;
 }
 
-#settings-tabs button:hover { color: var(--text); }
-#settings-tabs button.active {
+#settings-sidebar button:hover { color: var(--text); }
+#settings-sidebar button.active {
   color: var(--accent);
   border-color: var(--accent);
+}
+
+/* The main part: the ONLY scroll container of the modal — the panes
+ * (and their long forms) scroll here while the sidebar, the head and
+ * the footer stay visible. */
+#settings-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-y: auto;
+  padding-left: 0.9rem;
 }
 
 .settings-pane[hidden] { display: none; }
 .set-editor[hidden] { display: none; }
 
-/* The ONE common footer of the settings modal (the per-tab save
- * buttons are gone): sticky to the modal-box bottom edge, so the
- * save/apply pair stays reachable while long forms scroll. The
- * primary «save» (persists + closes) sits right of «apply». */
+/* The ONE common footer of the settings modal (the per-group save
+ * buttons are gone): a FIXED grid row under the two-column body — the
+ * save/apply pair is reachable at every scroll position (the main
+ * part scrolls, the footer never moves). The primary «save» (persists
+ * + closes) sits right of «apply». */
 #settings-footer {
-  position: sticky;
-  bottom: -0.8rem; /* cancel the box's own bottom padding */
+  flex: none;
   display: flex;
   justify-content: flex-end;
   gap: 0.5rem;
-  margin-top: 0.8rem;
+  margin-top: 0.6rem;
   padding: 0.5rem 0 0.3rem;
   border-top: 1px solid var(--border);
   background: var(--panel, var(--bg));
@@ -2570,14 +2599,15 @@ body.drc-strip-live #app {
 #settings-save { color: var(--accent); border-color: var(--accent); }
 #settings-save:hover { color: var(--accent); border-color: var(--accent); }
 
-/* The panes fill the box's content area edge to edge — no own
- * max-width cap: the box width above is already the form width
- * (34rem + the modal-box padding), so tabs, panes and the sticky
- * footer share the same left/right edges. */
+/* The panes fill the main part's width edge to edge — no own max-width
+ * cap: the main column is already sized by the box (64rem minus the
+ * sidebar), so the sidebar's active state, the panes and the footer
+ * read as one layout. */
 .settings-pane {
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
+  padding-bottom: 0.5rem;
 }
 
 .set-row {
@@ -2790,6 +2820,10 @@ body.drc-strip-live #app {
 .prov-model-eff,
 .prov-model-fav { flex: 0 1 6.5rem; }
 
+/* The per-provider model list: a FIXED-HEIGHT scroll container (the
+ * TUI catalog's fixed dialog table parity) — a provider with hundreds
+ * of models scrolls INSIDE its own box instead of growing the page.
+ * The substring filter narrows the rows client-side. */
 .prov-models {
   list-style: none;
   margin: 0;
@@ -2797,6 +2831,8 @@ body.drc-strip-live #app {
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
+  max-height: 16rem;
+  overflow-y: auto;
 }
 
 .chain-row {

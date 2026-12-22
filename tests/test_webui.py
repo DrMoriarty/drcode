@@ -360,18 +360,26 @@ async def test_style_css_served(client: TestClient) -> None:
 
 
 def test_style_css_settings_box_hugs_the_pane() -> None:
-    """The settings modal carries no dead right column: the box width is
-    the panes' 34rem form width + the shared .modal-box 2rem horizontal
-    padding (min(36rem, 94vw)), and .settings-pane sets no max-width cap
-    of its own — tabs, panes and the sticky #settings-footer all stretch
-    to the same left/right edges (a wider box + a capped pane left a
-    ~12rem empty column right of the forms). A plain text scan of the
-    real stylesheet, the same file the server ships."""
+    """The settings modal is a FIXED-SIZE two-column layout: the box is
+    min(64rem, 94vw) wide and min(90vh, 52rem) high, the main part is
+    the only scroll container (overflow-y on #settings-main) and the
+    sidebar scrolls independently (#settings-sidebar's own overflow) —
+    the head and the footer stay put at every scroll position. A plain
+    text scan of the real stylesheet, the same file the server ships."""
     css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
 
     box = css_rules(css, ".settings-box")
     assert box, "no .settings-box rule"
-    assert any("width: min(36rem, 94vw)" in r for r in box), box
+    assert any("width: min(64rem, 94vw)" in r for r in box), box
+    assert any("height: min(90vh, 52rem)" in r for r in box), box
+
+    main = css_rules(css, "#settings-main")
+    assert main, "no #settings-main rule"
+    assert any("overflow-y: auto" in r for r in main), main
+
+    side = css_rules(css, "#settings-sidebar")
+    assert side, "no #settings-sidebar rule"
+    assert any("overflow-y: auto" in r for r in side), side
 
     pane = css_rules(css, ".settings-pane")
     assert pane, "no .settings-pane rule"
@@ -379,6 +387,19 @@ def test_style_css_settings_box_hugs_the_pane() -> None:
         if "max-width" in rule:
             value = rule.split("max-width:")[1].split(";")[0].strip()
             assert value == "none" or float(value.rstrip("rem")) >= 34, value
+
+
+def test_style_css_provider_models_scroll_container() -> None:
+    """The provider catalog's model lists are fixed-height scroll
+    containers (the TUI catalog's fixed-dialog-table parity): .prov-
+    models carries a max-height cap + its own overflow-y, so a provider
+    with hundreds of models never grows the page."""
+    css = (WEBUI_DIR / "style.css").read_text(encoding="utf-8")
+
+    rules = css_rules(css, ".prov-models")
+    assert rules, "no .prov-models rule"
+    assert any("max-height" in r for r in rules), rules
+    assert any("overflow-y: auto" in r for r in rules), rules
 
 
 def css_rules(css: str, selector: str) -> list[str]:
@@ -1793,9 +1814,10 @@ const els = {
   "merge-refresh": new El("button"),
   "merge-close": new El("button"),
   // the settings screen (S4): the panel, the header entry button, the
-  // tab buttons + panes, the static fields per pane, the dynamic
-  // containers and the goal editor (the principles registry renders
-  // into the standalone window's list, not a settings tab)
+  // TWELVE sidebar-group buttons + panes, the static fields per pane,
+  // the providers model filter, the dynamic containers and the goal
+  // editor (the principles registry renders into the standalone
+  // window's list, not a settings group)
   "settings-panel": Object.assign(new El("div"), { hidden: true }),
   "settings-backdrop": new El("div"),
   "settings-title": new El("span"),
@@ -1804,14 +1826,30 @@ const els = {
   // #task-deps; the click handler flips state.depsHidden)
   "deps-toggle": new El("button"),
   "settings-close": new El("button"),
-  "tab-project": new El("button"),
-  "tab-agents": new El("button"),
+  "tab-tasks": new El("button"),
+  "tab-git": new El("button"),
+  "tab-limits": new El("button"),
+  "tab-subagents": new El("button"),
+  "tab-context": new El("button"),
+  "tab-skills": new El("button"),
   "tab-github": new El("button"),
-  "tab-models": new El("button"),
-  "settings-tab-project": Object.assign(new El("form"), { hidden: true }),
-  "settings-tab-agents": Object.assign(new El("form"), { hidden: true }),
+  "tab-notify": new El("button"),
+  "tab-voice": new El("button"),
+  "tab-models-roles": new El("button"),
+  "tab-providers": new El("button"),
+  "tab-chains": new El("button"),
+  "settings-tab-tasks": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-git": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-limits": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-subagents": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-context": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-skills": Object.assign(new El("form"), { hidden: true }),
   "settings-tab-github": Object.assign(new El("form"), { hidden: true }),
-  "settings-tab-models": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-notify": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-voice": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-models-roles": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-providers": Object.assign(new El("form"), { hidden: true }),
+  "settings-tab-chains": Object.assign(new El("form"), { hidden: true }),
   "set-completed_retention": Object.assign(new El("select"), { value: "" }),
   "set-verification": Object.assign(new El("select"), { value: "" }),
   "set-gp-tester": Object.assign(new El("select"), { value: "" }),
@@ -1866,6 +1904,10 @@ const els = {
   "set-github_sync_interval": Object.assign(new El("select"), { value: "" }),
   "set-notifications_enabled": Object.assign(new El("input"), { checked: false }),
   "set-ntfy_topic": Object.assign(new El("input"), { value: "" }),
+  // the providers group's model filter (the case-insensitive substring
+  // over the model ids — the TUI #mc-model-filter parity; view state,
+  // never saved)
+  "settings-prov-filter": Object.assign(new El("input"), { value: "" }),
   // the voice section (the TUI voice-dialog parity, the github/notify
   // tab's block): the audio-API fields + the four announcement toggles
   // + the language select + the check button and its status line
@@ -1941,9 +1983,11 @@ const MERGE_ACTION_IDS = [
   "merge-commit", "merge-abort", "merge-ff",
 ];
 
-// The settings screen's tab ids + the static field ids the dump reports.
+// The settings screen's TWELVE sidebar-group ids + the static field
+// ids the dump reports.
 const SETTINGS_TABS = [
-  "project", "agents", "github", "models",
+  "tasks", "git", "limits", "subagents", "context", "skills",
+  "github", "notify", "voice", "models-roles", "providers", "chains",
 ];
 // The removed tabs: the dump reports whether their elements are gone
 // from the DOM entirely (the removal tasks' regression probe —
@@ -2532,6 +2576,7 @@ process.stdout.write(JSON.stringify({
     roleMaps: dump(els["settings-role-maps"]),
     providers: dump(els["settings-providers"]),
     chains: dump(els["settings-chains"]),
+    provFilter: els["settings-prov-filter"].value,
     provStatus: els["settings-prov-status"].textContent,
     voiceStatus: els["settings-voice-status"].textContent,
     split: !!els["set-split_giant_prompt"].checked,
@@ -9799,55 +9844,166 @@ def dirty_fields(dom: dict[str, Any]) -> list[str]:
     ]
 
 
-async def test_settings_screen_opens_and_renders_all_four_tabs(tmp_path: Path) -> None:
+async def test_settings_screen_opens_and_renders_all_groups(tmp_path: Path) -> None:
     dom = run_webui(tmp_path, sequence=OPEN_SEQ, routes=settings_routes())
     s = dom["settings"]
     assert s["visible"] is True
     # The two reads happened (goals/principles are NOT fetched here —
-    # the registries live in the standalone windows), the four tabs
-    # exist and only the first pane is visible.
+    # the registries live in the standalone windows), the TWELVE
+    # sidebar groups exist and only the first pane is visible.
     for path in ("/settings", "/settings/models"):
         assert calls_to(dom, "GET", f"^{re.escape(path)}$")
     for path in ("/goals", "/principles"):
         assert not calls_to(dom, "GET", f"^{re.escape(path)}$")
-    for tab in ("project", "agents", "github", "models"):
-        if tab == "project":
-            assert s["tabs"][tab]["btn"] == "active"
+    for group in (
+        "tasks", "git", "limits", "subagents", "context", "skills",
+        "github", "notify", "voice", "models-roles", "providers", "chains",
+    ):
+        if group == "tasks":
+            assert s["tabs"][group]["btn"] == "active"
         else:
-            assert s["tabs"][tab]["btn"] == ""
-        if tab != "project":
-            assert s["tabs"][tab]["paneVisible"] is False
-    assert s["tabs"]["project"]["paneVisible"] is True
+            assert s["tabs"][group]["btn"] == ""
+        if group != "tasks":
+            assert s["tabs"][group]["paneVisible"] is False
+    assert s["tabs"]["tasks"]["paneVisible"] is True
     # The removed tabs left NO markup behind (the buttons, the panes,
     # the registry lists and the editor blocks are gone).
     assert s["removedTabGone"] is True
     # The goals window is NOT part of the settings modal — it stays
     # closed over an open settings screen.
     assert dom["goalsModal"]["visible"] is False
-    # The project fields render the loaded dump, the token is masked.
+    # The tasks-group fields render the loaded dump, the token is masked.
     assert s["fields"]["set-completed_retention"]["value"] == "7"
     assert s["fields"]["set-verification"]["value"] == "tester"
     assert s["fields"]["set-max_dev_rounds"]["value"] == "3"
     assert s["fields"]["set-gp-tester"]["value"] == "local"
 
 
-async def test_settings_tab_switch(tmp_path: Path) -> None:
+async def test_settings_sidebar_switch_walks_the_groups(tmp_path: Path) -> None:
+    """Sidebar clicks switch the main part's group: exactly one pane
+    visible at any time, the clicked entry accented — across several
+    groups of different families (the pure client-side switch, never a
+    refetch)."""
     dom = run_webui(
         tmp_path,
         sequence=[
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"op": {"op": "setSettingsTab", "args": ["git"]}},
+            {"op": {"op": "setSettingsTab", "args": ["voice"]}},
+            {"op": {"op": "setSettingsTab", "args": ["providers"]}},
+            {"op": {"op": "setSettingsTab", "args": ["chains"]}},
         ],
         routes=settings_routes(),
     )
     s = dom["settings"]
-    assert s["tabs"]["agents"]["paneVisible"] is True
-    assert s["tabs"]["agents"]["btn"] == "active"
-    assert s["tabs"]["project"]["paneVisible"] is False
-    # The agents fields render the dump too.
-    assert s["fields"]["set-web_fetch_mode"]["value"] == "off"
-    assert "review" in s["skills"]["children"][0]["children"][0]["text"]
+    assert s["tabs"]["chains"]["paneVisible"] is True
+    assert s["tabs"]["chains"]["btn"] == "active"
+    assert sum(1 for t in s["tabs"].values() if t["paneVisible"]) == 1
+    # the switch never refetches — only the open's two reads
+    assert len(calls_to(dom, "GET", r"^/settings$")) == 1
+    assert len(calls_to(dom, "GET", r"^/settings/models$")) == 1
+
+
+async def test_settings_sidebar_group_panes_render_their_fields(
+    tmp_path: Path,
+) -> None:
+    """Per-group pane exclusivity + the fields rendering: spot-checked
+    for the git group (a split of the old project tab) and the voice
+    group (the extracted standalone github block)."""
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["git"]}},
+        ],
+        routes=settings_routes(),
+    )
+    s = dom["settings"]
+    assert s["tabs"]["git"]["paneVisible"] is True
+    assert s["tabs"]["git"]["btn"] == "active"
+    assert s["tabs"]["tasks"]["paneVisible"] is False
+    assert s["tabs"]["limits"]["paneVisible"] is False
+    # the git fields render the dump
+    assert s["fields"]["set-worktree_removal"]["value"] == "on_delete"
+
+    dom = run_webui(
+        tmp_path,
+        sequence=[
+            {"op": {"op": "wireForms"}},
+            {"op": {"op": "openSettings"}},
+            {"op": {"op": "setSettingsTab", "args": ["voice"]}},
+        ],
+        routes=settings_routes(),
+    )
+    s = dom["settings"]
+    assert s["tabs"]["voice"]["paneVisible"] is True
+    assert s["tabs"]["github"]["paneVisible"] is False
+    assert s["tabs"]["notify"]["paneVisible"] is False
+    # the voice fields render the dump (the flattened standalone group)
+    assert s["fields"]["set-voice_api_url"]["value"] == "https://provider.ru/v1"
+    assert s["fields"]["set-voice_tts_completed"]["checked"] is False
+
+
+async def test_settings_model_filter_narrows_provider_models(
+    tmp_path: Path,
+) -> None:
+    """The providers group's substring filter (the TUI #mc-model-filter
+    parity): a case-insensitive substring over the model ids narrows
+    every provider's list per keystroke; clearing it restores the full
+    list. The filter is view state — it never travels in a request."""
+    dump = providers_payload()
+    dump["providers"][0]["models"] = [
+        {"id": "gpt-5", "max_context_tokens": 400000, "favorite": 1},
+        {"id": "Qwen3-Coder-30B", "max_context_tokens": 131072},
+        {"id": "deepseek-v3", "max_context_tokens": 64000},
+    ]
+    routes = settings_routes(providers=dump)
+    dom = run_webui(
+        tmp_path,
+        sequence=CATALOG_OPEN
+        + [{"filter": {"id": "settings-prov-filter", "value": "GPT"}}],
+        routes=routes,
+    )
+    s = dom["settings"]
+    # case-insensitive: "GPT" matches gpt-5 only (Qwen3/DeepSeek don't)
+    assert field_value(s["providers"], "prov-0-model-0-id") == "gpt-5"
+    assert node_by_id(s["providers"], "prov-0-model-1-id") is None
+    assert node_by_id(s["providers"], "prov-0-model-2-id") is None
+    # no request fired by the filter keystroke
+    assert not calls_to(dom, "PUT", r"^/settings/providers$")
+
+    # clearing the filter restores every row
+    dom = run_webui(
+        tmp_path,
+        sequence=CATALOG_OPEN
+        + [
+            {"filter": {"id": "settings-prov-filter", "value": "gpt"}},
+            {"filter": {"id": "settings-prov-filter", "value": ""}},
+        ],
+        routes=routes,
+    )
+    s = dom["settings"]
+    assert field_value(s["providers"], "prov-0-model-0-id") == "gpt-5"
+    assert field_value(s["providers"], "prov-0-model-1-id") == "Qwen3-Coder-30B"
+    assert field_value(s["providers"], "prov-0-model-2-id") == "deepseek-v3"
+
+
+async def test_settings_model_filter_no_match_hint(tmp_path: Path) -> None:
+    """A filter matching nothing renders the explicit no-match hint
+    inside the provider's model list (the list never silently
+    empties), and the provider row itself keeps its connection
+    fields."""
+    dom = run_webui(
+        tmp_path,
+        sequence=CATALOG_OPEN
+        + [{"filter": {"id": "settings-prov-filter", "value": "nope"}}],
+        routes=settings_routes(),
+    )
+    texts = [tree_text(c) for c in dom["settings"]["providers"]["children"]]
+    assert any("no models match" in t for t in texts)
+    assert field_value(dom["settings"]["providers"], "prov-0-name") == "local"
 
 
 @requires_node
@@ -10345,7 +10501,7 @@ async def test_settings_boolenum_checkboxes_patch_enum_strings(tmp_path: Path) -
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openSettings"}},
             {"check": {"id": "set-task_isolation", "on": True}},
-            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"op": {"op": "setSettingsTab", "args": ["context"]}},
             {"check": {"id": "set-code_index_mode", "on": True}},
             {"click": "settings-save"},
         ],
@@ -10367,7 +10523,7 @@ async def test_settings_boolenum_checkboxes_patch_enum_strings(tmp_path: Path) -
             {"op": {"op": "openSettings"}},
             {"check": {"id": "set-task_isolation", "on": True}},
             {"check": {"id": "set-task_isolation", "on": False}},
-            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"op": {"op": "setSettingsTab", "args": ["context"]}},
             {"check": {"id": "set-code_index_mode", "on": True}},
             {"check": {"id": "set-code_index_mode", "on": False}},
             {"click": "settings-save"},
@@ -10424,7 +10580,7 @@ async def test_settings_runtime_fields_patch(tmp_path: Path) -> None:
         tmp_path,
         sequence=OPEN_SEQ
         + [
-            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"op": {"op": "setSettingsTab", "args": ["context"]}},
             {"set": {"id": "set-stall_nudge", "value": "60"}},
             {"set": {"id": "set-tool_batch_limit", "value": "16"}},
             {
@@ -10565,7 +10721,7 @@ async def test_settings_voice_fields_patch(tmp_path: Path) -> None:
         tmp_path,
         sequence=OPEN_SEQ
         + [
-            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"op": {"op": "setSettingsTab", "args": ["voice"]}},
             {"set": {"id": "set-voice_tts_model", "value": "higgs-tts-3-4b"}},
             {"check": {"id": "set-voice_tts_completed", "on": True}},
             {"set": {"id": "set-voice_language", "value": "en"}},
@@ -10591,7 +10747,7 @@ async def test_settings_voice_check_probes_draft_values(tmp_path: Path) -> None:
         tmp_path,
         sequence=OPEN_SEQ
         + [
-            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"op": {"op": "setSettingsTab", "args": ["voice"]}},
             {"set": {"id": "set-voice_tts_model", "value": "higgs-tts-3-4b"}},
             {"click": "settings-voice-check"},
         ],
@@ -10642,7 +10798,7 @@ async def test_settings_voice_check_masked_key_travels_as_sentinel(
         tmp_path,
         sequence=OPEN_SEQ
         + [
-            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"op": {"op": "setSettingsTab", "args": ["voice"]}},
             {"click": "settings-voice-check"},
         ],
         routes=settings_routes(settings=settings_payload(voice_api_key="sk-voice"))
@@ -10669,7 +10825,7 @@ async def test_settings_voice_check_failure_degrades_into_the_status_line(
         tmp_path,
         sequence=OPEN_SEQ
         + [
-            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"op": {"op": "setSettingsTab", "args": ["voice"]}},
             {"click": "settings-voice-check"},
         ],
         routes=settings_routes()
@@ -10689,7 +10845,7 @@ async def test_settings_voice_check_failure_degrades_into_the_status_line(
         tmp_path,
         sequence=OPEN_SEQ
         + [
-            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"op": {"op": "setSettingsTab", "args": ["voice"]}},
             {"click": "settings-voice-check"},
         ],
         routes=settings_routes()
@@ -10715,7 +10871,7 @@ async def test_settings_voice_check_without_url_refuses_client_side(
         tmp_path,
         sequence=OPEN_SEQ
         + [
-            {"op": {"op": "setSettingsTab", "args": ["github"]}},
+            {"op": {"op": "setSettingsTab", "args": ["voice"]}},
             {"set": {"id": "set-voice_api_url", "value": ""}},
             {"click": "settings-voice-check"},
         ],
@@ -10731,7 +10887,7 @@ async def test_settings_skills_editor_patches_the_wholesale_map(tmp_path: Path) 
         sequence=[
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"op": {"op": "setSettingsTab", "args": ["skills"]}},
             {"set": {"id": "settings-skill-name", "value": "deploy"}},
             {"click": "settings-skill-add"},
             {"clickIn": {"id": "settings-skills", "op": "skill-remove"}},
@@ -10752,7 +10908,7 @@ async def test_models_named_slot_put_sends_every_group(tmp_path: Path) -> None:
         sequence=[
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"op": {"op": "setSettingsTab", "args": ["models-roles"]}},
             {"set": {"id": "slot-coding", "value": "named"}},
             {"set": {"id": "slot-named-coding", "value": "openai/gpt-5"}},
             {"click": "settings-save"},
@@ -10780,7 +10936,7 @@ async def test_models_custom_slot_requires_entry_then_puts_it(tmp_path: Path) ->
         sequence=[
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"op": {"op": "setSettingsTab", "args": ["models-roles"]}},
             {"set": {"id": "slot-coding", "value": "custom"}},
             {"click": "settings-save"},
         ],
@@ -10797,7 +10953,7 @@ async def test_models_custom_slot_requires_entry_then_puts_it(tmp_path: Path) ->
         sequence=[
             {"op": {"op": "wireForms"}},
             {"op": {"op": "openSettings"}},
-            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"op": {"op": "setSettingsTab", "args": ["models-roles"]}},
             {"set": {"id": "slot-coding", "value": "custom"}},
             {"set": {"id": "custom-model-coding", "value": "my-model"}},
             {"set": {"id": "custom-base-coding", "value": "https://api.example.com"}},
@@ -11534,7 +11690,7 @@ async def test_settings_save_persists_all_changed_tabs_then_closes(
             {"set": {"id": "set-completed_retention", "value": "30"}},
             {"op": {"op": "setSettingsTab", "args": ["github"]}},
             {"set": {"id": "set-github_repo", "value": "owner/repo"}},
-            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"op": {"op": "setSettingsTab", "args": ["models-roles"]}},
             {"check": {"id": "set-split_giant_prompt", "on": True}},
             {"click": "settings-save"},
         ],
@@ -11632,7 +11788,7 @@ async def test_settings_dirty_highlight_tracks_edits_per_field(
         + [
             {"check": {"id": "set-task_isolation", "on": True}},
             {"check": {"id": "set-task_isolation", "on": False}},
-            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"op": {"op": "setSettingsTab", "args": ["context"]}},
             {"check": {"id": "set-code_index_mode", "on": True}},
         ],
         routes=settings_routes(),
@@ -11703,7 +11859,7 @@ async def test_settings_dirty_highlight_masked_secret_and_skills_block(
         tmp_path,
         sequence=OPEN_SEQ
         + [
-            {"op": {"op": "setSettingsTab", "args": ["agents"]}},
+            {"op": {"op": "setSettingsTab", "args": ["skills"]}},
             {"set": {"id": "settings-skill-name", "value": "deploy"}},
             {"click": "settings-skill-add"},
         ],
@@ -11725,7 +11881,7 @@ async def test_settings_models_fields_dirty_highlight_and_apply_clear(
         tmp_path,
         sequence=OPEN_SEQ
         + [
-            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"op": {"op": "setSettingsTab", "args": ["models-roles"]}},
             {"set": {"id": "slot-coding", "value": "named"}},
             {"set": {"id": "slot-named-coding", "value": "openai/gpt-5"}},
             {"check": {"id": "set-split_giant_prompt", "on": True}},
@@ -11748,7 +11904,7 @@ async def test_settings_models_fields_dirty_highlight_and_apply_clear(
         tmp_path,
         sequence=OPEN_SEQ
         + [
-            {"op": {"op": "setSettingsTab", "args": ["models"]}},
+            {"op": {"op": "setSettingsTab", "args": ["models-roles"]}},
             {"set": {"id": "slot-coding", "value": "named"}},
             {"set": {"id": "slot-named-coding", "value": "openai/gpt-5"}},
             {"check": {"id": "set-split_giant_prompt", "on": True}},
@@ -11795,7 +11951,7 @@ async def test_settings_open_click_shows_the_modal(tmp_path: Path) -> None:
     )
     assert dom["settings"]["visible"] is True
     assert dom["state"]["view"] == "settings"
-    assert dom["settings"]["tabs"]["project"]["paneVisible"] is True
+    assert dom["settings"]["tabs"]["tasks"]["paneVisible"] is True
     for path in ("/settings", "/settings/models"):
         assert calls_to(dom, "GET", f"^{re.escape(path)}$")
     assert not calls_to(dom, "GET", r"^/goals$")
@@ -11891,15 +12047,35 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'aria-labelledby="settings-title"',
         'id="settings-open"',
         'id="settings-close"',
-        'id="tab-project"',
-        'id="tab-agents"',
+        # the TWELVE-GROUP sidebar: one nav button + one pane per group
+        'id="settings-sidebar"',
+        'id="settings-main"',
+        'id="tab-tasks"',
+        'id="tab-git"',
+        'id="tab-limits"',
+        'id="tab-subagents"',
+        'id="tab-context"',
+        'id="tab-skills"',
         'id="tab-github"',
-        'id="tab-models"',
-        'id="settings-tab-project"',
-        'id="settings-tab-agents"',
+        'id="tab-notify"',
+        'id="tab-voice"',
+        'id="tab-models-roles"',
+        'id="tab-providers"',
+        'id="tab-chains"',
+        'id="settings-tab-tasks"',
+        'id="settings-tab-git"',
+        'id="settings-tab-limits"',
+        'id="settings-tab-subagents"',
+        'id="settings-tab-context"',
+        'id="settings-tab-skills"',
         'id="settings-tab-github"',
-        'id="settings-tab-models"',
-        # the project tab's fields
+        'id="settings-tab-notify"',
+        'id="settings-tab-voice"',
+        'id="settings-tab-models-roles"',
+        'id="settings-tab-providers"',
+        'id="settings-tab-chains"',
+        # the old four-tab bar is gone
+        # the tasks group's fields
         'id="set-completed_retention"',
         'id="set-verification"',
         'id="set-gp-tester"',
@@ -11938,10 +12114,12 @@ async def test_index_carries_the_settings_screen(client: TestClient) -> None:
         'id="set-github_enabled"',
         'id="set-github_token"',
         'id="set-ntfy_topic"',
-        # models
+        # the models groups (roles / providers / chains) + the catalog
+        # filter (the TUI #mc-model-filter parity)
         'id="settings-model-roles"',
         'id="settings-role-maps"',
         'id="set-split_giant_prompt"',
+        'id="settings-prov-filter"',
         # the ONE common footer (apply persists + stays, save persists
         # + closes — the per-tab buttons are gone)
         'id="settings-footer"',
@@ -13438,7 +13616,7 @@ async def test_goal_picker_failure_degrades_to_error_toast(
 CATALOG_OPEN = [
     {"op": {"op": "wireForms"}},
     {"op": {"op": "openSettings"}},
-    {"op": {"op": "setSettingsTab", "args": ["models"]}},
+    {"op": {"op": "setSettingsTab", "args": ["providers"]}},
 ]
 
 

@@ -383,9 +383,14 @@
   <footer id="statusbar" aria-label="settings status"></footer>
   <!-- The settings MODAL (the ctx-modal discipline: the fixed overlay
        layer + backdrop + centered modal-box; a backdrop or × click
-       closes it and returns the run view). The whole six-tab content
-       lives inside the modal box; `hidden` stays the single show/hide
-       switch (state.view = "settings"). -->
+       closes it and returns the run view). The whole TWELVE-GROUP
+       content lives inside the modal box; `hidden` stays the single
+       show/hide switch (state.view = "settings"). Layout: a vertical
+       GROUP SIDEBAR left (one nav button per group; the switch is pure
+       client-side, setSettingsTab) + the main part right — the main
+       part is the ONLY scroll container (the sidebar, the head and
+       the footer stay put; the sidebar scrolls independently when a
+       short viewport overflows it). -->
   <div id="settings-panel" hidden aria-label="settings">
     <div class="modal-backdrop" id="settings-backdrop"></div>
     <div class="modal-box settings-box" role="dialog" aria-modal="true" aria-labelledby="settings-title">
@@ -393,13 +398,24 @@
       <span id="settings-title">settings</span>
       <button id="settings-close" type="button" aria-label="close settings screen">×</button>
     </div>
-    <div id="settings-tabs">
-      <button id="tab-project" type="button">project</button>
-      <button id="tab-agents" type="button">agents</button>
-      <button id="tab-github" type="button">github / notify</button>
-      <button id="tab-models" type="button">models</button>
-    </div>
-    <form id="settings-tab-project" class="settings-pane" hidden>
+    <div id="settings-body">
+    <nav id="settings-sidebar" aria-label="settings groups">
+      <button id="tab-tasks" type="button">Выполнение задач</button>
+      <button id="tab-git" type="button">Git и репозиторий</button>
+      <button id="tab-limits" type="button">Ограничения и среда</button>
+      <button id="tab-subagents" type="button">Субагенты</button>
+      <button id="tab-context" type="button">Контекст и инструменты</button>
+      <button id="tab-skills" type="button">Skills</button>
+      <button id="tab-github" type="button">GitHub</button>
+      <button id="tab-notify" type="button">Уведомления</button>
+      <button id="tab-voice" type="button">Голос</button>
+      <button id="tab-models-roles" type="button">Модели по ролям</button>
+      <button id="tab-providers" type="button">Провайдеры</button>
+      <button id="tab-chains" type="button">Fallback-цепочки</button>
+    </nav>
+    <div id="settings-main">
+    <!-- «Выполнение задач» (the task-run lifecycle settings). -->
+    <form id="settings-tab-tasks" class="settings-pane" hidden>
       <label class="set-row"><span>completed retention</span>
         <select id="set-completed_retention">
           <option value="7">7 days</option>
@@ -412,6 +428,20 @@
           <option value="tester">tester</option>
           <option value="none">none</option>
         </select></label>
+      <label class="set-row"><span>max dev rounds</span>
+        <input id="set-max_dev_rounds" type="number" min="1"></label>
+      <label class="set-row"><span>agent creates drafts</span>
+        <input id="set-agent_creates_drafts" type="checkbox"></label>
+      <label class="set-row"><span>generate task titles</span>
+        <input id="set-generate_task_titles" type="checkbox"></label>
+      <label class="set-row"><span>esc abort</span>
+        <select id="set-esc_abort">
+          <option value="double_press">double press</option>
+          <option value="instant">instant</option>
+        </select></label>
+    </form>
+    <!-- «Git и репозиторий» (the git policy + worktree isolation pair). -->
+    <form id="settings-tab-git" class="settings-pane" hidden>
       <label class="set-row"><span>git policy · tester</span>
         <select id="set-gp-tester">
           <option value="off">off</option>
@@ -428,14 +458,6 @@
         <input id="set-task_isolation" type="checkbox"></label>
       <label class="set-row"><span>isolation start branch</span>
         <input id="set-isolation_start_branch" placeholder="(auto — HEAD)"></label>
-      <label class="set-row"><span>parallel tasks</span>
-        <input id="set-parallel_tasks" type="number" min="1"></label>
-      <label class="set-row"><span>parallel testers</span>
-        <select id="set-parallel_testers">
-          <option value="1">1</option>
-          <option value="2">2</option>
-          <option value="3">3</option>
-        </select></label>
       <label class="set-row"><span>worktree removal</span>
         <select id="set-worktree_removal">
           <option value="on_delete">on task deletion</option>
@@ -447,6 +469,17 @@
           <option value="always">always</option>
           <option value="only-if-no-commits">only if no commits</option>
           <option value="never">never</option>
+        </select></label>
+    </form>
+    <!-- «Ограничения и среда» (the parallelism / machine limits). -->
+    <form id="settings-tab-limits" class="settings-pane" hidden>
+      <label class="set-row"><span>parallel tasks</span>
+        <input id="set-parallel_tasks" type="number" min="1"></label>
+      <label class="set-row"><span>parallel testers</span>
+        <select id="set-parallel_testers">
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
         </select></label>
       <label class="set-row"><span>keep computer awake</span>
         <input id="set-keep_awake" type="checkbox"></label>
@@ -460,36 +493,20 @@
           <option value="on">on</option>
           <option value="off">off</option>
         </select></label>
-      <label class="set-row"><span>agent creates drafts</span>
-        <input id="set-agent_creates_drafts" type="checkbox"></label>
-      <label class="set-row"><span>generate task titles</span>
-        <input id="set-generate_task_titles" type="checkbox"></label>
-      <label class="set-row"><span>max dev rounds</span>
-        <input id="set-max_dev_rounds" type="number" min="1"></label>
-      <label class="set-row"><span>esc abort</span>
-        <select id="set-esc_abort">
-          <option value="double_press">double press</option>
-          <option value="instant">instant</option>
-        </select></label>
     </form>
-    <form id="settings-tab-agents" class="settings-pane" hidden>
+    <!-- «Субагенты» (the spawn limits + the task sizer). -->
+    <form id="settings-tab-subagents" class="settings-pane" hidden>
       <label class="set-row"><span>subagents · coder</span>
         <input id="set-subagents_coder" type="number" min="0"></label>
       <label class="set-row"><span>subagents · researcher</span>
         <input id="set-subagents_researcher" type="number" min="0"></label>
-      <label class="set-row"><span>web fetch</span>
-        <select id="set-web_fetch_mode">
-          <option value="off">off</option>
-          <option value="allowlist">allowlist</option>
-          <option value="all">all public hosts</option>
-          <option value="unrestricted">unrestricted</option>
-        </select></label>
-      <label class="set-row"><span>web fetch · allow hosts</span>
-        <input id="set-web_fetch_allow_hosts" placeholder="host1, host2"></label>
-      <label class="set-row"><span>web fetch · block hosts</span>
-        <input id="set-web_fetch_block_hosts" placeholder="host1, host2"></label>
-      <label class="set-row"><span>local networks allow</span>
-        <input id="set-local_network_allow" placeholder="orb.local, 192.168.97.0/24"></label>
+      <label class="set-row"><span>task sizer</span>
+        <input id="set-task_sizer" type="checkbox"></label>
+    </form>
+    <!-- «Контекст и инструменты» (the context-economy + tool-call
+         discipline cluster, the TUI Agent-runtime parity — plus the
+         web-fetch network cage, a tool's gating). -->
+    <form id="settings-tab-context" class="settings-pane" hidden>
       <label class="set-row"><span>code index</span>
         <input id="set-code_index_mode" type="checkbox"></label>
       <label class="set-row"><span>context eviction hint</span>
@@ -518,10 +535,25 @@
           <option value="16">16</option>
           <option value="32">32</option>
         </select></label>
-      <label class="set-row"><span>task sizer</span>
-        <input id="set-task_sizer" type="checkbox"></label>
       <label class="set-row"><span>redact secrets on completion</span>
         <input id="set-redact_secrets_on_completion" type="checkbox"></label>
+      <label class="set-row"><span>web fetch</span>
+        <select id="set-web_fetch_mode">
+          <option value="off">off</option>
+          <option value="allowlist">allowlist</option>
+          <option value="all">all public hosts</option>
+          <option value="unrestricted">unrestricted</option>
+        </select></label>
+      <label class="set-row"><span>web fetch · allow hosts</span>
+        <input id="set-web_fetch_allow_hosts" placeholder="host1, host2"></label>
+      <label class="set-row"><span>web fetch · block hosts</span>
+        <input id="set-web_fetch_block_hosts" placeholder="host1, host2"></label>
+      <label class="set-row"><span>local networks allow</span>
+        <input id="set-local_network_allow" placeholder="orb.local, 192.168.97.0/24"></label>
+    </form>
+    <!-- «Skills» (the skills_enabled editor — the per-role dynamic
+         chips block, rendered by renderSkills). -->
+    <form id="settings-tab-skills" class="settings-pane" hidden>
       <div class="set-row set-block"><span>skills (enabled per role)</span>
         <ul id="settings-skills" aria-label="enabled skills"></ul>
         <div class="dep-add-row">
@@ -534,6 +566,8 @@
           <button id="settings-skill-add" type="button">add</button>
         </div></div>
     </form>
+    <!-- «GitHub» (the sync connection — separated from the
+         notifications, it is its own surface in the TUI too). -->
     <form id="settings-tab-github" class="settings-pane" hidden>
       <label class="set-row"><span>github sync</span>
         <input id="set-github_enabled" type="checkbox"></label>
@@ -547,62 +581,79 @@
           <option value="2">2 hours</option>
           <option value="4">4 hours</option>
         </select></label>
+    </form>
+    <!-- «Уведомления» (the ntfy push — its own group, not GitHub's). -->
+    <form id="settings-tab-notify" class="settings-pane" hidden>
       <label class="set-row"><span>notifications</span>
         <input id="set-notifications_enabled" type="checkbox"></label>
       <label class="set-row"><span>ntfy topic</span>
         <input id="set-ntfy_topic"></label>
-      <!-- The voice section (the TUI voice_dialog's web parity): the
-           OpenAI-compatible audio-API connection, the ASR/TTS models,
-           the four announcement toggles + the language, and the Check
-           button — the ASR probe (GET /models) plus the test voicing
-           (the check-passed phrase synthesized server-side, played here)
-           over POST /settings/voice/check|tts-test, always over the
-           DRAFT values (unsaved edits are checkable). The masked
-           voice_api_key sentinel rides like github_token's. -->
-      <div class="set-row set-block"><span>voice (audio api / tts announcements)</span>
-        <label class="set-row"><span>audio api url</span>
-          <input id="set-voice_api_url" placeholder="https://provider.ru/v1"></label>
-        <label class="set-row"><span>audio api key</span>
-          <input id="set-voice_api_key" type="password" autocomplete="off"></label>
-        <label class="set-row"><span>asr model</span>
-          <input id="set-voice_asr_model" placeholder="gigaam_rnnt_v3_e2e"></label>
-        <label class="set-row"><span>tts model</span>
-          <input id="set-voice_tts_model" placeholder="higgs-tts-3-4b"></label>
-        <label class="set-row"><span>tts voice</span>
-          <input id="set-voice_tts_voice" placeholder="alloy"></label>
-        <label class="set-row"><span>announce · task completed</span>
-          <input id="set-voice_tts_completed" type="checkbox"></label>
-        <label class="set-row"><span>announce · tester failed</span>
-          <input id="set-voice_tts_tester_failed" type="checkbox"></label>
-        <label class="set-row"><span>announce · queue empty</span>
-          <input id="set-voice_tts_queue_empty" type="checkbox"></label>
-        <label class="set-row"><span>announce · needs clarification</span>
-          <input id="set-voice_tts_clarification" type="checkbox"></label>
-        <label class="set-row"><span>announcement language</span>
-          <select id="set-voice_language">
-            <option value="">auto</option>
-            <option value="ru">ru</option>
-            <option value="en">en</option>
-          </select></label>
-        <div class="dep-add-row">
-          <button id="settings-voice-check" type="button">check</button>
-        </div>
-        <div id="settings-voice-status" class="set-hint" aria-label="voice check status"></div>
-      </div>
     </form>
-    <form id="settings-tab-models" class="settings-pane" hidden>
+    <!-- «Голос» (the TUI voice_dialog's web parity): the OpenAI-
+         compatible audio-API connection, the ASR/TTS models, the four
+         announcement toggles + the language, and the Check button —
+         the ASR probe (GET /models) plus the test voicing (the
+         check-passed phrase synthesized server-side, played here)
+         over POST /settings/voice/check|tts-test, always over the
+         DRAFT values (unsaved edits are checkable). The masked
+         voice_api_key sentinel rides like github_token's. A standalone
+         group: the rows sit flat in the pane, no nested block. -->
+    <form id="settings-tab-voice" class="settings-pane" hidden>
+      <label class="set-row"><span>audio api url</span>
+        <input id="set-voice_api_url" placeholder="https://provider.ru/v1"></label>
+      <label class="set-row"><span>audio api key</span>
+        <input id="set-voice_api_key" type="password" autocomplete="off"></label>
+      <label class="set-row"><span>asr model</span>
+        <input id="set-voice_asr_model" placeholder="gigaam_rnnt_v3_e2e"></label>
+      <label class="set-row"><span>tts model</span>
+        <input id="set-voice_tts_model" placeholder="higgs-tts-3-4b"></label>
+      <label class="set-row"><span>tts voice</span>
+        <input id="set-voice_tts_voice" placeholder="alloy"></label>
+      <label class="set-row"><span>announce · task completed</span>
+        <input id="set-voice_tts_completed" type="checkbox"></label>
+      <label class="set-row"><span>announce · tester failed</span>
+        <input id="set-voice_tts_tester_failed" type="checkbox"></label>
+      <label class="set-row"><span>announce · queue empty</span>
+        <input id="set-voice_tts_queue_empty" type="checkbox"></label>
+      <label class="set-row"><span>announce · needs clarification</span>
+        <input id="set-voice_tts_clarification" type="checkbox"></label>
+      <label class="set-row"><span>announcement language</span>
+        <select id="set-voice_language">
+          <option value="">auto</option>
+          <option value="ru">ru</option>
+          <option value="en">en</option>
+        </select></label>
+      <div class="dep-add-row">
+        <button id="settings-voice-check" type="button">check</button>
+      </div>
+      <div id="settings-voice-status" class="set-hint" aria-label="voice check status"></div>
+    </form>
+    <!-- «Модели по ролям» (the ProjectModelSettingsDialog web parity):
+         the slots / overrides render dynamically, split_giant_prompt
+         rides the models PUT. -->
+    <form id="settings-tab-models-roles" class="settings-pane" hidden>
       <div class="set-row set-block"><span>model slots per role</span>
         <ul id="settings-model-roles" aria-label="model slots"></ul></div>
       <div class="set-row set-block"><span>per-role overrides</span>
         <ul id="settings-role-maps" aria-label="role overrides"></ul></div>
       <label class="set-row"><span>split giant prompt (compaction)</span>
         <input id="set-split_giant_prompt" type="checkbox"></label>
-      <!-- The user-level provider catalog (the web counterpart of the
-           TUI's ModelCatalogScreen): the whole list is edited as a
-           draft and saved wholesale by the common footer (PUT
-           /settings/providers); check / fetch act on the DRAFT values
-           without saving, exactly like the TUI's connection buttons. -->
+    </form>
+    <!-- «Провайдеры» — the user-level provider catalog (the web
+         counterpart of the TUI's ModelCatalogScreen, its own group):
+         the whole list is edited as a draft and saved wholesale by the
+         common footer (PUT /settings/providers); check / fetch act on
+         the DRAFT values without saving, exactly like the TUI's
+         connection buttons. The substring FILTER narrows every
+         provider's model list live (case-insensitive over the model
+         id — the TUI #mc-model-filter parity); the list itself is a
+         FIXED-HEIGHT scroll container (the .prov-models max-height —
+         the TUI table-in-a-fixed-dialog parity, so a catalog of
+         hundreds of models never grows the page). -->
+    <form id="settings-tab-providers" class="settings-pane" hidden>
       <div class="set-row set-block" id="settings-prov-block"><span>provider catalog (~/.config/drcode/models.json)</span>
+        <label class="set-row"><span>model filter</span>
+          <input id="settings-prov-filter" placeholder="substring of model id" aria-label="model filter"></label>
         <ul id="settings-providers" aria-label="providers"></ul>
         <div class="dep-add-row">
           <input id="settings-prov-name" placeholder="new provider name" aria-label="new provider name">
@@ -610,13 +661,18 @@
         </div>
         <div id="settings-prov-status" class="set-hint" aria-label="provider status"></div>
       </div>
-      <!-- The per-role ordered fallback chains (the web counterpart of
-           the TUI's AgentChainsScreen; at most 3 references per role). -->
+    </form>
+    <!-- «Fallback-цепочки» — the per-role ordered fallback chains (the
+         web counterpart of the TUI's AgentChainsScreen; at most 3
+         references per role). -->
+    <form id="settings-tab-chains" class="settings-pane" hidden>
       <div class="set-row set-block"><span>fallback chains per role (max 3)</span>
         <ul id="settings-chains" aria-label="chains"></ul></div>
     </form>
-    <!-- The ONE common footer (the per-tab save buttons are gone):
-         «apply» persists every changed tab and stays open, «save»
+    </div><!-- /settings-main -->
+    </div><!-- /settings-body -->
+    <!-- The ONE common footer (the per-group save buttons are gone):
+         «apply» persists every changed family and stays open, «save»
          persists the same set and CLOSES the modal — the only exit
          paths that save; ×/backdrop/Escape keep discarding. -->
     <div id="settings-footer">

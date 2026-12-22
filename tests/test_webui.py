@@ -13156,12 +13156,12 @@ async def test_stats_modal_project_tab_renders_table_and_sparklines(
     assert dom["statsModal"]["visible"] is True
     assert dom["statsModal"]["title"] == "statistics"
     tabs = dom["statsModal"]["tabs"]["children"]
-    assert [t["text"] for t in tabs] == ["Проект", "Токены"]
+    assert [t["text"] for t in tabs] == ["Project", "Tokens"]
     assert tabs[0]["class"] == "stats-tab active"
     body = dom["statsModal"]["body"]["children"]
     # The window toggle opens the tab: the active 14 preselected.
     period = body[0]
-    assert [c["text"] for c in period["children"]] == ["14 дн.", "30 дн."]
+    assert [c["text"] for c in period["children"]] == ["14 d", "30 d"]
     assert period["children"][0]["class"] == "stats-period-btn active"
     # The funnel table, newest day on top, the on-the-fly averages
     # human-formatted ("—" when nothing finished that day).
@@ -13169,14 +13169,14 @@ async def test_stats_modal_project_tab_renders_table_and_sparklines(
     assert table["tag"] == "TABLE"
     head = table["children"][0]["children"][0]["children"]
     assert [c["text"] for c in head] == [
-        "Дата",
-        "Создано",
-        "Выполнено",
-        "Отменено",
-        "Провалено",
-        "Разработка",
-        "Тесты",
-        "Резолв",
+        "Date",
+        "Created",
+        "Completed",
+        "Cancelled",
+        "Failed",
+        "Dev",
+        "Testing",
+        "Resolve",
     ]
     rows = table["children"][1]["children"]
     assert [r["children"][0]["text"] for r in rows] == ["2026-12-08", "2026-12-07"]
@@ -13186,17 +13186,17 @@ async def test_stats_modal_project_tab_renders_table_and_sparklines(
         "1",
         "1",
         "0",
-        "1 ч 2 мин",
+        "1 h 2 min",
         "—",
-        "1 мин 30 с",
+        "1 min 30 s",
     ]
     assert rows[1]["children"][5]["text"] == "—"
     # Two sparklines over the same window (created/completed, oldest →
     # newest left → right) — inline SVG polylines.
     sparks = body[2]
     assert [r["children"][0]["text"] for r in sparks["children"]] == [
-        "Создано",
-        "Выполнено",
+        "Created",
+        "Completed",
     ]
     poly = sparks["children"][0]["children"][1]["children"][0]
     assert poly["tag"] == "POLYLINE"
@@ -13286,7 +13286,7 @@ async def test_stats_modal_tokens_tab_renders_usage_and_agents(
     assert rows[2]["class"] == "stats-model-row stats-role-tester"
     assert rows[3]["class"] == "stats-total-row"
     assert [c["text"] for c in rows[3]["children"]] == [
-        "Σ период",
+        "Σ period",
         "3",
         "7,000",
         "300",
@@ -13297,7 +13297,7 @@ async def test_stats_modal_tokens_tab_renders_usage_and_agents(
     # The frozen-cost averages by agent under their own heading.
     heading = body[1]
     assert heading["text"] == (
-        "Средняя стоимость сессии по агентам (цены на момент запроса)"
+        "Average session cost by agent (prices at request time)"
     )
     agents = body[2]
     agent_rows = agents["children"][1]["children"]

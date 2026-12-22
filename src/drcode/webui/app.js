@@ -3966,18 +3966,18 @@
     }
 
     function fmtSecondsHuman(seconds) {
-      /* The mirror of drcode.stats.format_seconds: "45 с", "3 мин 20 с",
-       * "1 ч 10 мин". */
+      /* The mirror of drcode.stats.format_seconds: "45 s", "3 min 20 s",
+       * "1 h 10 min". */
       var total = Math.floor(seconds);
-      if (total < 60) { return total + " с"; }
+      if (total < 60) { return total + " s"; }
       var minutes = Math.floor(total / 60);
       var sec = total % 60;
       if (minutes < 60) {
-        return sec ? minutes + " мин " + sec + " с" : minutes + " мин";
+        return sec ? minutes + " min " + sec + " s" : minutes + " min";
       }
       var hours = Math.floor(minutes / 60);
       minutes = minutes % 60;
-      return minutes ? hours + " ч " + minutes + " мин" : hours + " ч";
+      return minutes ? hours + " h " + minutes + " min" : hours + " h";
     }
 
     function fmtRate(rate) {
@@ -4037,15 +4037,15 @@
         var btn = el(
           "button",
           "stats-period-btn" + (d === modal.period ? " active" : ""),
-          d + " дн."
+          d + " d"
         );
         btn.action = { op: "stats-period", days: d };
         periodRow.appendChild(btn);
       });
       statsBodyEl.appendChild(periodRow);
       var table = statsTable("stats-table", [
-        "Дата", "Создано", "Выполнено", "Отменено", "Провалено",
-        "Разработка", "Тесты", "Резолв",
+        "Date", "Created", "Completed", "Cancelled", "Failed",
+        "Dev", "Testing", "Resolve",
       ]);
       var tbody = table._tbody;
       days.slice().reverse().forEach(function (day) {
@@ -4068,8 +4068,8 @@
       statsBodyEl.appendChild(table);
       var sparks = el("div", "stats-sparklines");
       [
-        ["Создано", "created"],
-        ["Выполнено", "completed"],
+        ["Created", "created"],
+        ["Completed", "completed"],
       ].forEach(function (pair) {
         var rowEl = el("div", "stats-spark-row");
         rowEl.appendChild(el("span", "stats-spark-label", pair[0]));
@@ -4093,13 +4093,13 @@
       var columns = 7;
       if (!(usage.days || []).length) {
         statsBodyEl.appendChild(el(
-          "div", "stats-empty", "Записей об использовании пока нет."
+          "div", "stats-empty", "No usage records yet."
         ));
         return;
       }
       var table = statsTable("stats-table stats-usage-table", [
-        "Модель", "Запросы", "Input", "Output", "Cache read", "Hit-rate",
-        "Стоимость",
+        "Model", "Requests", "Input", "Output", "Cache read", "Hit-rate",
+        "Cost",
       ]);
       var tbody = table._tbody;
       (usage.days || []).forEach(function (day) {
@@ -4129,7 +4129,7 @@
       var t = usage.totals || {};
       if (t.requests) {
         var totalRow = el("tr", "stats-total-row");
-        var label = el("td", "stats-day-head", "Σ период");
+        var label = el("td", "stats-day-head", "Σ period");
         totalRow.appendChild(label);
         [
           fmtInt(t.requests),
@@ -4149,10 +4149,10 @@
         statsBodyEl.appendChild(el(
           "div",
           "stats-sec-title",
-          "Средняя стоимость сессии по агентам (цены на момент запроса)"
+          "Average session cost by agent (prices at request time)"
         ));
         var agentsTable = statsTable("stats-table stats-agents-table", [
-          "День", "Агент", "Сессий", "Средняя", "Всего",
+          "Day", "Agent", "Sessions", "Average", "Total",
         ]);
         var agentsBody = agentsTable._tbody;
         usage.agents.forEach(function (a) {
@@ -4186,8 +4186,8 @@
           statsTabsEl.removeChild(statsTabsEl.children[statsTabsEl.children.length - 1]);
         }
         [
-          ["project", "Проект"],
-          ["tokens", "Токены"],
+          ["project", "Project"],
+          ["tokens", "Tokens"],
         ].forEach(function (pair) {
           var tab = el(
             "button",

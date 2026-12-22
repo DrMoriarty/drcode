@@ -218,7 +218,7 @@
    * part of this table. */
   var GROUPS = {
     tasks: {
-      title: "Выполнение задач",
+      title: "Task runs",
       family: "project",
       fields: [
         { id: "set-completed_retention", key: "completed_retention", kind: "text" },
@@ -230,7 +230,7 @@
       ],
     },
     git: {
-      title: "Git и репозиторий",
+      title: "Git & repository",
       family: "project",
       fields: [
         { id: "set-gp-tester", key: "git_policy.tester", kind: "text" },
@@ -242,7 +242,7 @@
       ],
     },
     limits: {
-      title: "Ограничения и среда",
+      title: "Limits & environment",
       family: "project",
       fields: [
         { id: "set-parallel_tasks", key: "parallel_tasks", kind: "num" },
@@ -254,7 +254,7 @@
       ],
     },
     subagents: {
-      title: "Субагенты",
+      title: "Subagents",
       family: "agents",
       fields: [
         { id: "set-subagents_coder", key: "subagents_coder", kind: "num" },
@@ -263,7 +263,7 @@
       ],
     },
     context: {
-      title: "Контекст и инструменты",
+      title: "Context & tools",
       family: "agents",
       fields: [
         { id: "set-code_index_mode", key: "code_index_mode", kind: "boolenum", on: "on" },
@@ -297,7 +297,7 @@
       ],
     },
     notify: {
-      title: "Уведомления",
+      title: "Notifications",
       family: "github",
       fields: [
         { id: "set-notifications_enabled", key: "notifications_enabled", kind: "bool" },
@@ -305,7 +305,7 @@
       ],
     },
     voice: {
-      title: "Голос",
+      title: "Voice",
       family: "github",
       fields: [
         { id: "set-voice_api_url", key: "voice_api_url", kind: "text" },
@@ -320,9 +320,9 @@
         { id: "set-voice_language", key: "voice_language", kind: "text" },
       ],
     },
-    "models-roles": { title: "Модели по ролям", family: "models", fields: [] },
-    providers: { title: "Провайдеры", family: "models", fields: [] },
-    chains: { title: "Fallback-цепочки", family: "models", fields: [] },
+    "models-roles": { title: "Models by role", family: "models", fields: [] },
+    providers: { title: "Providers", family: "models", fields: [] },
+    chains: { title: "Fallback chains", family: "models", fields: [] },
   };
 
   /* The sidebar order (Object key order is the definition order —

@@ -101,7 +101,7 @@ from .command_providers import (
 from .header import ModelStatusHeader
 from .host import TextualHost
 from .inputs import ChatInput, DepsInput, NewTaskInput
-from .key_compat import apply_alt_enter_fix
+from .key_compat import apply_alt_enter_fix, apply_layout_translit_fix
 from .pipeline import PipelineLayer
 from .setup_wizard import FirstSetupWizard, first_setup_needed
 from .sidebar import Sidebar, TaskItem
@@ -536,6 +536,13 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         # Alt+Enter send the chat draft instead of inserting a newline.
         # No-op on the second call.
         apply_alt_enter_fix()
+        # Russian (ЙЦУКЕН) layout workaround (see tui/key_compat.py): textual
+        # 8.2.8 builds kitty-protocol key names from the active layout's
+        # codepoint, so Ctrl+S arrived as ctrl+ы and matched no Latin
+        # binding. Modifier+letter combos are transliterated to their
+        # physical QWERTY names; plain Cyrillic typing is untouched.
+        # No-op on the second call.
+        apply_layout_translit_fix()
         super().__init__()
         # The UI seam of the core pipeline (toasts, timers, workers, chat
         # blocks) — the pipeline layers call nothing Textual directly.

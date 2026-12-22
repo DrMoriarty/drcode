@@ -2118,6 +2118,7 @@ def _run_project_check(
             capture_output=True,
             text=True,
             timeout=tools.clamp_bash_timeout(timeout),
+            stdin=subprocess.DEVNULL,
             # Some tools do their OWN environment discovery despite being
             # launched as `-m <tool>`: the pip pyright package is a node
             # wrapper that probes VIRTUAL_ENV/PATH and ignores the

@@ -22,13 +22,16 @@ if getattr(sys, "frozen", False):
         os.environ.setdefault("DRCODE_TS_PACK_CACHE", bundled)
 
 # Frozen mode must also behave like an interpreter for the classic `-c`
-# one-liners external tooling spawns with sys.executable as the python
-# command — notably merge_resolver's `_module_importable` probe
-# (`<binary> -c "import <module>"`). Ignoring the argument would launch a
-# FULL second drcode instance (live event loop, holding the parent's TTY
-# on fd 0) instead of a one-shot import — two readers split the
-# keyboard input of the real TUI. Unfrozen runs are untouched: there
-# sys.executable is a real python and `-c` works natively.
+# one-liners and `-m <module>` invocations external tooling spawns with
+# sys.executable as the python command — notably merge_resolver's
+# `_module_importable` probe (`<binary> -c "import <module>"`) and
+# run_check's fallback plan (`<binary> -m pytest ...` from
+# `_run_project_check` when no project venv/uv imports the module).
+# Ignoring the arguments would launch a FULL second drcode instance
+# (live event loop, holding the parent's TTY on fd 0) instead of a
+# one-shot import/module run — two readers split the keyboard input of
+# the real TUI. Unfrozen runs are untouched: there sys.executable is a
+# real python and `-c`/`-m` work natively.
 if getattr(sys, "frozen", False) and "-c" in sys.argv:
     _idx = sys.argv.index("-c")
     if _idx + 1 >= len(sys.argv):
@@ -41,6 +44,32 @@ if getattr(sys, "frozen", False) and "-c" in sys.argv:
     except SystemExit:
         raise
     except BaseException:  # noqa: BLE001 — mirror CPython: ANY error in -c code exits 1 with a traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.exit(1)
+    sys.exit(0)
+
+# Same emulation for `-m <module>`: runpy executes the module as
+# __main__ with the rest of sys.argv handed over (argv[0] is replaced
+# with the module file, exactly like CPython). Missing module →
+# traceback + exit 1, mirroring the `-c` branch; a bare `-m` mirrors
+# CPython's message/exit code.
+if getattr(sys, "frozen", False) and "-m" in sys.argv:
+    _idx = sys.argv.index("-m")
+    if _idx + 1 >= len(sys.argv):
+        # Mirror CPython's own message/exit code for `python -m` with no module.
+        print("Argument expected for the -m option", file=sys.stderr)
+        sys.exit(2)
+    _module = sys.argv[_idx + 1]
+    sys.argv = [_module, *sys.argv[_idx + 2 :]]
+    import runpy
+
+    try:
+        runpy.run_module(_module, run_name="__main__", alter_sys=True)
+    except SystemExit:
+        raise
+    except BaseException:  # noqa: BLE001 — mirror CPython: ANY error in -m module exits 1 with a traceback
         import traceback
 
         traceback.print_exc()

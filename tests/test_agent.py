@@ -2781,6 +2781,34 @@ def test_run_project_check_rejects_non_module() -> None:
         _run_project_check(Path("/tmp"), "npx eslint", [])
 
 
+def test_run_project_check_never_inherits_parent_stdin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The desktop keyboard-input incident (see also
+    tests/test_merge_resolver.py::test_subprocesses_never_inherit_parent_stdin):
+    a check child spawned without `stdin=` inherits the parent TUI's TTY —
+    two readers then split the keyboard input (half the keystrokes vanish
+    while the probe lives). Every check child must pin stdin=DEVNULL."""
+    import drcode.agent_tools as at
+
+    captured: list[dict[str, object]] = []
+
+    def spy(cmd: Any, *args: Any, **kwargs: Any) -> subprocess.CompletedProcess:
+        captured.append(kwargs)
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(at.subprocess, "run", spy)
+    monkeypatch.setattr(
+        at, "_project_python", lambda root, module: ([sys.executable], False)
+    )
+    out = at._run_project_check(tmp_path, "pytest", ["--version"])
+    assert out.startswith("exit=0")
+    assert len(captured) == 1
+    assert captured[0].get("stdin") is subprocess.DEVNULL, (
+        "the check child must get stdin=DEVNULL, not the parent's TTY"
+    )
+
+
 def test_tester_prompt_teaches_retry_here() -> None:
     """Both tester templates must teach the retry_here criterion: a failure
     caused by the task's own changes returns the task to development

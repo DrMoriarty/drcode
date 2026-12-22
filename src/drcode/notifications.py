@@ -694,6 +694,25 @@ class Notifier:
             priority=Priority.HIGH,
         )
 
+    def task_output_token_limit(self, task_title: str) -> None:
+        """A task's run died with OutputTokenLimitExceeded: the response
+        hit the model's max_tokens cap before usable output. Retrying
+        with the same settings is the same cut-off (a full-price request
+        burned each round), so the task is parked until the model
+        configuration changes — raising the role's max_tokens override
+        (or switching the model) returns it to development
+        automatically."""
+        self.notify(
+            self._title("task parked: max_tokens too low"),
+            f"Task “{task_title}”: the response hit the model's "
+            f"max_tokens cap — retrying with the same settings cannot "
+            f"help. Raise the role's max_tokens override or switch the "
+            f"model; the task returns to development automatically "
+            f"after that.",
+            tags=["warning"],
+            priority=Priority.HIGH,
+        )
+
     def pipeline_busy(self) -> None:
         """A run started (development or testing): reset the settled-state
         dedup so the next idle transition notifies again."""

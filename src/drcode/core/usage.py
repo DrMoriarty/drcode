@@ -128,6 +128,34 @@ def _is_context_overflow_error(e: BaseException) -> bool:
 _DETERMINISTIC_REJECTION_MARKERS = ("system message must be at the beginning",)
 
 
+def _is_output_token_limit_error(e: BaseException) -> bool:
+    """Deterministic-until-reconfiguration failure: pydantic-ai raised the
+    PLAIN `OutputTokenLimitExceeded` — the response hit the model's
+    `max_tokens` cap before producing ANY usable output (a thinking/answer
+    cut-off with no tool calls to salvage). NOT an HTTP-level error: a
+    retry with the same settings is guaranteed the same cut-off (another
+    full-price request burned), so the task must wait for the model
+    configuration (max_tokens / the model itself) to change instead of
+    being rescued back into development.
+
+    The `IncompleteToolCall` SUBCLASS is deliberately excluded: a truncated
+    tool-call batch has its own bounded salvage path (valid calls execute,
+    the truncated one gets an honest tool result), and its exhaustion hands
+    over to the ordinary failure path on purpose — that contract must keep
+    working.
+
+    Deliberately checked BEFORE the HTTP classifiers: this error carries
+    no status code and must never fall through to the transient path."""
+    from pydantic_ai.exceptions import (
+        IncompleteToolCall,
+        OutputTokenLimitExceeded,
+    )
+
+    return isinstance(e, OutputTokenLimitExceeded) and not isinstance(
+        e, IncompleteToolCall
+    )
+
+
 def _is_deterministic_request_rejection(e: BaseException) -> bool:
     """Deterministic model failure other than a context overflow: an
     HTTP 400 whose body matches a known deterministic-rejection marker

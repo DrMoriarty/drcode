@@ -40,6 +40,7 @@ from ..core.usage import (
     _is_context_overflow_error,
     _is_deterministic_request_rejection,
     _is_first_request_content_filter,
+    _is_output_token_limit_error,
     _is_retryable_network_error,
     _network_retry_delay,
     format_turn_failure,
@@ -1027,6 +1028,7 @@ class PipelineAgentRunLayer(CoreState):
         self._agent_runs[task_id] = generation
         self._agent_failed.discard(task_id)
         self._agent_dead.discard(task_id)
+        self._agent_config_dead.discard(task_id)
         self._agent_net_retry_at.pop(task_id, None)
         self._current_tool[task_id] = None
         self._tps_samples.pop(task_id, None)
@@ -2179,6 +2181,29 @@ class PipelineAgentRunLayer(CoreState):
                 "delete the task.",
             )
             self.notifier.task_request_rejected(task.title)
+        elif _is_output_token_limit_error(error):
+            # Deterministic UNTIL the model configuration changes: the
+            # response hit the max_tokens cap with NO usable output (a
+            # thinking/answer cut-off — the IncompleteToolCall subclass,
+            # a truncated tool-call batch, has its own bounded salvage
+            # path and is excluded). A retry with the same settings is
+            # the same guaranteed cut-off and burns another full-price
+            # request each round (incident #fbc805da: the derived
+            # max_tokens default of a thinking model), so unlike the
+            # generic failures this task is NOT rescuable — but it is
+            # not dead forever either: a model/max_tokens change releases
+            # it (invalidate_resolved_configs).
+            self._agent_config_dead.add(task_id)
+            self._show_event(
+                task,
+                "The response hit the model's max_tokens cap: retrying "
+                "with the same settings would burn another full request "
+                "on the same cut-off, so the task is parked. Raise the "
+                "max_tokens override for the role (Project model "
+                "settings) or switch the model — the task returns to "
+                "development automatically after that.",
+            )
+            self.notifier.task_output_token_limit(task.title)
         self.manager.storage.save(task)
         # The transition happened outside the manager — report it to the
         # status observers (notifications) explicitly.

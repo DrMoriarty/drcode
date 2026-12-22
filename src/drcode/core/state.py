@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -168,16 +168,77 @@ class CoreState:
         model and silently skip the old model's compaction hard limit
         until the next request is deterministically rejected (incident
         #cca920d5). The surviving pin is dropped when the run ends
-        (`_drop_run_pin_if_idle`)."""
+        (`_drop_run_pin_if_idle`).
+
+        A change to a role's EFFECTIVE configuration (model key or
+        max_tokens) also releases the tasks parked by
+        `_agent_config_dead` (and the session-failed exclusion) of that
+        role: their failure was deterministic only under the old
+        settings — the incident #fbc805da class, a run dying with
+        OutputTokenLimitExceeded under a derived max_tokens default.
+        Without the release the user fixes the setting and the task
+        still sits in the queue until the app is restarted."""
+        # Snapshot BEFORE clearing: the caches still resolve the old
+        # configuration here; after the clear the same calls resolve the
+        # new one.
+        before = {
+            role: (self.resolved_model_key(role), self.resolved_config(role).max_tokens)
+            for role in AgentRole
+        }
         self._resolved_configs.clear()
         self._resolved_model_keys.clear()
         live = self._live_pin_roles()
         if not live:
             self._pinned_resolutions.clear()
+        else:
+            for role in list(self._pinned_resolutions):
+                if role not in live:
+                    del self._pinned_resolutions[role]
+        self._release_config_limited_tasks(before)
+
+    def _release_config_limited_tasks(
+        self, before: Mapping[AgentRole, tuple[str | None, int | None]]
+    ) -> None:
+        """Release session-failed tasks of roles whose EFFECTIVE model
+        configuration changed (model key or max_tokens — see
+        invalidate_resolved_configs). Both exclusions are cleared: the
+        failure that parked the task happened under the old settings, a
+        fresh attempt deserves a clean exclusion slate (a run start
+        clears them anyway — see _prepare_agent_run).
+
+        A bare CoreState (resolution-layer unit tests) has no manager:
+        nothing can be parked on it either."""
+        manager = getattr(self, "manager", None)
+        if manager is None:
             return
-        for role in list(self._pinned_resolutions):
-            if role not in live:
-                del self._pinned_resolutions[role]
+        for role, old in before.items():
+            # Resolve DIRECTLY (no cache writes): the invalidation callers
+            # may keep changing the config around this call (the setup
+            # dialog invalidates BEFORE writing the custom models) — a
+            # cached resolution here would freeze the half-applied state
+            # and serve it to every later consumer.
+            new = (
+                resolve_model_key(self.config, role),
+                resolve_model_config(self.config, role).max_tokens,
+            )
+            if new == old:
+                continue
+            for task in self.manager.tasks.values():
+                if self._task_role(task) is not role:
+                    continue
+                if (
+                    task.id not in self._agent_config_dead
+                    and task.id not in self._agent_failed
+                ):
+                    continue
+                self._agent_config_dead.discard(task.id)
+                self._agent_failed.discard(task.id)
+                self._show_event(
+                    task,
+                    f"Model configuration of the {role.value} role changed "
+                    "(model or max_tokens): the failed attempt is cleared "
+                    "for another development round.",
+                )
 
     # -- per-task agent-model event bookkeeping ------------------------------
     # The effective model key each task's agent last STARTED a run on
@@ -855,6 +916,13 @@ class CoreState:
     # Deterministically-failed subset of _agent_failed (transcript over the
     # model's context window): the rescue escape never lifts it.
     _agent_dead: set[str]
+    # Deterministic-UNTIL-RECONFIGURATION subset of _agent_failed (the
+    # response hit the model's max_tokens cap — OutputTokenLimitExceeded):
+    # the rescue escape never lifts it either (a retry with the same
+    # settings is the same guaranteed cut-off), but a model-configuration
+    # change (max_tokens override, the model itself) releases the task
+    # back into the queue — see invalidate_resolved_configs.
+    _agent_config_dead: set[str]
     _agent_net_count: dict[str, int]
     _agent_net_retry_at: dict[str, float]
     # Task ids whose NEXT run start is the in-place resume of a scheduled

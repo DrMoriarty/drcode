@@ -664,10 +664,14 @@ class PipelineCoreLayer(CoreState):
         The lift applies only to plausibly-transient failures: tasks whose
         failure is deterministic (`_agent_dead` — e.g. a transcript over
         the model's context window, rejected with the same 400 on every
-        attempt) are never lifted, otherwise they would loop
-        error → rescue → error forever. When every failed task is dead,
-        the escape does not fire — the settled-pipeline notification
-        reports those tasks as needing manual intervention.
+        attempt; or `_agent_config_dead` — the response cut off by the
+        model's max_tokens cap, the same guaranteed truncation on every
+        attempt until the setting changes, incident #fbc805da) are never
+        lifted, otherwise they would loop error → rescue → error forever.
+        When every failed task is dead, the escape does not fire — the
+        settled-pipeline notification reports those tasks as needing
+        manual intervention (a config-dead task resumes on its own once
+        the model configuration changes — see invalidate_resolved_configs).
 
         `blocked` (the dependency gate's set, when the caller computed one)
         counts as "cannot be rescued": dependency-blocked tasks are neither
@@ -696,13 +700,16 @@ class PipelineCoreLayer(CoreState):
         queued = self.manager.queued()
         # Only plausibly-transient failures are rescuable: a deterministically
         # dead task (_agent_dead — e.g. a transcript over the model's context
-        # window) keeps its exclusion forever, lifting it would just re-run
-        # the same guaranteed error.
+        # window) or a config-deterministic one (_agent_config_dead — the
+        # response cut off by the max_tokens cap, incident #fbc805da) keeps
+        # its exclusion; lifting it would just re-run the same guaranteed
+        # error (a full-price request each round).
         rescuable = [
             t
             for t in queued
             if t.id in self._agent_failed
             and t.id not in self._agent_dead
+            and t.id not in self._agent_config_dead
             and (blocked is None or t.id not in blocked)
         ]
         if not rescuable or any(
@@ -783,10 +790,19 @@ class PipelineCoreLayer(CoreState):
                 f"transcript over the model's context window "
                 f"(needs manual intervention): {dead}"
             )
+        config_dead = sum(1 for t in remaining if t.id in self._agent_config_dead)
+        if config_dead:
+            reasons.append(
+                "responses over the model's max_tokens cap "
+                "(raise role_max_tokens; returns to development "
+                f"automatically on a model-settings change): {config_dead}"
+            )
         failed = sum(
             1
             for t in remaining
-            if t.id in self._agent_failed and t.id not in self._agent_dead
+            if t.id in self._agent_failed
+            and t.id not in self._agent_dead
+            and t.id not in self._agent_config_dead
         )
         if failed:
             reasons.append(f"failed this session: {failed}")

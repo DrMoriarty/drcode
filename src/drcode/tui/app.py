@@ -861,6 +861,13 @@ class DrCodeApp(ChatViewLayer, ActionsLayer, PipelineLayer, App[None]):
         # task needs manual intervention (delete, or a smaller transcript
         # once mechanical compaction lands). Session-only.
         self._agent_dead: set[str] = set()
+        # Deterministic-UNTIL-RECONFIGURATION subset (the response hit the
+        # model's max_tokens cap — OutputTokenLimitExceeded): the failed-queue
+        # rescue never lifts it (a retry with the same settings is the same
+        # guaranteed cut-off — incident #fbc805da), but a model-configuration
+        # change releases the task (see invalidate_resolved_configs).
+        # Session-only.
+        self._agent_config_dead: set[str] = set()
         # Deadlock escape for a queue where every task failed this session
         # (see PipelineLayer._promote_failed_queue): the rescue-round counter
         # (backoff base 60s doubling, capped) and the earliest monotonic time

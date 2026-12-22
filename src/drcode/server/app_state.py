@@ -255,6 +255,10 @@ class ServerAppState(PipelineLayer):
         # Agent failure bookkeeping (session-scoped).
         self._agent_failed: set[str] = set()
         self._agent_dead: set[str] = set()
+        # Deterministic-until-reconfiguration subset (max_tokens cut-off):
+        # never rescued, released by a model-configuration change (see
+        # invalidate_resolved_configs). Session-only.
+        self._agent_config_dead: set[str] = set()
         self._failed_queue_rounds = 0
         self._failed_queue_retry_at = 0.0
         # Dependency gate.

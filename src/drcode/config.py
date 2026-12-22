@@ -153,6 +153,7 @@ _PROVIDER_FIELDS: frozenset[str] = frozenset(
         "thinking_budget",
         "provider_extra_body",
         "provider_max_parallel_requests",
+        "provider_api",
         "request_timeout",
     }
 )
@@ -241,6 +242,21 @@ class Config(BaseSettings):
     # `ThrottledModel` keyed by (base_url, api_key) — the same provider
     # reached through different roles shares ONE pool of slots.
     provider_max_parallel_requests: int = 0
+    # Which OpenAI wire API the resolved connection's requests use: "chat"
+    # — POST /chat/completions via `OpenAIChatModel` (the historical
+    # behavior), "responses" — POST /responses via `OpenAIResponsesModel`
+    # (required by models that reject tools over Chat Completions while
+    # reasoning is on), "auto" — decide by the model name's pydantic-ai
+    # profile (Responses only for models flagged
+    # `openai_chat_function_tools_require_reasoning_off`). NEVER read from
+    # any json layer (see `_PROVIDER_FIELDS`): written over a Config copy
+    # by `drcode.providers._apply_provider` from the model entry's `api`
+    # (models.json) or from the role's custom model. Consumed by
+    # `agent_model.build_model` / `agent_model.base_model_settings`
+    # (via `agent_model_openai.uses_responses_api`). Junk from a
+    # hand-edited catalog degrades to "auto" at the entry validator, and
+    # any junk here degrades to "auto" again at consumption — never fatal.
+    provider_api: str = "auto"
     # Per-request read/write timeout (SECONDS) of the OpenAI client serving
     # this role's model; 0 (the default) = the OpenAI SDK default
     # (600 s read/write). Set only through the project's per-role override

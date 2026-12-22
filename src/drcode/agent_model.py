@@ -47,8 +47,10 @@ _HEAVY_REEXPORTS = frozenset(
         "build_model",
         "build_throttled_model",
         "OpenAIChatModel",
+        "OpenAIResponsesModel",
         "openai_client_of",
         "unwrap_model",
+        "uses_responses_api",
     }
 )
 

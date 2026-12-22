@@ -212,6 +212,28 @@ def coerce_thinking_budget(value: object) -> int | None:
     return budget if budget > 0 else None
 
 
+# The wire-API choices of a model entry (`ModelEntry.api` /
+# `CustomModelEntry.api`): "chat" — POST /chat/completions
+# (`OpenAIChatModel`), "responses" — POST /responses
+# (`OpenAIResponsesModel`), "auto" (default) — decided at model
+# construction from the model name's pydantic-ai profile (see
+# `agent_model_openai.uses_responses_api`).
+API_CHOICES: tuple[str, ...] = ("chat", "responses", "auto")
+
+
+def coerce_api_choice(value: object) -> str:
+    """Tolerant wire-API-choice coercion shared by the catalog and custom
+    model validators: case-insensitive match against `API_CHOICES`,
+    everything else — junk, numbers, empty strings, None — degrades to
+    "auto" (= decide by the model name's pydantic-ai profile), never a
+    validation error."""
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in API_CHOICES:
+            return normalized
+    return "auto"
+
+
 def _reject_slash(value: str) -> str:
     """Shared validator body: `/` is the separator of the
     "<provider>/<model-id>" reference format and is forbidden in provider
@@ -282,6 +304,18 @@ class ModelEntry(BaseModel):
     price_prompt: float | None = None
     price_completion: float | None = None
     price_cache_read: float | None = None
+    # Which OpenAI wire API this model's requests go to: "chat" — POST
+    # /chat/completions via `OpenAIChatModel` (the historical behavior),
+    # "responses" — POST /responses via `OpenAIResponsesModel` (required
+    # by models that reject function tools over Chat Completions while
+    # reasoning is on — gpt-5.4/5.6, the gpt-6 family — the requests die
+    # with a bare ModelRequestRejectedError before anything is sent),
+    # "auto" (default) — decided at model construction: Responses when
+    # pydantic-ai's model-name profile flags the model as
+    # chat+tools-incompatible (`openai_chat_function_tools_require_reasoning_off`),
+    # Chat for everything else — no behavior change for existing models.
+    # Tolerantly coerced: junk in models.json degrades to "auto".
+    api: str = "auto"
 
     @field_validator("favorite")
     @classmethod
@@ -299,6 +333,11 @@ class ModelEntry(BaseModel):
     @classmethod
     def _coerce_budget(cls, value: object) -> int | None:
         return coerce_thinking_budget(value)
+
+    @field_validator("api", mode="before")
+    @classmethod
+    def _coerce_api(cls, value: object) -> str:
+        return coerce_api_choice(value)
 
     @field_validator(
         "price_prompt", "price_completion", "price_cache_read", mode="before"
@@ -428,6 +467,14 @@ class CustomModelEntry(BaseModel):
     # a custom model is its own connection, so it carries its own cap —
     # see `Provider.max_parallel_requests`.
     max_parallel_requests: int = 0
+    # Wire-API choice — same semantics as the catalog `ModelEntry.api`
+    # ("chat" / "responses" / "auto", junk degrades to "auto").
+    api: str = "auto"
+
+    @field_validator("api", mode="before")
+    @classmethod
+    def _coerce_api(cls, value: object) -> str:
+        return coerce_api_choice(value)
 
     @field_validator("reasoning_effort", mode="before")
     @classmethod
@@ -1462,6 +1509,10 @@ def _apply_provider(config: Config, ref: ModelRef, provider: Provider) -> Config
             update["reasoning_effort"] = entry.reasoning_effort
         if entry.thinking_budget is not None:
             update["thinking_budget"] = entry.thinking_budget
+        # The wire-API choice rides with the model like the reasoning
+        # knobs: "auto" (the default and the coerced junk value) keeps the
+        # name-profile decision in `agent_model.build_model`.
+        update["provider_api"] = entry.api
     resolved = config.model_copy(update=update)
     if explicit_tokens:
         resolved._max_tokens_explicit = True
@@ -1508,6 +1559,9 @@ def _resolve_connection(config: Config, role: AgentRole) -> Config:
                 update["reasoning_effort"] = custom.reasoning_effort
             if custom.thinking_budget is not None:
                 update["thinking_budget"] = custom.thinking_budget
+            # A custom model is a full connection: its wire-API choice too
+            # (see `ModelEntry.api` for the semantics).
+            update["provider_api"] = custom.api
             resolved = config.model_copy(update=update)
             if explicit_tokens:
                 resolved._max_tokens_explicit = True

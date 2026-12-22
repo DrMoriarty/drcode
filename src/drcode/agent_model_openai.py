@@ -28,7 +28,11 @@ from openai import DEFAULT_TIMEOUT, AsyncOpenAI
 from openai import Timeout as timeout_cls
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openai import (
+    OpenAIChatModel,
+    OpenAIChatModelSettings,
+    OpenAIResponsesModel,
+)
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -43,12 +47,14 @@ from .agent_model import (
     _ThrottlePool,
 )
 from .config import Config
-from .providers import REASONING_EFFORT_LEVELS
+from .providers import REASONING_EFFORT_LEVELS, REASONING_EFFORT_OFF
 
 __all__ = [
     "DEFAULT_TIMEOUT",
     "REASONING_EFFORT_LEVELS",
     "AsyncOpenAI",
+    "OpenAIChatModel",
+    "OpenAIResponsesModel",
     "TailInjectionModel",
     "ThrottledModel",
     "base_model_settings",
@@ -56,6 +62,7 @@ __all__ = [
     "build_throttled_model",
     "openai_client_of",
     "unwrap_model",
+    "uses_responses_api",
 ]
 
 # Флаг prompt-кэширования OpenAI-совместимых серверов (vLLM, llama.cpp
@@ -69,6 +76,48 @@ __all__ = [
 # optional key of a wide union type — not directly copyable per pyright).
 CACHE_PROMPT_EXTRA_BODY: dict[str, Any] = {"cache_prompt": True}
 CACHE_PROMPT_SETTINGS: ModelSettings = {"extra_body": CACHE_PROMPT_EXTRA_BODY}
+
+
+# Profile flag pydantic-ai sets on the OpenAI model families that reject
+# function tools over Chat Completions while reasoning is on (gpt-5.4,
+# gpt-5.6, the whole gpt-6 family — gpt-6-luna included): their requests
+# die with a bare ModelRequestRejectedError before anything is sent, and
+# the only working wire API for tool calls is /v1/responses.
+_CHAT_TOOLS_REQUIRE_REASONING_OFF = "openai_chat_function_tools_require_reasoning_off"
+
+
+def uses_responses_api(config: Config) -> bool:
+    """Whether the resolved connection's requests must go to the OpenAI
+    Responses API (POST /responses via `OpenAIResponsesModel`) instead of
+    Chat Completions.
+
+    The choice comes from the catalog/custom model entry's `api` field,
+    carried into the resolved Config as `provider_api` by the resolver:
+
+    - "responses" — always Responses (the manual escape hatch, e.g. a
+      gateway that serves a restricted model under a name pydantic-ai
+      does not know);
+    - "chat" — always Chat Completions, even for a restricted model name
+      (e.g. a proxy that translates /chat/completions itself);
+    - "auto" (default) — Responses only when pydantic-ai's model-name
+      profile flags the model as rejecting tools over Chat Completions
+      (`openai_chat_function_tools_require_reasoning_off`: gpt-5.4/5.6,
+      gpt-6 family), Chat for everything else — the behavior of existing
+      setups does not change at all.
+
+    Junk in the field degrades to "auto" (the entry validator already
+    coerces, this is the second line of defense); a profile lookup
+    failure degrades to Chat — never fatal (principle 0c5910b6)."""
+    choice = (config.provider_api or "").strip().lower()
+    if choice == "responses":
+        return True
+    if choice == "chat":
+        return False
+    try:
+        profile = OpenAIProvider.model_profile(config.model)
+    except Exception:  # noqa: BLE001 - degrade to Chat, never fatal
+        return False
+    return bool(profile and profile.get(_CHAT_TOOLS_REQUIRE_REASONING_OFF))
 
 
 def base_model_settings(config: Config) -> ModelSettings:
@@ -91,7 +140,24 @@ def base_model_settings(config: Config) -> ModelSettings:
       `thinking: {type: enabled, budget_tokens: N}` block.
 
     Setting BOTH knobs is allowed but unusual: the gateway decides which
-    one it honors — set one per model (see `ModelEntry`)."""
+    one it honors — set one per model (see `ModelEntry`).
+
+    When the resolved connection targets the Responses API (see
+    `uses_responses_api`), the chat-only fields are translated/dropped:
+
+    - `cache_prompt` (a vLLM-style Chat Completions flag; strict Responses
+      endpoints reject unknown body fields) is dropped — the Responses API
+      caches prefixes server-side automatically;
+    - `reasoning_effort` moves out of extra_body into the Responses-native
+      `openai_reasoning_effort` setting (a top-level `reasoning_effort`
+      body field is not valid on /responses);
+    - the Anthropic-style `thinking` block is dropped (Responses has no
+      token-budget knob) — and the "off" sentinel becomes the unified
+      `thinking=False` setting, so a model that thinks by default
+      (gpt-6-luna) can still be asked not to.
+
+    Everything else (the provider extra-body fields, `max_tokens` — mapped
+    to `max_output_tokens` by the model itself) passes through."""
     body: dict[str, Any] = {**CACHE_PROMPT_EXTRA_BODY}
     provider_extra = config.provider_extra_body
     if provider_extra:
@@ -111,7 +177,26 @@ def base_model_settings(config: Config) -> ModelSettings:
         "max_tokens": config.max_tokens,
         "extra_body": body,
     }
-    return settings
+    if not uses_responses_api(config):
+        return settings
+    # -- Responses-API conversion (see the docstring) -------------------
+    out_body = dict(body)
+    out_body.pop("cache_prompt", None)
+    effort = out_body.pop("reasoning_effort", None)
+    out_body.pop("thinking", None)
+    # OpenAIChatModelSettings is the OpenAI-extension of ModelSettings —
+    # the home of `openai_reasoning_effort` (the Responses model reads it
+    # from the same settings mapping).
+    converted = OpenAIChatModelSettings(**settings)
+    converted.pop("reasoning_effort", None)
+    if effort in REASONING_EFFORT_LEVELS:
+        converted["openai_reasoning_effort"] = effort
+    elif config.reasoning_effort == REASONING_EFFORT_OFF:
+        # The explicit opt-OUT: suppress the reasoning a thinking-by-default
+        # model (gpt-6-luna) would otherwise enable for itself.
+        converted["thinking"] = False
+    converted["extra_body"] = out_body
+    return converted
 
 
 class TailInjectionModel(WrapperModel):
@@ -386,17 +471,28 @@ def build_model(config: Config, announce_wait: WaitAnnouncer | None = None):
     # system-сообщение и склеивает их только при профиле
     # openai_chat_supports_multiple_system_messages=False — задаём его явно
     # (дефолтный профиль рассчитан на OpenAI, который терпит несколько).
-    return build_throttled_model(
-        OpenAIChatModel(
+    #
+    # The wire-API choice: models flagged by pydantic-ai as rejecting tools
+    # over Chat Completions while reasoning is on (or a model entry pinned
+    # to api: "responses") build an `OpenAIResponsesModel` — the SAME
+    # AsyncOpenAI client, POST /v1/responses — see `uses_responses_api`.
+    provider = OpenAIProvider(openai_client=client)
+    model: Model
+    if uses_responses_api(config):
+        # No profile override: the provider's own model-name profile carries
+        # everything the Responses interface needs; the chat-only
+        # openai_chat_supports_multiple_system_messages knob does not apply
+        # to /responses message rendering.
+        model = OpenAIResponsesModel(config.model, provider=provider)
+    else:
+        model = OpenAIChatModel(
             config.model,
-            provider=OpenAIProvider(openai_client=client),
+            provider=provider,
             profile=OpenAIModelProfile(
                 openai_chat_supports_multiple_system_messages=False
             ),
-        ),
-        config,
-        announce_wait,
-    )
+        )
+    return build_throttled_model(model, config, announce_wait)
 
 
 def build_throttled_model(
@@ -441,10 +537,11 @@ def unwrap_model(model: Model) -> Model:
 def openai_client_of(model: Model) -> AsyncOpenAI:
     """The `AsyncOpenAI` client behind `model` (wrappers peeled off).
 
-    Raises `TypeError` when the chain does not end at an
-    `OpenAIChatModel` — a caller asking for the client of a stubbed model
+    Raises `TypeError` when the chain does not end at an OpenAI model
+    (`OpenAIChatModel` or `OpenAIResponsesModel` — same client type on
+    both wire APIs) — a caller asking for the client of a stubbed model
     has a wiring bug, not a runtime condition to tolerate."""
     inner = unwrap_model(model)
-    if not isinstance(inner, OpenAIChatModel):
+    if not isinstance(inner, (OpenAIChatModel, OpenAIResponsesModel)):
         raise TypeError(f"no OpenAI client behind {type(model).__name__}")
     return inner.client

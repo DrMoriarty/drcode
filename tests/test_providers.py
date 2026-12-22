@@ -163,6 +163,114 @@ def test_provider_extra_body_never_read_from_json_layers(
     assert config.provider_extra_body == {}
 
 
+# -- model entry wire-api choice -----------------------------------------------
+
+
+def test_model_entry_api_coercion() -> None:
+    """The `api` field accepts the three choices case-insensitively; junk
+    degrades to "auto" (never a validation error — a corrupt field must
+    not invalidate the whole catalog, principle 0c5910b6)."""
+    assert ModelEntry(id="m", api="responses").api == "responses"
+    assert ModelEntry(id="m", api="Chat").api == "chat"
+    assert ModelEntry(id="m", api=" AUTO ").api == "auto"
+    for junk in (None, 42, "", "websocket", True, ["chat"]):
+        assert ModelEntry(id="m", api=junk).api == "auto"  # type: ignore[arg-type]
+    assert ModelEntry(id="m").api == "auto"
+
+
+def test_model_entry_api_survives_catalog_roundtrip(user_config_dir: Path) -> None:
+    """A hand-set `api` survives a catalog save/load, and an entry without
+    the field serializes the visible default "auto" — the same
+    "never lose a hand-entered value on a UI re-save" rule as extra_body."""
+    cfg = UserModelsConfig(
+        providers=[
+            Provider(
+                name="openai",
+                base_url="https://api.openai.com/v1",
+                models=[
+                    ModelEntry(id="gpt-6-luna", api="responses"),
+                    ModelEntry(id="gpt-4o"),
+                ],
+            )
+        ]
+    )
+    write_user_catalog(cfg, user_config_dir)
+
+    raw = json.loads((user_config_dir / "models.json").read_text())
+    entries = {m["id"]: m for m in raw["providers"][0]["models"]}
+    assert entries["gpt-6-luna"]["api"] == "responses"
+    assert entries["gpt-4o"]["api"] == "auto"
+
+    loaded = UserModelsStore().load()
+    assert loaded.providers[0].models[0].api == "responses"
+    assert loaded.providers[0].models[1].api == "auto"
+
+
+def test_resolve_carries_provider_api(
+    project_root: Path, user_config_dir: Path
+) -> None:
+    """A catalog reference applies the entry's wire-API choice to the
+    resolved Config (`provider_api`), and an entry without one pins the
+    default "auto"."""
+    write_user_catalog(
+        UserModelsConfig(
+            providers=[
+                Provider(
+                    name="openai",
+                    base_url="https://api.openai.com/v1",
+                    models=[
+                        ModelEntry(id="gpt-6-luna", api="responses"),
+                        ModelEntry(id="small"),
+                    ],
+                )
+            ]
+        ),
+        user_config_dir,
+    )
+    set_project_model(
+        project_root,
+        AgentRole.CODING,
+        ModelRef(provider="openai", model="gpt-6-luna"),
+    )
+    config = make_config(project_root, model="flat-m", base_url="http://flat/v1")
+    resolved = resolve(config, AgentRole.CODING)
+    assert resolved.provider_api == "responses"
+
+    set_project_model(
+        project_root,
+        AgentRole.CODING,
+        ModelRef(provider="openai", model="small"),
+    )
+    assert resolve(config, AgentRole.CODING).provider_api == "auto"
+
+
+def test_resolve_custom_slot_carries_provider_api(project_root: Path) -> None:
+    """A custom model is a full connection: its own wire-API choice too,
+    with junk degrading to "auto" at the validator."""
+    set_project_custom_model(
+        project_root,
+        AgentRole.TESTER,
+        CustomModelEntry(
+            model="gpt-6-luna", base_url="http://custom/v1", api="responses"
+        ),
+    )
+    config = make_config(project_root, model="flat-m", base_url="http://flat/v1")
+    resolved = resolve(config, AgentRole.TESTER)
+    assert resolved.provider_api == "responses"
+    coding = resolve(config, AgentRole.CODING)
+    assert coding.provider_api == "auto"
+
+
+def test_provider_api_never_read_from_json_layers(project_root: Path) -> None:
+    """`provider_api` is a _PROVIDER_FIELDS member: no json layer of Config
+    provides it — the catalog resolver is the only writer."""
+    cfg_dir = project_root / ".drcode"
+    cfg_dir.mkdir()
+    (cfg_dir / "drcode.json").write_text(json.dumps({"provider_api": "responses"}))
+    config = make_config(project_root)
+    assert config.provider_api == "auto"
+
+
 # -- provider max_parallel_requests --------------------------------------------
 
 

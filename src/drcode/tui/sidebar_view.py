@@ -58,7 +58,7 @@ class SidebarLayer(DrCodeState):
         dir_text = literal(self._display_dir())
         where = f"{dir_text}:{literal(branch)}" if branch else dir_text
         if branch:
-            where = f"[@click=app.action_switch_branch]{where}[/]"
+            where = f"[@click=app.switch_branch]{where}[/]"
         self.project_info.update(f"[dim]{where}[/]\n")
 
     def _poll_git_branch(self) -> None:

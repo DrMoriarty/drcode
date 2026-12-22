@@ -155,7 +155,10 @@ async def test_label_clickable_in_git_repo(git_app: DrCodeApp) -> None:
     async with git_app.run_test() as pilot:
         await pilot.press("escape")
         await pilot.pause()
-        assert "app.action_switch_branch" in _click_actions(git_app)
+        # Textual adds the `action_` prefix itself on dispatch — the
+        # link must NOT carry it (`action_action_switch_branch` does
+        # not exist, the click would silently no-op).
+        assert "app.switch_branch" in _click_actions(git_app)
 
 
 async def test_label_not_clickable_without_git(app: DrCodeApp) -> None:

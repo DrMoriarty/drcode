@@ -302,3 +302,35 @@ async def test_label_click_opens_dialog(git_app, git_root) -> None:  # type: ign
         await pilot.press("escape")
         await pilot.pause()
         assert not isinstance(git_app.screen, BranchSwitchDialog)
+
+
+async def test_rendered_click_link_dispatches(git_app, git_root) -> None:  # type: ignore[no-untyped-def]
+    """The rendered project-info label carries an `@click` link, and that
+    link's action must be a real dispatch target: Textual adds the
+    `action_` prefix itself, so a link written as `app.action_switch_branch`
+    looks for `action_action_switch_branch`, finds nothing and the click
+    silently no-ops. Read the action out of the rendered span meta and run
+    it exactly the way Textual dispatches a link click."""
+    from textual.content import Content
+
+    from drcode.tui.branch_switch_dialog import BranchSwitchDialog
+
+    async with git_app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.pause()
+        rendered = git_app.project_info.render()
+        assert isinstance(rendered, Content)
+        clicks: list[str] = []
+        for span in rendered.spans:
+            style = span.style
+            if isinstance(style, str):
+                # Raw markup word (`@click=app.…`) — no color part yet.
+                if "@click=" in style:
+                    clicks.append(style.split("@click=", 1)[1].split()[0])
+                continue
+            if "@click" in style.meta:
+                clicks.append(str(style.meta["@click"]))
+        assert clicks, "the project-info label renders no @click link"
+        assert await git_app.run_action(clicks[0]) is True
+        await pilot.pause()
+        assert isinstance(git_app.screen, BranchSwitchDialog)

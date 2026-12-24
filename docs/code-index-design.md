@@ -1,6 +1,11 @@
 # Языко-агностичный код-индекс для drcode: design-документ
 
-Статус: design (реализация не начата). Язык документа — русский; термины
+Статус: design — РЕАЛИЗОВАН (см. `src/drcode/principles.py` — PrincipleStore и
+`.drcode/architecture/`, `src/drcode/principles_digest.py` — дайджест-инъекция,
+инструменты `list_principles`/`read_principle`/`create_principle`/`update_principle`
+в `agent_build.py`). Ниже — исходный текст дизайна; реализации касаются в первую
+очередь §3–4.
+Язык документа — русский; термины
 инструментов и схемы остаются английскими (они станут именами в коде).
 
 ## 0. Сводка (TL;DR)

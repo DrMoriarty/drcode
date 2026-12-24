@@ -1,5 +1,15 @@
 # `drcode serve`: headless HTTP/WS-сервер поверх `core/` — проектная записка спайка
 
+> **Статус: спайк отработал, план реализован.** Пакет `src/drcode/server/`
+> существует целиком (хост-шов `ServerHost`, JSONL-стрим, aiohttp-REST,
+> auth, WebSocket-канал — эпики E1–E3, см. докстринг `server/__init__.py`);
+> флаг `drcode serve` подключён в `src/drcode/__init__.py`; aiohttp переведён
+> в runtime-зависимости; `desktop/` — клиент `drcode serve`. Раздел §1 ниже —
+> исторический (утверждения вида «AsyncioWorkerRuntime не использует никто»
+> относились к моменту спайка и больше не верны); живую ценность сохранили
+> §3 (протокол блоков — на него ссылается докстринг `server/__init__.py`)
+> и §6 (смета TUI-фронтенда).
+
 Паттерн OpenCode: CLI-ядро поднимает сервер (`drcode serve`), внешние клиенты
 (web UI / desktop shell) ходят по JSON-API — REST для команд, WebSocket для
 live-стрима. Записка фиксирует вердикт реализуемости, разбор шва

@@ -1,6 +1,6 @@
 # Дизайн: клиентская поддержка MCP в drcode (внешние MCP-серверы как источники инструментов)
 
-Статус: утверждённый дизайн (только дизайн, без реализации).
+Статус: утверждённый дизайн; клиентская часть реализована — `src/drcode/mcp/client_config.py`, `client_toolsets.py` (SafeToolset, UNTRUSTED-фрейминг, OAuth) и ключи внешних серверов в `ProjectSettings` (`settings.py`). Исходный текст дизайна сохранён без переработки; фактура «на момент написания» ниже местами устарела — см. пометки в тексте.
 Смежный документ: `docs/mcp-server-design.md` — встроенный MCP-сервер drcode.
 
 ## 0. Мотивация и факт-база
@@ -56,9 +56,10 @@ MCP-сервер (`src/drcode/mcp/`, Streamable HTTP на loopback + stdio-пр�
 - `_EXAMPLE_PLACEHOLDERS` (config.py:86-98) касается только полей `Config` в drcode.json.
 - **Сборка**: `_mcp_submodules()` (drcode.spec:48-71) собирает всё дерево `mcp` кроме
   точного `mcp.cli`/`mcp.cli.*` (фикс #7a3cc827, коммит 3a91284; `excludes=["mcp.cli"]`
-  в Analysis, drcode.spec:128). **fastmcp сейчас не собирается** — серверный код
+  в Analysis, drcode.spec:128). *Обновление:* fastmcp теперь собирается —
+  он явно включён в скрытые импорты `drcode.spec`; серверный код
   drcode работает напрямую с mcp-SDK 2.x; клиентский путь `MCPToolset` тянет fastmcp
-  (fastmcp-slim уже в uv.lock как зависимость extra `mcp` pydantic-ai).
+  (fastmcp-slim в uv.lock как зависимость extra `mcp` pydantic-ai).
 - Архивные задачи сервера (#22b76acf, #cca920d5, #34bfd61a, #6fbc50bc): философия
   «isError, never fatal», «endpoint is a convenience, never a precondition», двойной
   health-гейт (pid + /healthz), per-instance состояние SDK-объектов
@@ -302,6 +303,8 @@ description + `parameters_json_schema` из `ToolDefinition`, pydantic_ai/tools.
     быстрый pre-flight перед активацией, чтобы тул-лист «мертвого» сервера не отъедал
     `init_timeout` у рана, по образцу двойного гейта `endpoint_is_live`
     (endpoint.py:227-235). Таймауты — из записи сервера (`init_timeout`/`call_timeout`).
+    *Обновление:* `health_probe` из этого пункта в реализации пока отсутствует —
+    включён только гейтинг `mcp_servers_enabled`.
   - Дедупликация service-event'ов — как у dependency-blocked событий (per-session
     dedup), чтобы рестартующий сервер не спамил.
 
@@ -312,7 +315,8 @@ description + `parameters_json_schema` из `ToolDefinition`, pydantic_ai/tools.
   в Analysis, drcode.spec:128). Клиентский путь через `MCPToolset` идёт через fastmcp,
   а не через `mcp.client` напрямую — сам по себе вылет `mcp.client` повториться не
   может, но **новая дыра другая**:
-- **fastmcp сейчас не собирается**: серверный код drcode импортирует только mcp-SDK,
+- *Обновление:* fastmcp собирается (явно включён в `drcode.spec`), оговорка ниже —
+  историческая. Серверный код drcode импортирует только mcp-SDK,
   `fastmcp` попадает в venv лишь как транзитивная зависимость extra `mcp` pydantic-ai.
   В `hiddenimports` добавить:
 
@@ -410,8 +414,8 @@ pydantic-ai 2.x — фаза 2 вместе с `DeferredLoadingToolset`).
   ввода OAuth-креденшелов, шифрование filetree-фолбека токенов.
 - Дополнение (точный redirect): fastmcp 4.2.5 строит redirect как
   `http://<callback_host>:<port>/callback` — путь захардкожен. Записи с
-  явным `redirect_uri` собираются субклассом `_ExactRedirectOAuth`
-  (`mcp/client_toolsets.py`): после `_bind` переписываются
+  явным `redirect_uri` собираются субклассом `ExactRedirectOAuth`
+  (`src/drcode/mcp/client_toolsets.py`): после `_bind` переписываются
   `client_metadata.redirect_uris` (drive'ит и authorize-запрос, и token
   exchange) и `_static_client_info.redirect_uris` (что предъявляет
   статический client_id), а `callback_handler` реплицируется с путём из
@@ -428,7 +432,7 @@ pydantic-ai 2.x — фаза 2 вместе с `DeferredLoadingToolset`).
   может отсутствовать, ключница — быть заблокированной или headless);
   недоступный диск или битый каталог деградируют дальше по цепочке с
   service event, никакой шаг не роняет ран. Стор строится один раз на
-  процесс (паттерн `_ExactRedirectOAuth`); разделение по серверам делает
+  процесс (паттерн `ExactRedirectOAuth`); разделение по серверам делает
   сам `TokenStorageAdapter` fastmcp (ключ — полный URL сервера).
   Известный trade-off: filetree-фолбек хранит токены в JSON на диске
   БЕЗ шифрования (права каталога 0700 — единственная защита); шифрование —

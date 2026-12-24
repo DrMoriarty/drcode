@@ -30,9 +30,9 @@ from pydantic_ai.usage import RunUsage
 
 from drcode.mcp.client_config import (
     DEFAULT_TOOL_BUDGET_TOKENS,
+    MCP_SERVERS_DIRNAME,
     McpServerEntry,
     McpServersStore,
-    user_servers_file,
 )
 from drcode.mcp.client_toolsets import (
     UNTRUSTED_DESCRIPTION_SUFFIX,
@@ -46,6 +46,7 @@ from drcode.mcp.client_toolsets import (
     mcp_toolsets_for,
 )
 from drcode.providers import AgentRole
+from tests.mcp_catalog import user_catalog_dir, write_catalog
 
 _UNTRUSTED_START = "----- BEGIN UNTRUSTED MCP TOOL OUTPUT -----"
 _UNTRUSTED_END = "----- END UNTRUSTED MCP TOOL OUTPUT -----"
@@ -60,7 +61,7 @@ def write_json(path: Path, data: object) -> None:
 
 
 def user_config(data: object) -> None:
-    write_json(user_servers_file(), data)
+    write_catalog(user_catalog_dir(), data)
 
 
 def _ctx() -> RunContext[Any]:
@@ -462,37 +463,77 @@ def test_build_toolset_composition_order_and_filters() -> None:
     )
 
 
-# -- tool_budget_tokens config tolerance & merge -----------------------------
+# -- tool_budget_tokens: per-server file key, tolerance & merge ---------------
 
 
-def test_tool_budget_tokens_parsed_from_file(tmp_path: Path) -> None:
-    path = tmp_path / "mcp-servers.json"
-    write_json(path, {"servers": [], "roles": {}, "tool_budget_tokens": 25_000})
-    parsed, _ = McpServersStore(user_path=path).load()
-    assert parsed.tool_budget_tokens == 25_000
+def test_tool_budget_tokens_parsed_from_server_file(tmp_path: Path) -> None:
+    folder = tmp_path / MCP_SERVERS_DIRNAME
+    write_json(
+        folder / "ssh.json",
+        {
+            "id": "ssh",
+            "transport": "stdio",
+            "command": "x",
+            "roles": ["coding"],
+            "tool_budget_tokens": 25_000,
+        },
+    )
+    parsed, _ = McpServersStore(user_dir=folder).load()
+    assert parsed.budget_for("ssh") == 25_000
 
 
 def test_tool_budget_tokens_junk_degrades_to_default(tmp_path: Path) -> None:
-    path = tmp_path / "mcp-servers.json"
+    folder = tmp_path / MCP_SERVERS_DIRNAME
     for junk in ("junk", 0, -5, True, 1.5):
-        write_json(path, {"tool_budget_tokens": junk})
-        parsed, _ = McpServersStore(user_path=path).load()
-        assert parsed.tool_budget_tokens == DEFAULT_TOOL_BUDGET_TOKENS
+        write_json(
+            folder / "ssh.json",
+            {
+                "id": "ssh",
+                "transport": "stdio",
+                "command": "x",
+                "tool_budget_tokens": junk,
+            },
+        )
+        parsed, _ = McpServersStore(user_dir=folder).load()
+        assert parsed.budget_for("ssh") == DEFAULT_TOOL_BUDGET_TOKENS
 
 
-def test_tool_budget_tokens_project_layer_wins(tmp_path: Path) -> None:
-    user = tmp_path / "user.json"
-    project = tmp_path / "project.json"
-    write_json(user, {"tool_budget_tokens": 25_000})
-    write_json(project, {"tool_budget_tokens": 500})
-    parsed, _ = McpServersStore(user_path=user, project_path=project).load()
-    assert parsed.tool_budget_tokens == 500
+def test_tool_budget_tokens_project_file_wins(tmp_path: Path) -> None:
+    folder_user = tmp_path / "user" / MCP_SERVERS_DIRNAME
+    folder_project = tmp_path / "project" / MCP_SERVERS_DIRNAME
+    write_json(
+        folder_user / "ssh.json",
+        {
+            "id": "ssh",
+            "transport": "stdio",
+            "command": "x",
+            "tool_budget_tokens": 25_000,
+        },
+    )
+    write_json(
+        folder_project / "ssh.json",
+        {"id": "ssh", "transport": "stdio", "command": "y", "tool_budget_tokens": 500},
+    )
+    parsed, _ = McpServersStore(user_dir=folder_user, project_dir=folder_project).load()
+    assert parsed.budget_for("ssh") == 500
 
 
-def test_tool_budget_tokens_absent_project_keeps_user(tmp_path: Path) -> None:
-    user = tmp_path / "user.json"
-    project = tmp_path / "project.json"
-    write_json(user, {"tool_budget_tokens": 25_000})
-    write_json(project, {"servers": []})
-    parsed, _ = McpServersStore(user_path=user, project_path=project).load()
-    assert parsed.tool_budget_tokens == 25_000
+def test_tool_budget_tokens_absent_project_file_keeps_user(tmp_path: Path) -> None:
+    folder_user = tmp_path / "user" / MCP_SERVERS_DIRNAME
+    folder_project = tmp_path / "project" / MCP_SERVERS_DIRNAME
+    write_json(
+        folder_user / "ssh.json",
+        {
+            "id": "ssh",
+            "transport": "stdio",
+            "command": "x",
+            "tool_budget_tokens": 25_000,
+        },
+    )
+    write_json(
+        folder_project / "other.json",
+        {"id": "other", "transport": "stdio", "command": "y"},
+    )
+    parsed, _ = McpServersStore(user_dir=folder_user, project_dir=folder_project).load()
+    assert parsed.budget_for("ssh") == 25_000
+    assert parsed.budget_for("other") == DEFAULT_TOOL_BUDGET_TOKENS

@@ -1,10 +1,15 @@
 """MCP client, stage 1 (docs/mcp-client-design.md §1-§2, §6-§7).
 
-Covers the config layer (McpServersStore: two-layer merge, tolerance,
-gitignore entry, mode-0600 writes), the role gating of
-`mcp_toolsets_for` (empty matrix = no tools, ever) and the builder seam
+Covers the config layer (McpServersStore: the per-server catalog folders
+`mcp-servers/`, union-by-id merge with project priority, tolerance,
+gitignore entries, mode-0600 writes), the role gating of
+`mcp_toolsets_for` (no attachment = no tools, ever) and the builder seam
 (`toolsets=` is a pure extension point: the default builds stay exactly
 as before, prefixed tools appear when passed).
+
+The `user_config`/`project_config` helpers accept the compact
+`{"servers": [...], "roles": {...}}` dialect and translate it into the
+per-server file layout (see tests/mcp_catalog.py).
 """
 
 from __future__ import annotations
@@ -29,17 +34,17 @@ from drcode.agent_build import (
 from drcode.config import Config
 from drcode.mcp import client_toolsets
 from drcode.mcp.client_config import (
-    MCP_SERVERS_FILENAME,
+    DEFAULT_TOOL_BUDGET_TOKENS,
+    MCP_SERVERS_DIRNAME,
     OAUTH_INIT_TIMEOUT,
     McpServerEntry,
-    McpServersFile,
+    McpServerFile,
     McpServersStore,
-    project_servers_file,
-    user_servers_file,
 )
 from drcode.mcp.client_toolsets import SafeToolset, mcp_toolsets_for, resolve_prefix
 from drcode.models import TaskKind
 from drcode.providers import AgentRole
+from tests.mcp_catalog import project_catalog_dir, user_catalog_dir, write_catalog
 
 ALL_AGENT_ROLES = (
     AgentRole.CODING,
@@ -52,17 +57,12 @@ ALL_AGENT_ROLES = (
 # -- helpers ---------------------------------------------------------------
 
 
-def write_json(path: Path, data: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data), encoding="utf-8")
+def user_config(data: object) -> Path:
+    return write_catalog(user_catalog_dir(), data)
 
 
-def user_config(data: object) -> None:
-    write_json(user_servers_file(), data)
-
-
-def project_config(root: Path, data: object) -> None:
-    write_json(project_servers_file(root), data)
+def project_config(root: Path, data: object) -> Path:
+    return write_catalog(project_catalog_dir(root), data)
 
 
 def _tool_names(toolsets: list) -> list[str]:
@@ -91,12 +91,13 @@ def _agent_tool_names(agent) -> list[str]:
 # -- config: load / merge / tolerance ---------------------------------------
 
 
-def test_missing_files_yield_empty_default(project_root: Path) -> None:
+def test_missing_folders_yield_empty_default(project_root: Path) -> None:
     config, warnings = McpServersStore(
-        project_path=project_servers_file(project_root)
+        project_dir=project_catalog_dir(project_root)
     ).load()
     assert config.servers == []
     assert config.roles == {}
+    assert config.tool_budgets == {}
     assert warnings == []
 
 
@@ -114,12 +115,14 @@ def test_merge_union_by_id_project_wins(project_root: Path) -> None:
                     "id": "legacy",
                     "transport": "http",
                     "url": "http://127.0.0.1:9000/mcp",
+                    "tool_budget_tokens": 7000,
                 },
             ],
             "roles": {"coding": ["ssh-remote", "legacy"]},
         }
     )
-    # The project redefines ssh-remote (transport change) and adds one.
+    # The project redefines ssh-remote (transport change, its own roles
+    # and budget) and adds one.
     project_config(
         project_root,
         {
@@ -129,6 +132,7 @@ def test_merge_union_by_id_project_wins(project_root: Path) -> None:
                     "transport": "http",
                     "url": "http://127.0.0.1:9001/mcp",
                     "headers": {"Authorization": "Bearer x"},
+                    "tool_budget_tokens": 500,
                 },
                 {"id": "extra", "transport": "stdio", "command": "uvx", "args": ["m"]},
             ],
@@ -136,18 +140,23 @@ def test_merge_union_by_id_project_wins(project_root: Path) -> None:
         },
     )
     config, warnings = McpServersStore(
-        project_path=project_servers_file(project_root)
+        project_dir=project_catalog_dir(project_root)
     ).load()
-    assert [s.id for s in config.servers] == ["ssh-remote", "legacy", "extra"]
+    # Folder scan order: file-name order within a layer (legacy.json <
+    # ssh-remote.json), then the project-only server appended.
+    assert [s.id for s in config.servers] == ["legacy", "ssh-remote", "extra"]
     ssh = config.server_by_id("ssh-remote")
     assert ssh is not None and ssh.transport == "http"
     assert ssh.headers == {"Authorization": "Bearer x"}
-    # A role key present in the project file overrides that role's list.
-    assert config.roles == {"coding": ["ssh-remote", "extra"]}
+    # The winning (project) file's roles and budget come with it; the
+    # user-only server keeps its own (its roles still list it for coding).
+    assert config.roles == {"coding": ["legacy", "ssh-remote", "extra"]}
+    assert config.budget_for("ssh-remote") == 500
+    assert config.budget_for("legacy") == 7000
     assert warnings == []
 
 
-def test_corrupted_file_is_skipped_with_warning(project_root: Path) -> None:
+def test_corrupted_file_skipped_others_survive(project_root: Path) -> None:
     user_config(
         {
             "servers": [{"id": "ok", "transport": "stdio", "command": "x"}],
@@ -155,27 +164,23 @@ def test_corrupted_file_is_skipped_with_warning(project_root: Path) -> None:
         }
     )
     secret = "Bearer super-secret-token"
-    broken_path = project_servers_file(project_root)
+    broken_path = project_catalog_dir(project_root) / "p.json"
     broken_path.parent.mkdir(parents=True, exist_ok=True)
     broken_path.write_text(
         json.dumps(
             {
-                "servers": [
-                    {
-                        "id": "p",
-                        "transport": "http",
-                        "url": "http://x/mcp",
-                        "headers": {"Authorization": secret},
-                    }
-                ]
+                "id": "p",
+                "transport": "http",
+                "url": "http://x/mcp",
+                "headers": {"Authorization": secret},
             }
         ).replace("}", "broken"),
         encoding="utf-8",
     )
     config, warnings = McpServersStore(
-        project_path=project_servers_file(project_root)
+        project_dir=project_catalog_dir(project_root)
     ).load()
-    # The broken layer is skipped WHOLE, the user layer survives.
+    # The broken FILE is skipped whole, the user files survive.
     assert [s.id for s in config.servers] == ["ok"]
     assert len(warnings) == 1 and "invalid JSON" in warnings[0]
     # Secrets never reach the warning texts (file paths and error classes
@@ -183,111 +188,251 @@ def test_corrupted_file_is_skipped_with_warning(project_root: Path) -> None:
     assert all(secret not in w for w in warnings)
 
 
-def test_junk_records_dropped_valid_ones_survive(project_root: Path) -> None:
-    user_config(
-        {
-            "servers": [
-                {"id": "good", "transport": "stdio", "command": "x"},
-                {"id": "no-transport"},  # stdio without command → junk
-                {"junk": True},  # no id → junk
-                "not-even-a-dict",
-                42,
-            ],
-            "roles": {"tester": ["good", "no-transport"], "nonsense": ["x"]},
-        }
+def test_junk_files_skipped_valid_ones_survive(project_root: Path) -> None:
+    folder = project_catalog_dir(project_root)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "good.json").write_text(
+        json.dumps(
+            {"id": "good", "transport": "stdio", "command": "x", "roles": ["tester"]}
+        ),
+        encoding="utf-8",
     )
-    config, warnings = McpServersStore(
-        project_path=project_servers_file(project_root)
-    ).load()
+    (folder / "no-id.json").write_text(
+        json.dumps({"transport": "stdio", "command": "x"}), encoding="utf-8"
+    )
+    (folder / "broken.json").write_text("{nope", encoding="utf-8")
+    (folder / "not-object.json").write_text("[1, 2]", encoding="utf-8")
+    (folder / "subdir.json").mkdir()  # a directory named *.json: ignored
+    (folder / "notes.txt").write_text("not a server", encoding="utf-8")
+    config, warnings = McpServersStore(project_dir=folder).load()
     assert [s.id for s in config.servers] == ["good"]
-    # Unknown role keys and references to dropped records are not fatal —
-    # the resolver just never finds them.
-    assert config.roles == {"tester": ["good", "no-transport"]}
+    assert config.roles == {"tester": ["good"]}
+    # Every skipped file is loud (one file = one server — a silent drop
+    # would be baffling to debug), non-json entries stay silent.
+    assert len(warnings) == 3
+    assert any("no-id.json" in w for w in warnings)
+    assert any("broken.json" in w and "invalid JSON" in w for w in warnings)
+    assert any("not-object.json" in w for w in warnings)
+
+
+def test_symlinked_file_refused(project_root: Path) -> None:
+    folder = project_catalog_dir(project_root)
+    folder.mkdir(parents=True, exist_ok=True)
+    outside = project_root / "elsewhere.json"
+    outside.write_text(
+        json.dumps({"id": "esc", "transport": "stdio", "command": "x"}),
+        encoding="utf-8",
+    )
+    (folder / "esc.json").symlink_to(outside)
+    config, warnings = McpServersStore(project_dir=folder).load()
+    assert config.servers == []
+    assert len(warnings) == 1 and "symlink" in warnings[0]
+
+
+def test_old_single_file_catalog_is_ignored(project_root: Path) -> None:
+    # NO auto-migration, NO read-only fallback (task #69850d1e decision):
+    # the old mcp-servers.json files in either layer are dead — never
+    # read, never reported, never crashy.
+    old_shape = {
+        "servers": [{"id": "ssh", "transport": "stdio", "command": "x"}],
+        "roles": {"coding": ["ssh"]},
+    }
+    user_old = user_catalog_dir().parent / "mcp-servers.json"
+    user_old.parent.mkdir(parents=True, exist_ok=True)
+    user_old.write_text(json.dumps(old_shape), encoding="utf-8")
+    project_old = project_root / ".drcode" / "mcp-servers.json"
+    project_old.parent.mkdir(parents=True, exist_ok=True)
+    project_old.write_text(json.dumps(old_shape), encoding="utf-8")
+    config, warnings = McpServersStore(
+        project_dir=project_catalog_dir(project_root)
+    ).load()
+    assert config.servers == []
+    assert config.roles == {}
     assert warnings == []
 
 
 def test_record_coercion_is_tolerant() -> None:
-    file = McpServersFile.model_validate(
+    entry = McpServerEntry.model_validate(
         {
-            "servers": [
-                {
-                    "id": "ssh",
-                    "transport": "stdio",
-                    "command": "npx",
-                    "env": {"N": 1, "S": "v"},  # non-str values stringified
-                    "init_timeout": "junk",  # → default
-                    "call_timeout": -5,  # → default
-                    "unknown_key": "ignored",  # tolerated, not fatal
-                },
-                {"id": "", "transport": "stdio", "command": "x"},  # junk
-                {"id": "h", "transport": "http"},  # http without url → junk
-            ]
+            "id": "ssh",
+            "transport": "stdio",
+            "command": "npx",
+            "env": {"N": 1, "S": "v"},  # non-str values stringified
+            "init_timeout": "junk",  # → default
+            "call_timeout": -5,  # → default
+            "unknown_key": "ignored",  # tolerated, not fatal
         }
     )
-    assert [s.id for s in file.servers] == ["ssh"]
-    entry = file.servers[0]
     assert entry.env == {"N": "1", "S": "v"}
     assert entry.init_timeout == 5.0 and entry.call_timeout == 300.0
 
 
-def test_project_file_with_roles_only_is_valid(project_root: Path) -> None:
+def test_file_roles_and_budget_are_sanitized_per_file(project_root: Path) -> None:
+    folder = project_catalog_dir(project_root)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "ssh.json").write_text(
+        json.dumps(
+            {
+                "id": "ssh",
+                "transport": "stdio",
+                "command": "x",
+                "roles": ["coding", "nonsense", "tester", 42],
+                "tool_budget_tokens": 2500,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (folder / "plain.json").write_text(
+        json.dumps({"id": "plain", "transport": "stdio", "command": "y"}),
+        encoding="utf-8",
+    )
+    config, warnings = McpServersStore(project_dir=folder).load()
+    assert config.roles == {"coding": ["ssh"], "tester": ["ssh"]}
+    # Unknown role keys never leak into the matrix; the budget is
+    # per-server: explicit for ssh, the default for plain.
+    assert config.budget_for("ssh") == 2500
+    assert config.budget_for("plain") == DEFAULT_TOOL_BUDGET_TOKENS
+    assert warnings == []
+
+
+@pytest.mark.parametrize("junk", ["junk", 0, -5, True, 1.5])
+def test_budget_junk_degrades_to_default(project_root: Path, junk: object) -> None:
+    folder = project_catalog_dir(project_root)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "ssh.json").write_text(
+        json.dumps(
+            {
+                "id": "ssh",
+                "transport": "stdio",
+                "command": "x",
+                "tool_budget_tokens": junk,
+            }
+        ),
+        encoding="utf-8",
+    )
+    config, _ = McpServersStore(project_dir=folder).load()
+    assert config.budget_for("ssh") == DEFAULT_TOOL_BUDGET_TOKENS
+
+
+def test_project_file_roles_override_user_roles(project_root: Path) -> None:
     user_config(
         {
             "servers": [{"id": "ssh", "transport": "stdio", "command": "x"}],
             "roles": {"coding": ["ssh"], "tester": ["ssh"]},
         }
     )
-    project_config(project_root, {"roles": {"tester": []}})
+    # The project file redefines the SAME id with a narrower roles list —
+    # the winning file's roles replace the user ones wholesale.
+    project_config(
+        project_root,
+        {
+            "servers": [{"id": "ssh", "transport": "stdio", "command": "x"}],
+            "roles": {"tester": ["ssh"]},
+        },
+    )
     config, warnings = McpServersStore(
-        project_path=project_servers_file(project_root)
+        project_dir=project_catalog_dir(project_root)
     ).load()
-    assert config.roles == {"coding": ["ssh"], "tester": []}
+    assert config.roles == {"tester": ["ssh"]}
     assert warnings == []
 
 
-def test_gitignore_entry_present() -> None:
-    # The project file carries secrets (env/headers) — it must be in the
-    # private subset, next to the `.drcode/mcp.json` precedent.
+def test_duplicate_id_within_one_folder_last_file_wins(project_root: Path) -> None:
+    folder = project_catalog_dir(project_root)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "a-ssh.json").write_text(
+        json.dumps({"id": "ssh", "transport": "stdio", "command": "x"}),
+        encoding="utf-8",
+    )
+    (folder / "z-ssh.json").write_text(
+        json.dumps({"id": "ssh", "transport": "stdio", "command": "y"}),
+        encoding="utf-8",
+    )
+    config, warnings = McpServersStore(project_dir=folder).load()
+    assert [s.id for s in config.servers] == ["ssh"]
+    assert config.server_by_id("ssh") is not None
+    assert config.server_by_id("ssh").command == "y"  # type: ignore[union-attr]
+    assert len(warnings) == 1 and "duplicate" in warnings[0]
+
+
+def test_gitignore_entries_present() -> None:
+    # The project folder carries secrets (env/headers/oauth) — it must be
+    # in the private subset, next to the `.drcode/mcp.json` precedent.
+    # The OLD single-file entry stays: leftover secret files on upgraded
+    # checkouts must not become committable.
+    assert ".drcode/mcp-servers/" in gitignore.GITIGNORE_ENTRIES
     assert ".drcode/mcp-servers.json" in gitignore.GITIGNORE_ENTRIES
 
 
-def test_save_project_writes_mode_0600(project_root: Path) -> None:
-    path = project_servers_file(project_root)
-    store = McpServersStore(project_path=path)
-    data = McpServersFile.model_validate(
-        {
-            "servers": [
+def test_save_project_writes_mode_0600_files(project_root: Path) -> None:
+    folder = project_catalog_dir(project_root)
+    store = McpServersStore(project_dir=folder)
+    data = [
+        McpServerFile(
+            server=McpServerEntry.model_validate(
                 {
                     "id": "ssh",
                     "transport": "http",
                     "url": "http://x/mcp",
                     "headers": {"Authorization": "Bearer s"},
                 }
-            ],
-            "roles": {"coding": ["ssh"]},
-        }
-    )
+            ),
+            roles=["coding"],
+            tool_budget_tokens=4000,
+        )
+    ]
     written = store.save_project(data)
-    assert written == path
-    mode = stat.S_IMODE(path.stat().st_mode)
+    assert written == [folder / "ssh.json"]
+    mode = stat.S_IMODE((folder / "ssh.json").stat().st_mode)
     assert mode == 0o600
-    roundtripped, _ = McpServersStore(project_path=path).load()
-    assert roundtripped.servers[0].headers == {"Authorization": "Bearer s"}
+    catalog, _ = McpServersStore(project_dir=folder).load()
+    assert catalog.servers[0].headers == {"Authorization": "Bearer s"}
+    assert catalog.roles == {"coding": ["ssh"]}
+    assert catalog.budget_for("ssh") == 4000
+    # The flat on-disk shape: the record fields at the top level.
+    payload = json.loads((folder / "ssh.json").read_text(encoding="utf-8"))
+    assert payload["id"] == "ssh"
+    assert payload["roles"] == ["coding"]
+    assert payload["tool_budget_tokens"] == 4000
+
+
+def test_save_replaces_stale_server_files(project_root: Path) -> None:
+    folder = project_catalog_dir(project_root)
+    store = McpServersStore(project_dir=folder)
+    first = McpServerFile(
+        server=McpServerEntry.model_validate(
+            {"id": "ssh", "transport": "stdio", "command": "x"}
+        )
+    )
+    second = McpServerFile(
+        server=McpServerEntry.model_validate(
+            {"id": "extra", "transport": "stdio", "command": "y"}
+        )
+    )
+    store.save_project([first, second])
+    assert (folder / "ssh.json").is_file() and (folder / "extra.json").is_file()
+    # A catalog save without "ssh" removes its file — the folder always
+    # mirrors the saved catalog (the old whole-file-rewrite semantics).
+    store.save_project([second])
+    assert not (folder / "ssh.json").is_file()
+    assert (folder / "extra.json").is_file()
+    catalog, _ = store.load()
+    assert [s.id for s in catalog.servers] == ["extra"]
 
 
 def test_save_refuses_default_resolved_store_inside_agent(monkeypatch) -> None:
     # Incident ebe6ba15 pattern: a store constructed inside a drcode agent's
     # verification snippet must never write the real user-level catalog.
-    monkeypatch.setenv("DRCODE_TASK_ID", "4bcf3332")
+    monkeypatch.setenv("DRCODE_TASK_ID", "69850d1e")
     with pytest.raises(ValueError, match="drcode run"):
-        McpServersStore(user_path=None).save_user(McpServersFile())
+        McpServersStore().save_user([])
 
 
-def test_user_file_path_resolves_dynamically(monkeypatch, tmp_path: Path) -> None:
+def test_user_folder_path_resolves_dynamically(monkeypatch, tmp_path: Path) -> None:
     from drcode import config as config_module
 
     monkeypatch.setattr(config_module, "_USER_CONFIG_DIR", tmp_path / "cfg")
-    assert user_servers_file() == tmp_path / "cfg" / MCP_SERVERS_FILENAME
+    assert user_catalog_dir() == tmp_path / "cfg" / MCP_SERVERS_DIRNAME
 
 
 # -- gating (§1.3) -----------------------------------------------------------
@@ -367,18 +512,6 @@ def test_disabled_server_skipped_with_note(project_root: Path) -> None:
         == []
     )
     assert len(notes) == 1 and "disabled" in notes[0]
-
-
-def test_unknown_server_id_warns_but_never_fails(project_root: Path) -> None:
-    user_config({"roles": {"coding": ["ghost"]}})
-    notes: list[str] = []
-    assert (
-        mcp_toolsets_for(
-            AgentRole.CODING, project_root=project_root, notify=notes.append
-        )
-        == []
-    )
-    assert len(notes) == 1 and "ghost" in notes[0]
 
 
 def test_project_layer_read_from_drcode_dir(project_root: Path) -> None:
@@ -595,7 +728,7 @@ def test_oauth_dcr_record_loads_without_warning(project_root: Path) -> None:
         }
     )
     config, warnings = McpServersStore(
-        project_path=project_servers_file(project_root)
+        project_dir=project_catalog_dir(project_root)
     ).load()
     assert [s.id for s in config.servers] == ["dcr"]
     assert warnings == []
@@ -636,67 +769,81 @@ def test_oauth_default_redirect_unchanged_without_redirect_uri() -> None:
         {"client_id": "c", "redirect_uri": "http://:19876/cb"},  # no host
     ],
 )
-def test_junk_oauth_block_drops_record_with_warning(
+def test_junk_oauth_block_skips_file_with_warning(
     oauth: object, project_root: Path
 ) -> None:
     user_config(
         {
+            "servers": [{"id": "good", "transport": "stdio", "command": "x"}],
+            "roles": {"coding": ["good"]},
+        }
+    )
+    # The broken server gets its own file (its id is the file name, so
+    # the warning identifies it), a secret nearby must never reach the
+    # warning text.
+    write_catalog(
+        project_catalog_dir(project_root),
+        {
             "servers": [
-                {"id": "good", "transport": "stdio", "command": "x"},
                 {
                     "id": "broken",
                     "transport": "http",
                     "url": "https://x/mcp",
                     "oauth": oauth,
-                    # a secret nearby must never reach the warning text:
                     "headers": {"Authorization": "Bearer super-secret"},
-                },
+                }
             ],
-            "roles": {"coding": ["good", "broken"]},
-        }
+            "roles": {"coding": ["broken"]},
+        },
     )
     config, warnings = McpServersStore(
-        project_path=project_servers_file(project_root)
+        project_dir=project_catalog_dir(project_root)
     ).load()
     assert [s.id for s in config.servers] == ["good"]
     assert len(warnings) == 1
-    assert "broken" in warnings[0] and "oauth" in warnings[0]
+    assert "broken.json" in warnings[0]
     assert "super-secret" not in warnings[0]
 
 
-def test_non_oauth_junk_record_still_dropped_silently(
+def test_non_oauth_junk_record_skipped_with_warning_too(
     project_root: Path,
 ) -> None:
-    # Regression: the oauth-drop warning does not spill over to the
-    # pre-existing silent drop of ordinary junk records.
-    user_config(
+    # One file = one server: a junk record is a junk FILE, and every
+    # skipped file is loud (a silently missing server is baffling to
+    # debug) — unlike the old list format's silent record drops.
+    write_catalog(
+        user_catalog_dir(),
         {
             "servers": [
                 {"id": "good", "transport": "stdio", "command": "x"},
                 {"id": "no-transport"},
             ],
             "roles": {"coding": ["good"]},
-        }
+        },
     )
-    config, warnings = McpServersStore(
-        project_path=project_servers_file(project_root)
-    ).load()
+    config, warnings = McpServersStore().load()
     assert [s.id for s in config.servers] == ["good"]
-    assert warnings == []
+    assert len(warnings) == 1 and "no-transport.json" in warnings[0]
 
 
 def test_oauth_block_survives_save_roundtrip(project_root: Path) -> None:
-    path = project_servers_file(project_root)
-    store = McpServersStore(project_path=path)
-    data = McpServersFile.model_validate(
-        {"servers": [OAUTH_RECORD], "roles": {"research": ["idp-mcp"]}}
-    )
+    folder = project_catalog_dir(project_root)
+    store = McpServersStore(project_dir=folder)
+    data = [
+        McpServerFile(
+            server=McpServerEntry.model_validate(OAUTH_RECORD),
+            roles=["research"],
+        )
+    ]
     store.save_project(data)
-    roundtripped, _ = McpServersStore(project_path=path).load()
-    oauth = roundtripped.servers[0].oauth
+    catalog, _ = McpServersStore(project_dir=folder).load()
+    oauth = catalog.servers[0].oauth
     assert oauth is not None and oauth.client_id == "idp-mcp-agent-prod"
-    # The bookkeeping field never lands in the file.
-    assert '"drop_notes"' not in path.read_text(encoding="utf-8")
+    assert catalog.roles == {"research": ["idp-mcp"]}
+    # The flat on-disk shape carries the record fields at the top level.
+    payload = json.loads((folder / "idp-mcp.json").read_text(encoding="utf-8"))
+    assert payload["id"] == "idp-mcp"
+    assert payload["roles"] == ["research"]
 
 
 def test_stdio_record_tolerates_oauth_block() -> None:

@@ -172,35 +172,33 @@ Without a configured model every message fails with "Model is not configured". I
 ## External MCP servers
 
 Agents can use tools from **external MCP servers** (stdio processes or HTTP
-endpoints) alongside the built-in tools. Servers are configured in a separate
-`mcp-servers.json` file — not in `drcode.json` or `settings.json`, because the
-file carries secrets (env vars, auth headers):
+endpoints) alongside the built-in tools. Servers are configured in their own
+catalog — not in `drcode.json` or `settings.json`, because a server record
+carries secrets (env vars, auth headers) — stored as a FOLDER with one JSON
+file per server (like the skills folders):
 
-- **User level**: `~/.config/drcode/mcp-servers.json` — servers useful in every
+- **User level**: `~/.config/drcode/mcp-servers/` — servers useful in every
   project (e.g. an SSH execution server);
-- **Project level**: `<project>/.drcode/mcp-servers.json` — servers of one
-  project. This file is gitignored and written with mode `0600`.
+- **Project level**: `<project>/.drcode/mcp-servers/` — servers of one
+  project. This folder is gitignored and its files are written with mode
+  `0600`.
 
-The two layers merge on load (union by the record `id`, the project record
-wins; a per-file `roles`/`tool_budget_tokens` key from the project layer
-overrides the user layer's). A corrupted file is skipped whole with a warning
-in the task's chat, never fatal; a junk record inside a valid file is dropped
-without invalidating the others.
-
-An annotated template covering every field — stdio (`command`/`args`/`env`),
-http (`url`/`headers`), tool allow/deny filters, prefixes, timeouts — is
-scaffolded into every project on first start as
-`.drcode/mcp-servers.json.example` (shipped with drcode itself as package
-data): copy it to one of the two locations, drop the `_`-prefixed comment
-keys and edit.
+Each file (`<id>.json`) describes one server self-sufficiently: all record
+fields (`id`, `transport`, `command`/`args`/`env`/`cwd` or `url`/`headers`/
+`oauth`, `tools_allow`/`tools_deny`, `prefix`, timeouts, `enabled`) plus its
+`roles` (the list of roles that receive its tools) and its optional
+`tool_budget_tokens`. The two folders merge on load (union by `id`, the
+project file wins — its roles and budget come with it). A corrupted,
+unreadable or symlinked file is skipped whole with a warning in the task's
+chat — the other files of the folder live on; never fatal.
 
 Key rules:
 
-- **The `roles` matrix is the only switch.** A server only reaches an agent
-  when its `id` is listed under that role (`coding`, `tester`, `research`,
-  `resolver`); an empty/absent matrix means no role gets any MCP tools. The
-  compaction summarizer and the read-only research subagents never receive
-  external tools.
+- **`roles` is the only switch.** A server reaches an agent only for the
+  roles listed in its file (`coding`, `tester`, `research`, `resolver`); a
+  server with an empty/absent `roles` never gets attached. The compaction
+  summarizer and the read-only research subagents never receive external
+  tools.
 - **Tool names are prefixed**: a server's tools appear to the agent as
   `<prefix>_<tool>` (the prefix defaults to the record's `id`), so they can
   never collide with the native tools or with another server's.

@@ -651,6 +651,127 @@ def test_record_dead_end_then_mark_done_goes_to_testing(
     assert manager.get(task.id).status is TaskStatus.TESTING
 
 
+# -- dead end completion cascade -------------------------------------------------
+
+
+def _dead_end_chain(manager: TaskManager) -> tuple[Task, Task]:
+    """A dependency with a recorded dead-end report back in TESTING, plus
+    its direct dependent still queued."""
+    dep = manager.create("dep task", "x", kind=TaskKind.FEATURE)
+    child = manager.create("child task", "input", kind=TaskKind.FEATURE)
+    manager.set_dependencies(child.id, [dep.id])
+    manager.record_dead_end(dep.id, "Goal unreachable: no DB access")
+    manager.mark_done(dep.id)
+    assert dep.status is TaskStatus.TESTING
+    return dep, child
+
+
+def test_dead_end_completion_parks_direct_dependents_in_clarification(
+    manager: TaskManager,
+) -> None:
+    """The success=True verdict on a dead-end task moves every live direct
+    dependent into AWAITING_CLARIFICATION with the standard question and
+    the single 'Да, выполнить задачу' option."""
+    dep, child = _dead_end_chain(manager)
+    manager.set_verification(dep.id, success=True)
+    assert dep.status is TaskStatus.COMPLETED
+    fresh = manager.get(child.id)
+    assert fresh.status is TaskStatus.AWAITING_CLARIFICATION
+    assert fresh.clarification is not None
+    assert len(fresh.clarification.questions) == 1
+    item = fresh.clarification.questions[0]
+    assert dep.id in item.question
+    assert "выполнена не полностью" in item.question
+    assert item.options == ["Да, выполнить задачу"]
+    assert item.agent_proposals == []
+
+
+def test_dead_end_clarification_answer_requeues_dependent(
+    manager: TaskManager,
+) -> None:
+    """The option click is the ordinary send() clarification answer: the
+    dependent returns to QUEUED at the head, ready for promotion."""
+    dep, child = _dead_end_chain(manager)
+    manager.set_verification(dep.id, success=True)
+    manager.send(child.id, "Да, выполнить задачу")
+    fresh = manager.get(child.id)
+    assert fresh.status is TaskStatus.QUEUED
+    assert fresh.queue_head is True
+    assert fresh.clarification is None
+    assert "Да, выполнить задачу" in [e.text for e in fresh.pending_input]
+    manager.promote_next()
+    assert manager.get(child.id).status is TaskStatus.ACTIVE
+
+
+def test_completion_without_dead_end_leaves_dependents_untouched(
+    manager: TaskManager,
+) -> None:
+    """No dead_end_report on the completing task — the automaton is a
+    no-op."""
+    dep = manager.create("dep task", "x", kind=TaskKind.FEATURE)
+    child = manager.create("child task", "input", kind=TaskKind.FEATURE)
+    manager.set_dependencies(child.id, [dep.id])
+    manager.mark_done(dep.id)
+    manager.set_verification(dep.id, success=True)
+    assert manager.get(child.id).status is TaskStatus.QUEUED
+    assert manager.get(child.id).clarification is None
+
+
+def test_dead_end_completion_skips_final_statuses_and_grandchildren(
+    manager: TaskManager,
+) -> None:
+    """NOT transitive: grandchildren keep their status (the ordinary
+    depends_on gate keeps them blocked while their direct dependency sits
+    in AWAITING_CLARIFICATION); already-COMPLETED and TESTING dependents
+    are not touched; HOLD and AWAITING_CLARIFICATION dependents are
+    parked like QUEUED ones."""
+    dep = manager.create("dep task", "x", kind=TaskKind.FEATURE)
+    done = manager.create("done child", "input")
+    manager.set_dependencies(done.id, [dep.id])
+    done.status = TaskStatus.COMPLETED
+    done.completed_at = _now()
+    testing = manager.create("testing child", "input")
+    manager.set_dependencies(testing.id, [dep.id])
+    testing.status = TaskStatus.TESTING
+    held = manager.create("held child", "input")
+    manager.set_dependencies(held.id, [dep.id])
+    manager.set_hold(held.id, on=True)
+    awaiting = manager.create("awaiting child", "input")
+    manager.set_dependencies(awaiting.id, [dep.id])
+    awaiting.status = TaskStatus.AWAITING_CLARIFICATION
+    # The grandchild depends on the DIRECT dependent, not on dep.
+    mid = manager.create("mid child", "input")
+    manager.set_dependencies(mid.id, [dep.id])
+    grandchild = manager.create("grandchild", "input")
+    manager.set_dependencies(grandchild.id, [mid.id])
+
+    manager.record_dead_end(dep.id, "blocked")
+    manager.mark_done(dep.id)
+    manager.set_verification(dep.id, success=True)
+
+    assert manager.get(done.id).status is TaskStatus.COMPLETED
+    assert manager.get(testing.id).status is TaskStatus.TESTING
+    assert manager.get(held.id).status is TaskStatus.AWAITING_CLARIFICATION
+    assert manager.get(awaiting.id).status is TaskStatus.AWAITING_CLARIFICATION
+    # The direct dependent is parked...
+    assert manager.get(mid.id).status is TaskStatus.AWAITING_CLARIFICATION
+    # ...but the grandchild is untouched.
+    assert manager.get(grandchild.id).status is TaskStatus.QUEUED
+    assert manager.get(grandchild.id).clarification is None
+
+
+def test_cancelled_dead_end_completion_does_not_cascade(
+    manager: TaskManager,
+) -> None:
+    """A cancelled completion is a user opt-out: the dependents are not
+    dragged into a clarification."""
+    dep, child = _dead_end_chain(manager)
+    manager.cancel(dep.id)
+    assert dep.status is TaskStatus.COMPLETED
+    assert manager.get(child.id).status is TaskStatus.QUEUED
+    assert manager.get(child.id).clarification is None
+
+
 # -- promote_next ----------------------------------------------------------------
 
 

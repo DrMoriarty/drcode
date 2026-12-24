@@ -13,6 +13,7 @@ from typing import ClassVar
 from .description_linter import verification_section_of
 from .goals import GoalStore
 from .models import (
+    Clarification,
     DeadEndReport,
     Goal,
     GoalStatus,
@@ -252,6 +253,15 @@ class TaskManager:
         # line): when the LAST linked task honestly completes, the goal
         # moves to DONE on its own.
         self.add_completion_listener(self._goal_auto_done)
+        # Dead-end cascade (deterministic, LLM-free): a task completed with
+        # a recorded dead-end report parks its DIRECT dependents (1st level
+        # only — grandchildren stay put and remain blocked by the ordinary
+        # depends_on gate) in AWAITING_CLARIFICATION with a single "Да,
+        # выполнить задачу" option, so the human decides whether the
+        # incomplete dependency is acceptable. Registered after the goal
+        # listeners (their bookkeeping concerns the completed task itself),
+        # before the irreversible secret scrub.
+        self.add_completion_listener(self._dead_end_dependents_clarification)
         # Secret scrubbing (drcode.redact): the ONE-WAY redaction of the
         # agreed deterministic secret patterns on every entry into
         # COMPLETED — transcripts, metadata copies, the compaction
@@ -592,6 +602,54 @@ class TaskManager:
         task.events.append(TaskEvent(kind="goals", text=text))
         task.touch()
         self.storage.save(task)
+
+    def _dead_end_dependents_clarification(
+        self, task: Task, _old: TaskStatus, _origin: str
+    ) -> None:
+        """Completion listener closing the dead-end loop: when a task with
+        a recorded `dead_end_report` honestly completes (the coder
+        reported the goal unreachable as posed, the run still ended in a
+        verdict), every DIRECT dependent (a live task listing this one in
+        `depends_on`) is parked in AWAITING_CLARIFICATION with a single
+        question and one option — "Да, выполнить задачу". Clicking the
+        option is the ordinary send() clarification answer (the task
+        returns to QUEUED at the queue head); the user may instead cancel
+        the task, hold it, or type a corrective comment — every штатный
+        AWAITING_CLARIFICATION mechanism keeps working. NOT transitive:
+        grandchildren keep their status and stay blocked by the ordinary
+        depends_on promotion gate while their direct dependency sits in
+        AWAITING_CLARIFICATION. A cancelled completion is a user opt-out
+        (the human already decided) — no cascade. No dead-end report —
+        no-op. The dependents' transitions go through _save_changed, so
+        fire_status_change (and with it the ntfy HIGH-priority
+        "clarification" notification) fires for each of them."""
+        if task.dead_end_report is None or task.cancelled:
+            return
+        question = (
+            f"Выполнить задачу, несмотря на то, что зависимость "
+            f"{task.id} «{task.title_display}» выполнена не полностью?"
+        )
+        for dep in list(self.tasks.values()):
+            if task.id not in dep.depends_on:
+                continue
+            # Final statuses stay final: a dependent already completed
+            # (or cancelled — also COMPLETED, but opted out) or in
+            # testing is not dragged into a clarification it cannot
+            # honestly answer.
+            if dep.status not in (
+                TaskStatus.QUEUED,
+                TaskStatus.ACTIVE,
+                TaskStatus.HOLD,
+                TaskStatus.AWAITING_CLARIFICATION,
+            ):
+                continue
+            old = dep.status
+            dep.status = TaskStatus.AWAITING_CLARIFICATION
+            dep.clarification = Clarification.single(
+                question, options=["Да, выполнить задачу"]
+            )
+            dep.touch()
+            self._save_changed(dep, old, "system")
 
     def _goal_auto_done(self, task: Task, _old: TaskStatus, _origin: str) -> None:
         """Completion listener closing the goal LIFECYCLE loop: when the

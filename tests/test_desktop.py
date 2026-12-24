@@ -14,8 +14,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from drcode.tui.app import DrCodeApp
 
 # The desktop shell's modules live in desktop/ and are written as plain
 # top-level modules (they are also loaded as scripts by PyInstaller), so
@@ -766,6 +770,71 @@ async def test_dead_end_block_red_left_bar() -> None:
         assert user.styles.border_left[1] == accent
         rendered = dead.render()
         assert "blocked forever" in rendered.plain
+
+
+# ---------------------------------------------------------------------------
+# task header: COMPLETED + dead_end_report (drcode.tui.task_status_view)
+#
+# Same rationale as the block above: the desktop shell shows the same task
+# chat header, and a task completed with a DOWNGRADED acceptance (the
+# coder's report_dead_end) must look different from a clean completion —
+# the status fragment reads "completed · dead end" in orange instead of
+# the green "completed". The sidebar is deliberately out of scope.
+# ---------------------------------------------------------------------------
+
+
+async def test_task_header_completed_dead_end_marker(app: DrCodeApp) -> None:
+    """A COMPLETED task with a dead-end report shows "completed · dead end"
+    in the header's status fragment, in a color distinct from green."""
+    from textual.content import Content
+    from textual.widgets import Static
+
+    from drcode.models import TaskStatus
+
+    async with app.run_test(size=(200, 40)) as pilot:
+        await pilot.pause()
+        task = app.manager.create("do it", "do it")
+        app.manager.record_dead_end(task.id, "The goal needs root SSH access.")
+        task.status = TaskStatus.COMPLETED
+        app.view_task(task.id)
+        await pilot.pause()
+        app.refresh_task_status()
+        mid = app.query_one("#task-status-mid", Static)
+        markup = str(mid.content)
+        assert "completed · dead end" in markup
+        assert "[orange1]completed · dead end[/]" in markup
+        # The rendered fragment really carries the orange style.
+        content = mid.render()
+        assert isinstance(content, Content)
+        plain = content.plain
+        start = plain.index("completed · dead end")
+        styles = {
+            word
+            for span in content.spans
+            if span.start <= start < span.end
+            for word in str(span.style).split()
+        }
+        assert "orange1" in styles
+        assert "green" not in styles
+
+
+async def test_task_header_clean_completed_stays_green(app: DrCodeApp) -> None:
+    """Without a dead-end report the header of a COMPLETED task keeps the
+    ordinary green "completed" — no dead-end marker anywhere."""
+    from textual.widgets import Static
+
+    from drcode.models import TaskStatus
+
+    async with app.run_test(size=(200, 40)) as pilot:
+        await pilot.pause()
+        task = app.manager.create("do it", "do it")
+        task.status = TaskStatus.COMPLETED
+        app.view_task(task.id)
+        await pilot.pause()
+        app.refresh_task_status()
+        markup = str(app.query_one("#task-status-mid", Static).content)
+        assert "[green]completed[/]" in markup
+        assert "dead end" not in markup
 
 
 def test_cocoa_cmd_q_stays_native(monkeypatch: pytest.MonkeyPatch) -> None:

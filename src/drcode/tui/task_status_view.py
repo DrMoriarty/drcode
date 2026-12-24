@@ -180,6 +180,16 @@ class TaskStatusLayer(DrCodeState):
             TaskStatus.AWAITING_CLARIFICATION: "yellow",
         }
         status_color = status_colors[task.status]
+        # A COMPLETED task closed with the coder's report_dead_end is a
+        # DOWNGRADE of the acceptance criteria, not a clean success: its
+        # status fragment reads "completed · dead end" in orange — visibly
+        # distinct from the green "completed" (and from every other status
+        # color of the map above). Header-only: the sidebar is deliberately
+        # left untouched.
+        status_word = task.status.value
+        if task.status is TaskStatus.COMPLETED and task.dead_end_report is not None:
+            status_word = "completed · dead end"
+            status_color = "orange1"
         # Duration counter: only for the statuses where the time spent is
         # meaningful and live — the developer working (ACTIVE) and the
         # tester verifying (TESTING). Stamped at every status transition
@@ -262,7 +272,7 @@ class TaskStatusLayer(DrCodeState):
         # late and step (c) truncates the title past the physical row, so
         # the tail is hard-clipped without an ellipsis.
         status_full_plain = (
-            task.status.value
+            status_word
             + (f" {timer_plain}" if timer_plain is not None else "")
             + marker_plain
         )
@@ -309,7 +319,7 @@ class TaskStatusLayer(DrCodeState):
                 status_markup = f"[{status_color}]{timer_plain}[/]{marker_markup}"
             else:
                 status_markup = (
-                    f"[{status_color}]{task.status.value}[/]"
+                    f"[{status_color}]{status_word}[/]"
                     + (f" [{status_color}]{timer_plain}[/]" if timer_plain else "")
                     + marker_markup
                 )

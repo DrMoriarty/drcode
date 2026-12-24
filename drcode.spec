@@ -97,12 +97,12 @@ a = Analysis(
         # Bundled prompt templates: read via `Path(__file__).parent / "prompts"`,
         # which inside a frozen app resolves to <_MEIPASS>/drcode/prompts.
         (str(ROOT / "src" / "drcode" / "prompts"), "drcode/prompts"),
-        # MCP-servers example (drcode.mcp.client_config.ensure_project_example):
-        # read via `Path(__file__).parent / MCP_EXAMPLE_FILENAME`, which in a
-        # frozen app resolves to <_MEIPASS>/drcode/mcp.
+        # Per-server MCP examples (drcode.mcp.client_config.ensure_project_examples):
+        # read via `Path(__file__).parent / MCP_EXAMPLES_DIRNAME`, which in
+        # a frozen app resolves to <_MEIPASS>/drcode/mcp/examples.
         (
-            str(ROOT / "src" / "drcode" / "mcp" / "mcp-servers.json.example"),
-            "drcode/mcp",
+            str(ROOT / "src" / "drcode" / "mcp" / "examples"),
+            "drcode/mcp/examples",
         ),
         # The bundled read-only web client (`drcode serve`, wave W1):
         # served from disk by drcode/server/web.py via

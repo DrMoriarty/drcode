@@ -37,6 +37,11 @@ The OLD single-file catalog (``mcp-servers.json`` in either layer) is
 NOT read anymore and there is NO auto-migration: the user moves entries
 by hand (a decision recorded in task #69850d1e).
 
+On startup the project catalog folder is SCAFFOLDED with packaged example
+servers (`ensure_project_examples`, called from `Storage.__init__`):
+one ready-to-edit `<id>.json` per server, strictly if-absent, all
+disabled and role-less — examples never attach anything by themselves.
+
 Tolerance rules (the "isError, never fatal" philosophy of the server
 stack, principle 0c5910b6): a corrupted/unreadable/junk FILE is skipped
 WHOLE with a warning (never an exception, the file is left for the user
@@ -55,7 +60,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -450,6 +455,96 @@ def _server_filename(server_id: str) -> str:
     the name is only a hint, collisions collapse onto the same file)."""
     safe = _FILENAME_SAFE.sub("_", server_id).strip("._") or "server"
     return f"{safe}.json"
+
+
+# The packaged example servers: one self-sufficient `<id>.json` per server
+# under `src/drcode/mcp/examples/` (wheel + frozen-bundle data), scaffolded
+# into the project's catalog folder on startup. Each file is a READY
+# per-server record (full `McpServerEntry` fields + `roles` +
+# `tool_budget_tokens`) with explanatory `_..._примечание` comment keys —
+# no service/readme keys anymore: the user edits and enables it in place,
+# nothing to strip or rename.
+MCP_EXAMPLES_DIRNAME = "examples"
+PROJECT_EXAMPLE_IDS: tuple[str, ...] = (
+    "ssh-remote",
+    "filesystem",
+    "project-gateway",
+    "idp-mcp",
+    "drcode-project-b",
+)
+
+
+def _examples_dir() -> Path:
+    """The packaged examples directory next to this module (resolves into
+    the frozen bundle's copy in a PyInstaller app via the `drcode.spec`
+    datas entry)."""
+    return Path(__file__).parent / MCP_EXAMPLES_DIRNAME
+
+
+def ensure_project_examples(
+    project_root: Path, notify: Callable[[str], None] | None = None
+) -> list[str]:
+    """Scaffold the example MCP-server files into the project's catalog.
+
+    On startup every project's `.drcode/mcp-servers/` gets one
+    `<id>.json` per entry of `PROJECT_EXAMPLE_IDS`, copied VERBATIM from
+    the packaged templates (`mcp/examples/<id>.json`) — strictly
+    if-absent: an existing file (an example the user already edited, a
+    real server file that happens to share the name) is NEVER read,
+    compared or overwritten, the existence check is the whole contract.
+    Every example ships with `"enabled": false` and an empty `roles`, so
+    a scaffolded file attaches nothing anywhere: the user edits it and
+    enables it deliberately.
+
+    Never fatal and never raises: an unwritable project directory (no
+    permissions, read-only volume, `.drcode` occupied by a regular file),
+    a missing/broken packaged template — each is one skipped file. Every
+    skip produces a warning TEXT (paths and error classes only) that is
+    appended to the returned list and, when a `notify` sink is given,
+    handed to it too — the callers turn the texts into service events
+    when a run context exists (there is none at `Storage.__init__` time,
+    which is the primary caller). Writes are atomic with mode 0600
+    (`save_project`'s pattern — the folder is gitignored because edited
+    examples carry secrets).
+    """
+    warnings: list[str] = []
+    target_dir = project_servers_dir(project_root)
+    for server_id in PROJECT_EXAMPLE_IDS:
+        target = target_dir / f"{server_id}.json"
+        if target.exists():
+            continue
+        source = _examples_dir() / f"{server_id}.json"
+        try:
+            content = source.read_text(encoding="utf-8")
+        except OSError as exc:
+            warnings.append(
+                f"MCP example {target}: template unreadable "
+                f"({type(exc).__name__}), skipped"
+            )
+            continue
+        try:
+            # mkstemp already opens 0600; os.replace keeps the inode's
+            # mode (endpoint.py's save_endpoint pattern).
+            target_dir.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=target_dir, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(content)
+                os.replace(tmp, target)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+        except OSError as exc:
+            warnings.append(
+                f"MCP example {target}: not written ({type(exc).__name__}), skipped"
+            )
+    if notify is not None:
+        for warning in warnings:
+            try:
+                notify(warning)
+            except Exception:  # noqa: BLE001, S110 - the sink must not kill startup
+                pass
+    return warnings
 
 
 class McpServersStore:

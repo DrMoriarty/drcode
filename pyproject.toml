@@ -107,10 +107,11 @@ pattern = "^(?P<version>[^\\s]+)$"
 [tool.hatch.build.targets.wheel]
 packages = ["src/drcode"]
 # Bundle the bundled template prompts (system prompts, compaction + init_repo
-# templates) and the MCP-servers example as package data inside the wheel.
+# templates) and the per-server MCP example files as package data inside
+# the wheel.
 include = [
     "src/drcode/prompts/**",
-    "src/drcode/mcp/mcp-servers.json.example",
+    "src/drcode/mcp/examples/**",
     "src/drcode/webui/**",
 ]
 

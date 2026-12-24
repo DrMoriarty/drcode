@@ -772,6 +772,49 @@ async def test_dead_end_block_red_left_bar() -> None:
         assert "blocked forever" in rendered.plain
 
 
+def test_input_delivered_block_renders_header_and_body() -> None:
+    """The send_task_input audit block: without an app (no layout yet) the
+    render falls back to the 80-col width and still carries the
+    identifying header plus the FULL delivered text."""
+    from rich.text import Text
+
+    from drcode.tui.blocks import InputDeliveredBlock
+
+    block = InputDeliveredBlock(
+        "Additional input delivered by the agent of task #abcd (send_task_input)",
+        "the FULL delivered text",
+    )
+    content = block.render()
+    assert isinstance(content, Text)
+    assert "task #abcd" in content.plain
+    assert "the FULL delivered text" in content.plain
+
+
+async def test_input_delivered_block_accent_left_bar() -> None:
+    """The delivery audit block wears the USER style: `border-left: thick
+    $accent`, same as UserBlock — visibly different from the red-barred
+    dead-end block and the "event ›" lines."""
+    from textual.app import App, ComposeResult
+    from textual.color import Color
+
+    from drcode.tui.blocks import InputDeliveredBlock
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield InputDeliveredBlock("header: who sent it", "delivered body")
+
+    async with _Host().run_test() as pilot:
+        block = pilot.app.query_one(InputDeliveredBlock)
+        variables = pilot.app.get_css_variables()
+        accent = Color.parse(variables["accent"])
+        assert block.styles.border_left is not None
+        assert block.styles.border_left[0] == "thick"
+        assert block.styles.border_left[1] == accent
+        rendered = block.render()
+        assert "header: who sent it" in rendered.plain
+        assert "delivered body" in rendered.plain
+
+
 # ---------------------------------------------------------------------------
 # task header: COMPLETED + dead_end_report (drcode.tui.task_status_view)
 #

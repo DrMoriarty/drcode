@@ -243,6 +243,40 @@ def test_service_events_on_both_tasks(project_root: Path) -> None:
     assert any("audit me" in e.text for e in reloaded.get(deps.task_id).events)
 
 
+def test_delivery_events_carry_full_text_and_dedicated_kind(
+    project_root: Path,
+) -> None:
+    """The audit records use the dedicated `input-delivered` kind (the
+    timeline renders them as user-style blocks, not `event ›` lines) and
+    keep the FULL delivered text — no 160-char preview, so a long addition
+    never loses its tail."""
+    deps, created = _creator_with_report(project_root)
+    long_text = "first line\n" + "x" * 300
+    _send_task_input(deps, created.id, long_text, "research agent")
+    receiver = [e for e in created.events if e.kind == "input-delivered"]
+    sender = [
+        e for e in deps.manager.get(deps.task_id).events if e.kind == "input-delivered"
+    ]
+    assert len(receiver) == 1
+    assert len(sender) == 1
+    # Receiver record: header names the sender run, body is the FULL text.
+    assert receiver[0].text.startswith(
+        f"Additional input delivered by the research agent of task "
+        f"#{deps.task_id} (send_task_input)\n"
+    )
+    assert long_text in receiver[0].text
+    # Sender mirror: names the target task, carries the same full text.
+    assert sender[0].text.startswith(
+        f"Input delivered into task #{created.id} "
+        f"'{created.title}' by the research agent (send_task_input)\n"
+    )
+    assert long_text in sender[0].text
+    # Both sides persisted with the new kind.
+    reloaded = TaskManager(project_root)
+    assert [e for e in reloaded.get(created.id).events if e.kind == "input-delivered"]
+    assert [e for e in reloaded.get(deps.task_id).events if e.kind == "input-delivered"]
+
+
 # -- hint in the create_* results ----------------------------------------------
 
 

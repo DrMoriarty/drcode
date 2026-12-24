@@ -184,6 +184,50 @@ class DeadEndBlock(Static):
         return self._text
 
 
+class InputDeliveredBlock(UserBlock):
+    """The audit record of a send_task_input delivery: a user-style block
+    (accent left bar, like UserBlock) under an identifying header line.
+
+    Rendered for `input-delivered` TaskEvents — both the receiving task's
+    record and the sender task's mirror. The accent bar marks it as
+    human-entered content; the header names who delivered the text and
+    from which task. The body carries the FULL delivered text (no
+    truncation) and may legitimately duplicate the user prompt the run
+    later consumes — this block is the delivery audit record, not the
+    transcript entry. Markdown-rendered with the same width-cached
+    `_markdown_text` pattern as UserBlock; task-id mentions stay
+    clickable.
+    """
+
+    DEFAULT_CSS = """
+    InputDeliveredBlock {
+        background: $panel;
+        border-left: thick $accent;
+        padding: 1 2;
+    }
+    """
+
+    def __init__(self, header: str, text: str) -> None:
+        # Same lazy markdown render as UserBlock (see its __init__ note):
+        # content_size is 0 until layout, so render() builds the Text once
+        # the width is known.
+        super().__init__(text)
+        self._header = header
+
+    def render(self) -> Text:
+        width = self.content_size.width or self.size.width or 80
+        if self._text is None or self._width != width:
+            body = _markdown_text(self._content, width)
+            linkify(body)
+            header = Text(self._header, style="bold yellow")
+            linkify(header)
+            header.append("\n")
+            header.append_text(body)
+            self._text = header
+            self._width = width
+        return self._text
+
+
 def _header_line_width(widget: Static) -> int:
     """Usable width of a block's header line (0 before layout → fallback)."""
     return widget.content_size.width or widget.size.width or 80

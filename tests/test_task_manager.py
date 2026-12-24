@@ -14,6 +14,7 @@ from drcode.agent import all_user_prompts, serialize_messages
 from drcode.models import (
     PendingInput,
     Task,
+    TaskEvent,
     TaskKind,
     TaskStatus,
     VerificationStatus,
@@ -619,6 +620,36 @@ def test_record_dead_end_persists_and_lands_in_history(
     assert ("dead-end", "Goal unreachable: no DB access") in [
         (role, text) for _, _, role, text in timeline
     ]
+
+
+def test_timeline_input_delivered_event_renders_as_user_block(
+    manager: TaskManager,
+) -> None:
+    """The send_task_input delivery audit records (kind `input-delivered`)
+    map to their own user-style timeline role carrying the full text,
+    while ordinary `system` events still map to the "event" line role."""
+    task = manager.create("t", "x", kind=TaskKind.FEATURE)
+    delivered_text = (
+        "Additional input delivered by the agent of task #abcd "
+        "(send_task_input)\nthe FULL delivered text"
+    )
+    task.events = [
+        TaskEvent(text="plain system failure"),
+        TaskEvent(kind="input-delivered", text=delivered_text),
+    ]
+
+    from drcode.tui.chat_timeline import ChatTimelineLayer
+
+    class _Stub:
+        _consumed_prompts: ClassVar[dict[str, Any]] = {}
+        _format_event = staticmethod(ChatTimelineLayer._format_event)
+
+    timeline = ChatTimelineLayer._build_task_timeline(cast(Any, _Stub()), task, task.id)
+    entries = [(role, text) for _, _, role, text in timeline]
+    assert ("input-delivered", delivered_text) in entries
+    assert any(
+        role == "event" and "plain system failure" in text for role, text in entries
+    )
 
 
 def test_record_dead_end_one_shot(manager: TaskManager) -> None:

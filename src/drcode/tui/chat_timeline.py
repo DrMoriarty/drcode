@@ -36,6 +36,7 @@ from ..task_mentions import POI_HEADING, WORKFLOW_HEADING
 from .blocks import (
     AssistantBlock,
     DeadEndBlock,
+    InputDeliveredBlock,
     ReasoningBlock,
     ToolCallBlock,
     UserBlock,
@@ -671,10 +672,14 @@ class ChatTimelineLayer(DrCodeState):
         # Service events (failures, skips) — human-only, with timestamps;
         # interleaved at the position they occurred at. The dead-end report
         # is an event too, but renders as its own red-barred block, not an
-        # "event ›" line.
+        # "event ›" line. Same for the send_task_input delivery audit
+        # records (`input-delivered`): user-style accent-barred blocks with
+        # the full delivered text, not "event ›" lines.
         for event in task.events:
             if event.kind == "dead-end":
                 _add(event.at, "dead-end", event.text)
+            elif event.kind == "input-delivered":
+                _add(event.at, "input-delivered", event.text)
             else:
                 _add(event.at, "event", self._format_event(event))
         # Queued user input — interleaved by the moment it was TYPED, not
@@ -1153,6 +1158,14 @@ class ChatTimelineLayer(DrCodeState):
             # RED left bar (DeadEndBlock) — visually distinct from the
             # accent-barred user blocks and the "event ›" lines around it.
             block = DeadEndBlock(text)
+        elif role == "input-delivered":
+            # A send_task_input delivery audit record (receiver side and
+            # the sender's mirror): first line is the identifying header
+            # (who delivered, from which task), the rest is the FULL
+            # delivered text — mounted as a user-style accent-barred
+            # block, not an "event ›" line.
+            header, _, body = text.partition("\n")
+            block = InputDeliveredBlock(header, body)
         elif role == "system":
             note = None
             self._write_chat(

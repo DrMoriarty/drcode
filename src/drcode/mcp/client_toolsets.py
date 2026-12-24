@@ -1,6 +1,6 @@
 """External MCP servers as tool sources — toolset assembly.
 
-The single seam between the mcp-servers.json config and the agents
+The single seam between the mcp-servers catalog folders and the agents
 (§2 of docs/mcp-client-design.md): `mcp_toolsets_for(role, ...)` reads
 the two config layers through `McpServersStore` and returns the
 pydantic-ai toolsets for ONE role. `agent_build` stays thin — the
@@ -57,6 +57,7 @@ from drcode.mcp.client_config import (
     DEFAULT_TOOL_BUDGET_TOKENS,
     McpServerEntry,
     McpServersStore,
+    project_servers_dir,
 )
 from drcode.providers import AgentRole
 from drcode.transcript import estimate_tokens
@@ -313,10 +314,10 @@ def mcp_toolsets_for(
     - `role`: the serving role. COMPACTION and SUBAGENT always get `[]` —
       the summarizer must never carry tools, and the read-only research
       subagents must never gain external side-effecting ones.
-    - `project_root`: when given, the project layer
-      (`<root>/.drcode/mcp-servers.json`) is read on top of the user
-      layer; the project record wins per id.
-    - `notify`: optional sink for warning texts (corrupted config layers,
+    - `project_root`: when given, the project catalog folder
+      (`<root>/.drcode/mcp-servers/`) is read on top of the user one;
+      the project file wins per id.
+    - `notify`: optional sink for warning texts (corrupted config files,
       skipped servers, prefix collisions) — the callers turn them into
       service events; failures inside the sink are swallowed here.
     """
@@ -325,10 +326,8 @@ def mcp_toolsets_for(
         return []
 
     store = McpServersStore(
-        project_path=(
-            project_root / ".drcode" / "mcp-servers.json"
-            if project_root is not None
-            else None
+        project_dir=(
+            project_servers_dir(project_root) if project_root is not None else None
         )
     )
     try:
@@ -359,7 +358,7 @@ def mcp_toolsets_for(
         if server is None:
             warn(
                 f"MCP server '{server_id}' listed for role '{role.value}' "
-                "but not defined in any mcp-servers.json layer — skipped"
+                "but not defined in any mcp-servers catalog folder — skipped"
             )
             continue
         if not server.enabled:
@@ -373,7 +372,7 @@ def mcp_toolsets_for(
             default_env,
             used_prefixes,
             warn,
-            budget_tokens=config.tool_budget_tokens,
+            budget_tokens=config.budget_for(server.id),
             oauth_cls=oauth_cls,
         )
         if toolset is not None:

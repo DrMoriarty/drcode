@@ -1251,8 +1251,9 @@ class PipelineAgentRunLayer(CoreState):
             # at activation from the MAIN checkout's skills dir.
             skills_block=self._skills_block(task, role),
             # External MCP servers (docs/mcp-client-design.md §2): read at
-            # activation from the user + project mcp-servers.json layers,
-            # gated by the roles matrix (empty = none, the safe default).
+            # activation from the user + project mcp-servers/ catalog
+            # folders, gated by the per-server roles lists (empty = none,
+            # the safe default).
             # Note the MAIN project root — under worktree isolation the
             # project config lives in the main checkout's .drcode/.
             mcp_toolsets=self._mcp_toolsets(task, role),

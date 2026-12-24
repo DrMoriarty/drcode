@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
 import signal
 import sys
@@ -42,11 +41,9 @@ _UNTRUSTED_END = "----- END UNTRUSTED MCP TOOL OUTPUT -----"
 
 
 def write_user_config(data: object) -> None:
-    from drcode.mcp.client_config import user_servers_file
+    from tests.mcp_catalog import user_catalog_dir, write_catalog
 
-    path = user_servers_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data), encoding="utf-8")
+    write_catalog(user_catalog_dir(), data)
 
 
 def _server_record(tmp_path: Path, **extra: Any) -> tuple[dict[str, Any], Path]:

@@ -1,41 +1,61 @@
 """External MCP servers as tool sources — configuration.
 
 The config layer of the MCP client (§1 of docs/mcp-client-design.md):
-external MCP servers an agent may connect to live in their OWN catalog
-file, `mcp-servers.json`, by the model of `models.json` — a list of
-records with nested env/headers secrets does not belong into
+external MCP servers an agent may connect to live in their OWN catalog,
+stored BY THE MODEL OF THE SKILLS FOLDER (`skills.py`): a DIRECTORY with
+ONE self-sufficient JSON file per server, not a single list file.
+A record with nested env/headers/oauth secrets does not belong into
 `drcode.json` (whose `_EXAMPLE_PLACEHOLDERS` machinery) or
 `settings.json` (deliberately committable, see `mcp/endpoint.py` for
-the "secrets never in a committed file" rule).
+the "secrets never in a committed file" rule) — and one file per server
+keeps hand-editing, diffing and per-server deletion trivial.
 
 Two layers, merged on load:
 
-- user level: ``~/.config/drcode/mcp-servers.json`` — servers useful
+- user level: ``~/.config/drcode/mcp-servers/`` — servers useful
   everywhere (e.g. SSH execution);
-- project level: ``.drcode/mcp-servers.json`` — servers of one project.
+- project level: ``.drcode/mcp-servers/`` — servers of one project.
 
-Union by record ``id``; on a duplicate the PROJECT record wins ("the
-specific layer sits on top", as in ``providers._resolve_connection``).
-The project file contains secrets (env/headers), so it is listed in
-``gitignore.GITIGNORE_ENTRIES`` and written with mode 0600.
+Each file (``<id>.json`` by convention; the id is validated from the
+CONTENT, the name is only a hint) carries ALL fields of one
+`McpServerEntry` (id, transport, command/args/env/cwd or url/headers/
+oauth, tools_allow/tools_deny, prefix, timeouts, enabled) PLUS the two
+keys that used to live at the old single-file level:
+
+- ``roles`` — the LIST of role keys (``MCP_ROLE_KEYS``) this server is
+  attached to (replaces the old ``roles`` matrix);
+- ``tool_budget_tokens`` — the §3.3 cost ceiling for THIS server's tool
+  list (replaces the old file-level default).
+
+Merge: union by record ``id``; on a duplicate the PROJECT file wins
+("the specific layer sits on top", as in ``providers._resolve_connection``)
+— its roles and budget come with it. The project folder contains secrets
+(env/headers), so it is listed in ``gitignore.GITIGNORE_ENTRIES`` and
+written with mode 0600.
+
+The OLD single-file catalog (``mcp-servers.json`` in either layer) is
+NOT read anymore and there is NO auto-migration: the user moves entries
+by hand (a decision recorded in task #69850d1e).
 
 Tolerance rules (the "isError, never fatal" philosophy of the server
-stack): a corrupted/unreadable file is skipped WHOLE with a warning
-(never an exception, the file is left for the user to fix), while junk
-records inside a valid file are dropped individually — one bad server
-never invalidates the others (the `_normalized_hosts` pattern of
-`settings.py`). A dropped record is silent by default (hand-written
-files often carry half-finished entries), EXCEPT records carrying an
-`oauth` block: an OAuth server that silently vanishes is baffling to
-debug, so such a drop produces a warning line (no field VALUES — error
-class and message only, per the "secrets never in warnings" rule).
+stack, principle 0c5910b6): a corrupted/unreadable/junk FILE is skipped
+WHOLE with a warning (never an exception, the file is left for the user
+to fix) while the other files of the folder live on — with one file per
+server there is no "junk record inside a valid file" case anymore, so
+every skip is loud (a silently missing server is baffling to debug).
+A file without a valid ``id`` is skipped with a warning, too. Symlinked
+files are refused (the escape-hatch rule of the skills scanner). Warning
+texts carry file paths and error classes only, never field VALUES (per
+the "secrets never in warnings" rule).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -44,17 +64,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from drcode import config as _config
 
-MCP_SERVERS_FILENAME = "mcp-servers.json"
-MCP_EXAMPLE_FILENAME = "mcp-servers.json.example"
+MCP_SERVERS_DIRNAME = "mcp-servers"
 
-# The bundled annotated template, shipped as package data next to this
-# module (pyproject `include` + drcode.spec `datas` carry it into wheels
-# and frozen bundles). Read at call time, never at import time.
-_EXAMPLE_PATH = Path(__file__).resolve().parent / MCP_EXAMPLE_FILENAME
-
-# Role keys of the per-role gating matrix ("roles" in the file). COMPACTION
-# is listed for completeness of the format; the implementation IGNORES it —
-# the compaction summarizer must never carry tools at all.
+# Role keys of the per-role gating matrix ("roles" in a server file).
+# COMPACTION is listed for completeness of the format; the implementation
+# IGNORES it — the compaction summarizer must never carry tools at all.
 MCP_ROLE_KEYS: tuple[str, ...] = (
     "coding",
     "tester",
@@ -81,8 +95,8 @@ OAUTH_INIT_TIMEOUT = 300.0
 # cost-estimated by the chars/4 heuristic (transcript.estimate_tokens); a
 # server whose list exceeds the budget does NOT attach — one full catalog
 # from a real server (bvisible/mcp-ssh-manager, 37 tools) is ≈43.5k "tokens",
-# a third of a typical window. Overridable per file with the top-level
-# `tool_budget_tokens` key (project layer wins on merge).
+# a third of a typical window. Overridable per server file with the
+# `tool_budget_tokens` key.
 DEFAULT_TOOL_BUDGET_TOKENS = 10_000
 
 
@@ -107,7 +121,7 @@ class McpOAuthConfig(BaseModel):
     Validation is deliberately STRICT inside the block: a half-written
     oauth config silently falling back to "no auth" (or a random port)
     would be worse than the record being dropped with a warning — the
-    record-level tolerance (drop + warn, never fatal) is the safety net.
+    file-level tolerance (skip + warn, never fatal) is the safety net.
     """
 
     model_config = ConfigDict(extra="ignore")  # tolerant to unknown keys
@@ -194,9 +208,11 @@ class McpOAuthConfig(BaseModel):
 class McpServerEntry(BaseModel):
     """One external MCP server record (§1.2 of the design doc).
 
-    Validation failures are not allowed to escape to the file level:
-    `McpServersFile`'s tolerant before-validator drops a record that does
-    not validate, keeping the rest of the file alive.
+    This is the PURE server record — the connection shape plus its tool
+    budget filters. The per-server catalog FILE wraps it with the
+    role-attachment keys (see `McpServerFile`); validation failures are
+    not allowed to escape to the store: a file that does not validate is
+    skipped with a warning, the rest of the folder lives on.
     """
 
     model_config = ConfigDict(extra="ignore")  # tolerant to unknown keys
@@ -217,8 +233,8 @@ class McpServerEntry(BaseModel):
     # authenticates via fastmcp's OAuth provider instead of static
     # `headers`. `client_id` inside is optional — without it fastmcp
     # performs dynamic client registration (RFC 7591). Only meaningful
-    # for transport="http" (ignored for stdio). Junk block → the record
-    # is dropped with a warning.
+    # for transport="http" (ignored for stdio). Junk block → the file
+    # is skipped with a warning.
     oauth: McpOAuthConfig | None = None
     # common (tools_allow/tools_deny budgets are stage 2, the fields are
     # part of the format already — tolerated and preserved, unused):
@@ -298,11 +314,75 @@ class McpServerEntry(BaseModel):
         return DEFAULT_INIT_TIMEOUT
 
 
-def _record_label(raw: dict[str, Any]) -> str:
-    """A log-safe label of a dropped record: the id when identifiable,
-    'without id' otherwise (never any field values)."""
-    rid = raw.get("id")
-    return f"'{rid}'" if isinstance(rid, str) and rid.strip() else "without id"
+def _clean_roles(raw: Any) -> list[str]:
+    """Sanitize a file's `roles` value: keep the known role keys only,
+    strings only (junk keys/values are ignored, never fatal)."""
+    if not isinstance(raw, list):
+        return []
+    return [r for r in raw if isinstance(r, str) and r in MCP_ROLE_KEYS]
+
+
+def _clean_budget(raw: Any) -> int | None:
+    """Sanitize a file's `tool_budget_tokens` value: junk degrades to
+    None (= "not set" → DEFAULT_TOOL_BUDGET_TOKENS at use time), never
+    invalidates the file."""
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, (int, float))
+        or raw <= 0
+        or (isinstance(raw, float) and not raw.is_integer())
+    ):
+        return None
+    return int(raw)
+
+
+class McpServerFile(BaseModel):
+    """ONE per-server catalog file: the server record plus the two keys
+    that used to live at the old single-file level.
+
+    The on-disk shape is FLAT — the `McpServerEntry` fields at the top
+    level, `roles` and `tool_budget_tokens` next to them — so a file
+    reads as one server and stays hand-editable:
+
+    ``{"id": "ssh", "transport": "stdio", "command": "npx", ...,
+    "roles": ["coding"], "tool_budget_tokens": 5000}``
+
+    `roles` carries the role keys (MCP_ROLE_KEYS) this server is attached
+    to; `tool_budget_tokens` is the §3.3 cost ceiling for THIS server
+    (None = DEFAULT_TOOL_BUDGET_TOKENS). `save_project`/`save_user`
+    serialize this shape (a None budget is omitted).
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    server: McpServerEntry
+    roles: list[str] = Field(default_factory=list)
+    tool_budget_tokens: int | None = None
+
+    @classmethod
+    def parse(cls, data: Any) -> McpServerFile:
+        """Parse one file's decoded JSON (flat shape).
+
+        Raises on a non-object document or an invalid server record —
+        the store turns that into a skip-with-warning, never a crash.
+        Junk `roles`/`tool_budget_tokens` keys degrade (never fatal).
+        """
+        if not isinstance(data, dict):
+            raise TypeError("a server file must be a JSON object")
+        server = McpServerEntry.model_validate(data)
+        return cls(
+            server=server,
+            roles=_clean_roles(data.get("roles")),
+            tool_budget_tokens=_clean_budget(data.get("tool_budget_tokens")),
+        )
+
+    def to_payload(self) -> dict[str, Any]:
+        """The flat on-disk shape (the record fields + roles + budget)."""
+        payload: dict[str, Any] = dict(self.server.model_dump())
+        payload["roles"] = self.roles
+        if self.tool_budget_tokens is not None:
+            payload["tool_budget_tokens"] = self.tool_budget_tokens
+        return payload
 
 
 def _brief(exc: ValidationError) -> str:
@@ -313,72 +393,24 @@ def _brief(exc: ValidationError) -> str:
     return f"{err.get('type', 'error')}: {err.get('msg', 'invalid record')}"
 
 
-class McpServersFile(BaseModel):
-    """The parsed content of one mcp-servers.json file (tolerant)."""
+class McpServersCatalog:
+    """The merged in-memory view of both catalog folders (never a file).
 
-    model_config = ConfigDict(extra="ignore")
+    `servers` is the union by id (project layer wins on duplicates), in
+    user-then-project file order. `roles` maps a role key to the ids of
+    the winning files that attach it. `tool_budgets` carries the explicit
+    per-server budgets; `budget_for` resolves one against the default.
+    """
 
-    servers: list[McpServerEntry] = Field(default_factory=list)
-    roles: dict[str, list[str]] = Field(default_factory=dict)
-    # Estimated-tokens ceiling for one server's tool list (§3.3); junk in
-    # the file degrades to the default, never invalidates the layer.
-    tool_budget_tokens: int = DEFAULT_TOOL_BUDGET_TOKENS
-    # Why records were dropped (oauth-block failures only — see the module
-    # docstring); `exclude=True` keeps it out of `save_project` output.
-    drop_notes: list[str] = Field(default_factory=list, exclude=True)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _tolerant(cls, data: Any) -> Any:
-        """Drop junk records, keep valid ones — one bad server must never
-        invalidate the file (settings.py's `_normalized_hosts` pattern)."""
-        if not isinstance(data, dict):
-            raise TypeError("mcp-servers.json must be a JSON object")
-        data = dict(data)
-        drops: list[str] = []
-        raw_servers = data.get("servers", [])
-        servers: list[McpServerEntry] = []
-        if isinstance(raw_servers, list):
-            for raw in raw_servers:
-                if not isinstance(raw, dict):
-                    continue
-                try:
-                    servers.append(McpServerEntry.model_validate(raw))
-                except ValidationError as exc:
-                    # A dropped record is silent — except one carrying an
-                    # `oauth` block: a silently missing authenticated
-                    # server is too baffling to debug. Only error class +
-                    # message go into the note, never field values
-                    # (client_secret must not reach the log).
-                    if "oauth" in raw:
-                        drops.append(
-                            f"server record {_record_label(raw)} dropped: "
-                            f"invalid 'oauth' block ({_brief(exc)})"
-                        )
-                    continue
-        data["servers"] = servers
-        data["drop_notes"] = drops
-        raw_roles = data.get("roles", {})
-        roles: dict[str, list[str]] = {}
-        if isinstance(raw_roles, dict):
-            for key, ids in raw_roles.items():
-                if key not in MCP_ROLE_KEYS or not isinstance(ids, list):
-                    continue  # unknown role key / junk value: ignored
-                roles[key] = [i for i in ids if isinstance(i, str) and i.strip()]
-        data["roles"] = roles
-        budget = data.get("tool_budget_tokens")
-        if (
-            isinstance(budget, bool)
-            or not isinstance(budget, (int, float))
-            or budget <= 0
-            or (isinstance(budget, float) and not budget.is_integer())
-        ):
-            # Junk = the key is treated as ABSENT (the field default
-            # applies, the layer does not override the other one).
-            data.pop("tool_budget_tokens", None)
-        else:
-            data["tool_budget_tokens"] = int(budget)
-        return data
+    def __init__(
+        self,
+        servers: Sequence[McpServerEntry] = (),
+        roles: dict[str, list[str]] | None = None,
+        tool_budgets: dict[str, int] | None = None,
+    ) -> None:
+        self.servers: list[McpServerEntry] = list(servers)
+        self.roles: dict[str, list[str]] = roles or {}
+        self.tool_budgets: dict[str, int] = tool_budgets or {}
 
     def server_by_id(self, server_id: str) -> McpServerEntry | None:
         for server in self.servers:
@@ -386,9 +418,14 @@ class McpServersFile(BaseModel):
                 return server
         return None
 
+    def budget_for(self, server_id: str) -> int:
+        """The effective §3.3 budget of one server: its file's explicit
+        `tool_budget_tokens`, else DEFAULT_TOOL_BUDGET_TOKENS."""
+        return self.tool_budgets.get(server_id, DEFAULT_TOOL_BUDGET_TOKENS)
 
-def user_servers_file() -> Path:
-    """Path of the user-level catalog (XDG_CONFIG_HOME-aware).
+
+def user_servers_dir() -> Path:
+    """Path of the user-level catalog folder (XDG_CONFIG_HOME-aware).
 
     Resolved dynamically through the config module (never imported by
     value): the conftest sandbox and the per-task run_bash redirect both
@@ -396,178 +433,192 @@ def user_servers_file() -> Path:
     time would pin the store to whichever env was live first (the
     incident-ebe6ba15 trap `usage_store.usage_file` documents).
     """
-    return _config._USER_CONFIG_DIR / MCP_SERVERS_FILENAME
+    return _config._USER_CONFIG_DIR / MCP_SERVERS_DIRNAME
 
 
-def project_servers_file(project_root: Path) -> Path:
-    """Path of the project-level catalog: `<project>/.drcode/mcp-servers.json`."""
-    return project_root / ".drcode" / MCP_SERVERS_FILENAME
+def project_servers_dir(project_root: Path) -> Path:
+    """Path of the project-level catalog: `<project>/.drcode/mcp-servers/`."""
+    return project_root / ".drcode" / MCP_SERVERS_DIRNAME
 
 
-def project_example_file(project_root: Path) -> Path:
-    """Path of the scaffolded template: `<project>/.drcode/mcp-servers.json.example`."""
-    return project_root / ".drcode" / MCP_EXAMPLE_FILENAME
+_FILENAME_SAFE = re.compile(r"[^A-Za-z0-9._-]")
 
 
-def ensure_project_example(project_root: Path) -> None:
-    """Scaffold the annotated MCP-servers template into the project.
-
-    On startup every project gets `<root>/.drcode/mcp-servers.json.example`
-    (a hint how external MCP servers are configured) unless it already
-    exists — the file is a template the user may edit/commit, so it is
-    written strictly if-absent (`ensure_user_config_dir` pattern). The
-    `.drcode/` directory is created lazily, only when the file is actually
-    written. Never fatal: an unwritable project directory (no permissions,
-    read-only volume, `.drcode` occupied by a regular file) just means no
-    template — the MCP client stack reads the real `mcp-servers.json` and
-    could not care less.
-    """
-    target = project_example_file(project_root)
-    if target.exists():
-        return
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(_EXAMPLE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
-    except OSError:
-        pass
+def _server_filename(server_id: str) -> str:
+    """The file name for a server id: `<id>.json` when the id is already
+    a safe name, else a sanitized variant (the id lives in the CONTENT —
+    the name is only a hint, collisions collapse onto the same file)."""
+    safe = _FILENAME_SAFE.sub("_", server_id).strip("._") or "server"
+    return f"{safe}.json"
 
 
 class McpServersStore:
-    """Loads the two mcp-servers.json layers and merges them.
+    """Loads the two per-server catalog folders and merges them.
 
-    Constructor accepts explicit paths (tests, tooling); the defaults
-    resolve dynamically at load time, so the conftest sandbox applies.
-    `load()` never raises: corrupted layers come back as warnings (texts
-    for service events — they contain file paths and error classes,
-    never file CONTENT: env/headers secrets must not reach the log).
+    Constructor accepts explicit directories (tests, tooling); the
+    defaults resolve dynamically at load time, so the conftest sandbox
+    applies. `load()` never raises: corrupted files come back as warnings
+    (texts for service events — they contain file paths and error
+    classes, never file CONTENT: env/headers secrets must not reach the
+    log).
     """
 
     def __init__(
         self,
-        user_path: Path | None = None,
-        project_path: Path | None = None,
+        user_dir: Path | None = None,
+        project_dir: Path | None = None,
     ) -> None:
-        self.user_path = user_path
-        self.project_path = project_path
+        self.user_dir = user_dir
+        self.project_dir = project_dir
 
-    def _read_layer(self, path: Path) -> tuple[McpServersFile | None, str | None]:
-        """Parse one file: (file, None) on success, (None, warning) when the
-        layer must be skipped whole, (None, None) when absent."""
-        try:
-            raw = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None, None  # absent layer is fine
-        except (OSError, UnicodeDecodeError) as exc:
-            return None, f"unreadable ({type(exc).__name__}), layer skipped"
-        try:
-            data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
-            return None, "invalid JSON, layer skipped"
-        try:
-            return McpServersFile.model_validate(data), None
-        except (ValidationError, TypeError, ValueError) as exc:
-            # Defensive: _tolerant absorbs junk records; a non-dict
-            # document (TypeError from the before-validator) is still
-            # only a skipped layer, never a crash.
-            if isinstance(exc, ValidationError):
-                return (
-                    None,
-                    f"invalid structure ({exc.error_count()} errors), layer skipped",
-                )
-            return None, "invalid structure, layer skipped"
-
-    def load(self) -> tuple[McpServersFile, list[str]]:
+    def load(self) -> tuple[McpServersCatalog, list[str]]:
         """Merged view (project wins per id) + warning texts.
 
-        Role matrix merge: a role key present in the PROJECT file overrides
-        that whole role's list (the specific layer sits on top); keys only
-        in the user file pass through.
+        A server's roles and budget come from its WINNING file: when the
+        project layer redefines an id, its roles/budget replace the user
+        ones wholesale (the specific layer sits on top).
         """
-        merged = McpServersFile()
         warnings: list[str] = []
-        by_id: dict[str, McpServerEntry] = {}
-        user_roles: dict[str, list[str]] = {}
-        project_roles: dict[str, list[str]] | None = None
-        user_budget: int | None = None
-        project_budget: int | None = None
+        files_by_id: dict[str, McpServerFile] = {}
+        for directory in self._layers():
+            for path, parsed in self._scan_dir(directory, warnings):
+                files_by_id[parsed.server.id] = parsed  # later layer wins
 
-        for path, layer in self._layers():
-            if path is None:
+        catalog = McpServersCatalog(
+            servers=[f.server for f in files_by_id.values()],
+        )
+        for server_file in files_by_id.values():
+            for role in server_file.roles:
+                catalog.roles.setdefault(role, []).append(server_file.server.id)
+            if server_file.tool_budget_tokens is not None:
+                catalog.tool_budgets[server_file.server.id] = (
+                    server_file.tool_budget_tokens
+                )
+        return catalog, warnings
+
+    def _layers(self) -> list[Path]:
+        return [
+            self.user_dir or user_servers_dir(),
+            *([self.project_dir] if self.project_dir is not None else []),
+        ]
+
+    def _scan_dir(
+        self, directory: Path, warnings: list[str]
+    ) -> list[tuple[Path, McpServerFile]]:
+        """Parse every `*.json` file of one catalog folder, sorted by name.
+
+        Every skipped file appends ONE warning (the others live on); a
+        missing folder and non-json entries are silently fine.
+        """
+        try:
+            entries = sorted(os.scandir(directory), key=lambda e: e.name)
+        except FileNotFoundError:
+            return []  # an absent layer is fine
+        except OSError as exc:
+            warnings.append(
+                f"MCP config {directory}: unreadable ({type(exc).__name__}), "
+                "folder skipped"
+            )
+            return []
+        found: list[tuple[Path, McpServerFile]] = []
+        seen_ids: dict[str, str] = {}
+        for entry in entries:
+            path = Path(entry.path)
+            if not entry.name.endswith(".json") or entry.is_dir():
                 continue
-            parsed, warning = self._read_layer(path)
+            if entry.is_symlink():
+                # The skills-scanner rule: a symlinked file may point
+                # anywhere — refused, never followed.
+                warnings.append(f"MCP config {path}: symlink refused, file skipped")
+                continue
+            parsed, warning = self._read_file(path)
             if warning is not None:
                 warnings.append(f"MCP config {path}: {warning}")
                 continue
             if parsed is None:
                 continue
-            warnings.extend(f"MCP config {path}: {note}" for note in parsed.drop_notes)
-            for server in parsed.servers:
-                by_id[server.id] = server  # later (project) layer wins
-            if layer == "project":
-                project_roles = dict(parsed.roles)
-                if "tool_budget_tokens" in parsed.model_fields_set:
-                    project_budget = parsed.tool_budget_tokens
-            else:
-                user_roles.update(parsed.roles)
-                if "tool_budget_tokens" in parsed.model_fields_set:
-                    user_budget = parsed.tool_budget_tokens
+            previous = seen_ids.get(parsed.server.id)
+            if previous is not None:
+                warnings.append(
+                    f"MCP config {path}: duplicate id '{parsed.server.id}' "
+                    f"(already defined in {previous}) — this file overrides it"
+                )
+            seen_ids[parsed.server.id] = entry.name
+            found.append((path, parsed))
+        return found
 
-        merged.servers = list(by_id.values())
-        merged.roles = {**user_roles, **(project_roles or {})}
-        # The specific layer sits on top, as for the role matrix.
-        if project_budget is not None:
-            merged.tool_budget_tokens = project_budget
-        elif user_budget is not None:
-            merged.tool_budget_tokens = user_budget
-        return merged, warnings
+    def _read_file(self, path: Path) -> tuple[McpServerFile | None, str | None]:
+        """Parse one file: (file, None) on success, (None, warning) when the
+        file must be skipped, (None, None) never (absence is handled by the
+        scandir)."""
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return None, f"unreadable ({type(exc).__name__}), file skipped"
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            return None, "invalid JSON, file skipped"
+        try:
+            return McpServerFile.parse(data), None
+        except (ValidationError, TypeError, ValueError) as exc:
+            if isinstance(exc, ValidationError):
+                return None, f"invalid server record ({_brief(exc)}), file skipped"
+            return None, "invalid structure, file skipped"
 
-    def _layers(self) -> list[tuple[Path | None, str]]:
-        layers: list[tuple[Path | None, str]] = [
-            (self.user_path or user_servers_file(), "user")
-        ]
-        project = self.project_path
-        if project is None:
-            return layers
-        return [*layers, (project, "project")]
-
-    def save_project(self, data: McpServersFile) -> Path:
-        """Atomically write the PROJECT file with mode 0600.
+    def save_project(self, servers: Sequence[McpServerFile]) -> list[Path]:
+        """Atomically write the PROJECT folder: one 0600 file per server.
 
         `tempfile.mkstemp` already opens with 0600 — the secrets are never
         readable by other users, not even for the instant before a later
         chmod; `os.replace` keeps the inode's mode (endpoint.py's
-        save_endpoint pattern). Refuses to run inside a drcode agent's
-        verification snippet without explicit paths (incident ebe6ba15: a
-        default-resolved store must never clobber the real user files).
+        save_endpoint pattern). The folder is the catalog's source of
+        truth: stale `*.json` files (servers removed since the last save)
+        are deleted, mirroring the old whole-file rewrite. Refuses to run
+        inside a drcode agent's verification snippet without explicit
+        paths (incident ebe6ba15: a default-resolved store must never
+        clobber the real user files).
         """
-        if self.project_path is None:
+        if self.project_dir is None:
             raise ValueError(
-                "save_project requires an explicit project_path"
-                " (a default-resolved store must never write the real file)"
+                "save_project requires an explicit project_dir"
+                " (a default-resolved store must never write the real folder)"
             )
-        return self._write(self.project_path, data)
+        return self._write(self.project_dir, servers)
 
-    def save_user(self, data: McpServersFile) -> Path:
-        """Atomically write the USER file (mode 0600 — it carries secrets too)."""
-        return self._write(self.user_path or user_servers_file(), data)
+    def save_user(self, servers: Sequence[McpServerFile]) -> list[Path]:
+        """Atomically write the USER folder (mode 0600 — it carries secrets too)."""
+        return self._write(self.user_dir or user_servers_dir(), servers)
 
     @staticmethod
-    def _write(path: Path, data: McpServersFile) -> Path:
+    def _write(directory: Path, servers: Sequence[McpServerFile]) -> list[Path]:
         if os.environ.get("DRCODE_TASK_ID"):  # agent snippet guard
             raise ValueError(
-                "refusing to write mcp-servers.json from inside a drcode run"
+                "refusing to write the mcp-servers catalog from inside a drcode run"
             )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = (
-            json.dumps(json.loads(data.model_dump_json()), indent=2, ensure_ascii=False)
-            + "\n"
-        )
-        fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(payload)
-            os.replace(tmp, path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        return path
+        directory.mkdir(parents=True, exist_ok=True)
+        written: list[Path] = []
+        for server_file in servers:
+            path = directory / _server_filename(server_file.server.id)
+            payload = (
+                json.dumps(server_file.to_payload(), indent=2, ensure_ascii=False)
+                + "\n"
+            )
+            fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            written.append(path)
+        # Catalog replacement semantics (the old whole-file rewrite):
+        # server files no longer in the save are removed.
+        for stale in directory.glob("*.json"):
+            if stale not in written:
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass  # left for the user, never fatal
+        return written

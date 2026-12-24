@@ -914,20 +914,35 @@ class TestConfigLayersCrashSafety:
         ids=["broken-json", "empty", "list-root", "null-root"],
     )
     def test_mcp_servers_layers_corrupted(self, tmp_path, raw):
-        user = _write(tmp_path / "user-mcp.json", raw)
-        project = _write(tmp_path / ".drcode" / "mcp-servers.json", raw)
-        store = McpServersStore(user_path=user, project_path=project)
+        user_dir = tmp_path / "user" / "mcp-servers"
+        project_dir = tmp_path / ".drcode" / "mcp-servers"
+        _write(user_dir / "srv.json", raw)
+        _write(project_dir / "srv.json", raw)
+        store = McpServersStore(user_dir=user_dir, project_dir=project_dir)
         merged, warnings = store.load()
         assert merged.servers == []
-        assert len(warnings) == 2  # both layers reported, neither fatal
+        assert len(warnings) == 2  # both junk files reported, neither fatal
 
     def test_mcp_servers_layers_binary(self, tmp_path):
-        user = _write_binary(tmp_path / "user-mcp.json")
-        project = _write_binary(tmp_path / ".drcode" / "mcp-servers.json")
-        store = McpServersStore(user_path=user, project_path=project)
+        user_dir = tmp_path / "user" / "mcp-servers"
+        project_dir = tmp_path / ".drcode" / "mcp-servers"
+        _write_binary(user_dir / "srv.json")
+        _write_binary(project_dir / "srv.json")
+        store = McpServersStore(user_dir=user_dir, project_dir=project_dir)
         merged, warnings = store.load()
         assert merged.servers == []
         assert len(warnings) == 2
+
+    def test_mcp_servers_junk_file_leaves_other_files_alive(self, tmp_path):
+        user_dir = tmp_path / "user" / "mcp-servers"
+        _write(user_dir / "broken.json", "{broken")
+        _write(
+            user_dir / "ok.json",
+            '{"id": "ok", "transport": "stdio", "command": "x", "roles": ["coding"]}',
+        )
+        merged, warnings = McpServersStore(user_dir=user_dir).load()
+        assert [s.id for s in merged.servers] == ["ok"]
+        assert len(warnings) == 1 and "broken.json" in warnings[0]
 
     @pytest.mark.parametrize(
         "raw",

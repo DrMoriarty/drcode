@@ -673,8 +673,9 @@ class ChatTimelineLayer(DrCodeState):
         # interleaved at the position they occurred at. The dead-end report
         # is an event too, but renders as its own red-barred block, not an
         # "event ›" line. Same for the send_task_input delivery audit
-        # records (`input-delivered`): user-style accent-barred blocks with
-        # the full delivered text, not "event ›" lines.
+        # records (`input-delivered`): user-style accent-barred blocks.
+        # The receiver-side record is header-only — the delivered text
+        # itself is the user prompt rendered right next to it.
         for event in task.events:
             if event.kind == "dead-end":
                 _add(event.at, "dead-end", event.text)
@@ -1159,11 +1160,13 @@ class ChatTimelineLayer(DrCodeState):
             # accent-barred user blocks and the "event ›" lines around it.
             block = DeadEndBlock(text)
         elif role == "input-delivered":
-            # A send_task_input delivery audit record (receiver side and
-            # the sender's mirror): first line is the identifying header
-            # (who delivered, from which task), the rest is the FULL
-            # delivered text — mounted as a user-style accent-barred
-            # block, not an "event ›" line.
+            # A send_task_input delivery audit record: first line is the
+            # identifying header (who delivered, from which task); the
+            # body, when present, is the delivered text. The receiver-side
+            # record carries no body — the text itself lands in the
+            # transcript as a user prompt and renders as the neighbouring
+            # user block. Mounted as a user-style accent-barred block, not
+            # an "event ›" line.
             header, _, body = text.partition("\n")
             block = InputDeliveredBlock(header, body)
         elif role == "system":

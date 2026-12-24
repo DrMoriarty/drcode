@@ -223,34 +223,41 @@ def test_duplicate_send_not_duplicated(project_root: Path) -> None:
 
 def test_service_events_on_both_tasks(project_root: Path) -> None:
     """Every delivery is audited twice: the receiver's event log names
-    the sender run and the appended text; the sender's own log records
-    what was delivered where (who and what)."""
+    the sender run (header only — the delivered text itself lands as the
+    user prompt, not in the event log); the sender's own log records
+    what was delivered where (who and a quoted preview)."""
     deps, created = _creator_with_report(project_root)
     _send_task_input(deps, created.id, "audit me", "research agent")
     receiver_events = [e.text for e in created.events]
     sender_events = [e.text for e in deps.manager.get(deps.task_id).events]
     assert any(
-        f"research agent of task #{deps.task_id}" in t and "audit me" in t
+        f"research agent of task #{deps.task_id}" in t and "audit me" not in t
         for t in receiver_events
     )
     assert any(
         f"task #{created.id}" in t and f"'{created.title}'" in t and "audit me" in t
         for t in sender_events
     )
-    # Both sides persisted.
+    # Both sides persisted: the receiver log has the header (no text
+    # copy), the sender log the text preview.
     reloaded = TaskManager(project_root)
-    assert any("audit me" in e.text for e in reloaded.get(created.id).events)
+    assert any(
+        f"research agent of task #{deps.task_id}" in e.text
+        for e in reloaded.get(created.id).events
+    )
     assert any("audit me" in e.text for e in reloaded.get(deps.task_id).events)
 
 
-def test_delivery_events_carry_full_text_and_dedicated_kind(
+def test_delivery_events_carry_header_only_and_dedicated_kind(
     project_root: Path,
 ) -> None:
     """The receiver audit record uses the dedicated `input-delivered` kind
     (the timeline renders it as a user-style block, not `event ›` lines)
-    and keeps the FULL delivered text — no 160-char preview, so a long
-    addition never loses its tail. The sender side keeps the plain
-    `system` record with the 160-char preview."""
+    and carries ONLY the identifying header — no copy of the delivered
+    text: the text itself is delivered as a user prompt and renders as
+    the neighbouring user block, so a body here would duplicate it. The
+    sender side keeps the plain `system` record with the 160-char
+    preview — there it is the only copy of the text."""
     deps, created = _creator_with_report(project_root)
     long_text = "first line\n" + "x" * 300
     _send_task_input(deps, created.id, long_text, "research agent")
@@ -258,12 +265,12 @@ def test_delivery_events_carry_full_text_and_dedicated_kind(
     sender = [e for e in deps.manager.get(deps.task_id).events if e.kind == "system"]
     assert len(receiver) == 1
     assert len(sender) == 1
-    # Receiver record: header names the sender run, body is the FULL text.
-    assert receiver[0].text.startswith(
+    # Receiver record: header only — the delivered text must NOT be in it.
+    assert receiver[0].text == (
         f"Additional input delivered by the research agent of task "
-        f"#{deps.task_id} (send_task_input)\n"
+        f"#{deps.task_id} (send_task_input)"
     )
-    assert long_text in receiver[0].text
+    assert long_text not in receiver[0].text
     # Sender mirror: names the target task, carries only a quoted preview —
     # truncated at 160 chars, the long tail must NOT be there.
     assert sender[0].text == (

@@ -851,6 +851,25 @@ def test_input_delivered_block_body_does_not_inherit_header_style() -> None:
         )
 
 
+def test_input_delivered_block_header_only_renders_bare_header() -> None:
+    """The receiver-side audit record stores the header with NO body (the
+    delivered text renders as the neighbouring user prompt): an empty body
+    must render the bare header line — no dangling blank line after it."""
+    from rich.text import Text
+
+    from drcode.tui.blocks import InputDeliveredBlock
+
+    block = InputDeliveredBlock(
+        "Additional input delivered by the agent of task #abcd (send_task_input)",
+        "",
+    )
+    content = block.render()
+    assert isinstance(content, Text)
+    assert content.plain == (
+        "Additional input delivered by the agent of task #abcd (send_task_input)"
+    )
+
+
 async def test_input_delivered_block_accent_left_bar() -> None:
     """The delivery audit block wears the USER style: `border-left: thick
     $accent`, same as UserBlock — visibly different from the red-barred

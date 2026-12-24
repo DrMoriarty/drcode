@@ -583,18 +583,18 @@ def _send_task_input(
     # Audit trail on both sides (chat-visible service events, never model
     # context): who appended what into which task. The receiver side gets a
     # dedicated `input-delivered` kind (not `system`): the timeline renders
-    # it as a user-style accent-barred block instead of an "event ›" line,
-    # and the text keeps the FULL delivered text (no preview truncation —
-    # the truncation is exactly what made the addition easy to lose) with
-    # the identifying header as its first line. The sender side keeps the
-    # plain `system` record with a 160-char preview — the full text already
-    # lives in the target task.
+    # it as a user-style accent-barred block — header ONLY, with no copy of
+    # the delivered text: the text itself is delivered as a user prompt and
+    # is rendered right next to this block as one, so a body here would show
+    # the same text twice in a row. The sender side keeps the plain `system`
+    # record with a 160-char preview — the full text already lives in the
+    # target task.
     delivered.events.append(
         TaskEvent(
             kind="input-delivered",
             text=(
                 f"Additional input delivered by the {sender_label} of task "
-                f"#{deps.task_id} (send_task_input)\n{stripped}"
+                f"#{deps.task_id} (send_task_input)"
             ),
         )
     )

@@ -192,13 +192,14 @@ class InputDeliveredBlock(UserBlock):
     """The audit record of a send_task_input delivery: a user-style block
     (accent left bar, like UserBlock) under an identifying header line.
 
-    Rendered for `input-delivered` TaskEvents — both the receiving task's
-    record and the sender task's mirror. The accent bar marks it as
-    human-entered content; the header names who delivered the text and
-    from which task. The body carries the FULL delivered text (no
-    truncation) and may legitimately duplicate the user prompt the run
-    later consumes — this block is the delivery audit record, not the
-    transcript entry. Markdown-rendered with the same width-cached
+    Rendered for `input-delivered` TaskEvents — the receiving task's
+    record (header only: the delivered text itself lands in the
+    transcript as a user prompt and renders as the neighbouring user
+    block) and, with a body, the sender task's mirror if it ever uses
+    this kind. The accent bar marks it as human-entered content; the
+    header names who delivered the text and from which task. An empty
+    body renders the bare header line — no dangling blank line.
+    Markdown-rendered with the same width-cached
     `_markdown_text` pattern as UserBlock; task-id mentions stay
     clickable.
     """
@@ -232,8 +233,9 @@ class InputDeliveredBlock(UserBlock):
             out = Text()
             out.append(self._header, style="bold yellow")
             linkify(out)
-            out.append("\n")
-            out.append_text(body)
+            if self._content:
+                out.append("\n")
+                out.append_text(body)
             self._text = out
             self._width = width
         return self._text

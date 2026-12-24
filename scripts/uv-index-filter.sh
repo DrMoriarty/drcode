@@ -16,7 +16,13 @@
 # Canonical registry:        https://pypi.org/simple
 # Canonical package files:   https://files.pythonhosted.org/packages/
 # Artifactory simple index:  https://artifactory.x5.ru/artifactory/api/pypi/pypi/simple
-# Artifactory packages:      https://artifactory.x5.ru/artifactory/api/pypi/pypi/packages/
+# Artifactory packages:      https://artifactory.x5.ru/artifactory/api/pypi/pypi/packages/packages/
+#
+# Note the DOUBLED "packages/packages" segment on the mirror: the Artifactory
+# repo path already ends in /packages/, and the mirrored PyPI file path starts
+# with packages/ (…/packages/packages/3c/44/…). Single-segment
+# …/pypi/packages/3c/44/… URLs 404 on the mirror (verified live); every
+# package URL in the historical working lock used the doubled form.
 #
 # Usage: uv-index-filter.sh smudge|clean   (stdin -> stdout)
 # Registered by scripts/setup-uv-index-filter.sh via
@@ -31,17 +37,20 @@ if [[ $# -ne 1 ]]; then
 fi
 
 readonly MIRROR_SIMPLE='https://artifactory\.x5\.ru/artifactory/api/pypi/pypi/simple'
-readonly MIRROR_PACKAGES='https://artifactory\.x5\.ru/artifactory/api/pypi/pypi/packages/'
+readonly MIRROR_PACKAGES='https://artifactory\.x5\.ru/artifactory/api/pypi/pypi/packages/packages/'
+readonly MIRROR_PACKAGES_SHORT='https://artifactory\.x5\.ru/artifactory/api/pypi/pypi/packages/'
 readonly CANONICAL_SIMPLE='https://pypi\.org/simple'
 readonly CANONICAL_PACKAGES='https://files\.pythonhosted\.org/packages/'
 
 case "$1" in
-    # Packages first: the mirrors' package URLs share the /api/pypi/pypi/
-    # prefix with the simple index, so rewrite the longer, more specific
-    # pattern first. Both are safe in either order today, but the order
-    # keeps the script correct if the URL scheme ever starts to overlap.
+    # Longest/most specific pattern first: the doubled packages/ form is
+    # rewritten before its own prefix, otherwise the short pattern would
+    # corrupt it into a mixed URL. The short-form fallback covers hypothetical
+    # single-segment URLs (none exist in the historical lock, but the mapping
+    # must not silently pass one through unrewritten).
     clean)
         sed -e "s|$MIRROR_PACKAGES|$CANONICAL_PACKAGES|g" \
+            -e "s|$MIRROR_PACKAGES_SHORT|$CANONICAL_PACKAGES|g" \
             -e "s|$MIRROR_SIMPLE|$CANONICAL_SIMPLE|g"
         ;;
     smudge)

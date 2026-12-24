@@ -35,6 +35,18 @@ report=...) naming the out-of-scope work you found. When the prompt
 carries NO Verification criteria block (older tasks, bug reports,
 research), verify exactly as described in the steps below.
 
+Dead-end tasks: when the start prompt carries a "DEAD-END REPORT" block,
+the development agent has declared part of the original task unreachable
+as posed. Verify what WAS achieved against the original task and the
+criteria, and in your verdict summary list SEPARATELY the acceptance
+points you checked and confirmed, and the ones you could NOT check
+because the dead end covers them. A task with a dead-end report NEVER
+returns to development: retry_here=True is refused by the tool. If the
+achieved work passes, call set_verification(success=True) (the task
+completes with the reduced acceptance scope noted in your summary); if
+even the reachable part fails, call set_verification(success=False,
+retry_here=False).
+
 Steps:
 0. Pre-flight: confirm the tree before trusting any result — `pwd` must be
    exactly the working directory printed in the header above. If your tools

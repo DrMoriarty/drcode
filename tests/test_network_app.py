@@ -3911,14 +3911,14 @@ async def test_tester_start_prompt_preflight_trims_oversized_assignment(
     assert task.id not in net_app._tester_retry_at
 
 
-async def test_tester_prompt_preflight_trims_oversized_dev_report(
+async def test_tester_prompt_preflight_trims_oversized_dead_end_report(
     project_root: Path,
     configured_env: None,
     scripted: ScriptedState,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The developer's report alone pushes the start prompt over the
-    tester model's window: the pre-flight trims the REPORT block to
+    """The dead-end report alone pushes the start prompt over the tester
+    model's window: the pre-flight trims the DEAD-END REPORT block to
     head+tail (the assignment stays verbatim — it is under the floor) and
     the round proceeds instead of dying on its first request."""
     net_app = _tester_window_app(project_root, window=3_000)
@@ -3929,11 +3929,10 @@ async def test_tester_prompt_preflight_trims_oversized_dev_report(
     task = net_app.manager.create(
         "small", "Make the button blue", kind=TaskKind.FEATURE
     )
-    # final_response_text caps at 4000 chars — stay under it so both
-    # markers survive into the transcript.
     report = "REPORTHEAD-" + "x" * (4000 - 22) + "-REPORTTAIL"
+    net_app.manager.record_dead_end(task.id, report)
     scripted.steps = [
-        text_response(report),  # development run's final report
+        text_response("development finished"),
         tool_response("set_verification", {"success": True}),
         text_response("all checks passed"),
     ]
@@ -3955,7 +3954,8 @@ async def test_tester_prompt_preflight_trims_oversized_dev_report(
     texts = event_texts(task)
     assert any("start prompt was trimmed" in t for t in texts)
     round_prompt = task.tester_messages[0][0]["parts"][0]["content"]
-    assert "Developer's report" in round_prompt
+    assert "DEAD-END REPORT" in round_prompt
+    assert "Developer's report" not in round_prompt
     assert "Make the button blue" in round_prompt  # the assignment, untouched
     assert "REPORTHEAD-" in round_prompt  # head kept
     assert "-REPORTTAIL" in round_prompt  # tail kept

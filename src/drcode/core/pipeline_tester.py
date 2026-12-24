@@ -36,7 +36,6 @@ from ..providers import AgentRole
 from ..read_cache import ReadCache
 from ..settings import WebFetchMode
 from ..tools import scratch_dir
-from ..transcript import final_response_text
 from .pipeline_stream import NodeStreamView
 from .state import CoreState
 
@@ -131,14 +130,24 @@ def render_tester_start_prompt(
     task: Task,
     original_text: str | None,
     clar_texts: list[str],
-    report: str | None = None,
+    dead_end_text: str | None = None,
     dev_note: str | None = None,
 ) -> str:
-    """The testing round's start prompt. `report` is the developer's
-    final response of the last completed development round — an explicitly
-    labelled CONTEXT block (never an acceptance criterion): it must weigh
-    into the retry_here/passed verdict, while verification itself stays
-    against the original task and the criteria below."""
+    """The testing round's start prompt.
+
+    The developer's ordinary final response is NEVER part of the tester's
+    input: the tester verifies against the original task and the bounded
+    acceptance criterion only, so a persuasive (or falsely modest) closing
+    summary can no longer colour the verdict.
+
+    The single coder report that still reaches the tester is the dead-end
+    report (`task.dead_end_report`, recorded by the coder's report_dead_end
+    tool): it is rendered as an explicitly labelled DEAD-END REPORT block
+    telling the tester to verify what WAS achieved and to split its verdict
+    summary into checked vs. dead-end-covered acceptance points.
+    `dead_end_text` is the (possibly pre-trimmed) text of that block; it
+    defaults to the recorded report and is only honoured when the task
+    actually carries one."""
     prompt = f"Verify completed task #{task.id}: {task.title}"
     if original_text is not None:
         prompt += f"\n\nOriginal task:\n{original_text}"
@@ -162,20 +171,24 @@ def render_tester_start_prompt(
             "\n\nUser clarifications sent during development "
             "(in order, latest last):\n" + "\n\n".join(f"- {c}" for c in clar_texts)
         )
-    # The developer's report: context, NOT a criterion. The tester still
-    # verifies against the original task and the criteria above — but the
-    # reported outcome and limitations must weigh into the retry_here/
-    # passed verdict instead of being ignored.
-    if report:
-        prompt += (
-            "\n\nDeveloper's report (the development agent's "
-            "final summary of the last round — CONTEXT, NOT "
-            "an acceptance criterion: verify against the "
-            "original task and the criteria above, but weigh "
-            "the reported work, limitations and actually "
-            "reached figures when judging retry_here/passed)"
-            f":\n{report}"
+    # The dead-end report: the ONLY coder report that reaches the tester.
+    # The ordinary "Developer's report" CONTEXT block is gone entirely —
+    # the verdict is decided against the original task and the criteria
+    # above, never against the developer's own closing summary.
+    if task.dead_end_report is not None:
+        text = (
+            dead_end_text if dead_end_text is not None else task.dead_end_report.report
         )
+        if text:
+            prompt += (
+                "\n\nDEAD-END REPORT (the development agent claims part "
+                "of the original task is unreachable as posed — verify "
+                "what WAS achieved against the original task and the "
+                "criteria above. In your verdict summary list SEPARATELY "
+                "the acceptance points you checked and confirmed, and "
+                "the ones you could NOT check because the dead end "
+                f"covers them):\n{text}"
+            )
     # A GitHub-imported task must link its commit back to the
     # originating issue ("Fixes #N" keyword in the message).
     if task.github_issue is not None:
@@ -211,7 +224,7 @@ class PipelineTesterLayer(CoreState):
         render: Callable[[str | None, list[str], str | None], str],
         original: str | None,
         clarifications: list[str],
-        report: str | None = None,
+        extra: str | None = None,
     ) -> str | None:
         """Pre-flight gate of the testing round's FIRST request: the start
         prompt must fit the tester model's window before it is sent — the
@@ -229,7 +242,7 @@ class PipelineTesterLayer(CoreState):
 
         Returns the prompt to send — the original one when it fits, otherwise
         a rebuilt one with the oversized embedded texts (the assignment, the
-        clarifications, the developer's report) trimmed to head+tail around
+        clarifications, the dead-end report) trimmed to head+tail around
         an explicit note — or None when even a trimmed prompt cannot fit:
         the caller must not send the request (it is guaranteed the same 400)
         and gives the round up.
@@ -259,7 +272,7 @@ class PipelineTesterLayer(CoreState):
         blocks = (
             ([original] if original is not None else [])
             + list(clarifications)
-            + ([report] if report else [])
+            + ([extra] if extra else [])
         )
         big_total = sum(len(b) for b in blocks if len(b) > _PREFLIGHT_BLOCK_FLOOR_CHARS)
         excess = len(prompt) - budget * _PREFLIGHT_CHARS_PER_TOKEN
@@ -275,19 +288,19 @@ class PipelineTesterLayer(CoreState):
             for b in blocks
         ]
         # Rebuild the render args over the SAME positional layout the
-        # blocks list was built in: [original?] + clarifications + [report?].
+        # blocks list was built in: [original?] + clarifications + [extra?].
         rendered_clars = (trimmed[1:] if original is not None else trimmed)[
             : len(clarifications)
         ]
-        rendered_report = (
+        rendered_extra = (
             (trimmed[1:] if original is not None else trimmed)[len(clarifications)]
-            if report
+            if extra
             else None
         )
         new_prompt = render(
             trimmed[0] if original is not None else None,
             rendered_clars,
-            rendered_report,
+            rendered_extra,
         )
         new_tokens = len(new_prompt) // _PREFLIGHT_CHARS_PER_TOKEN + 1
         if new_tokens + reserve > window:
@@ -526,13 +539,17 @@ class PipelineTesterLayer(CoreState):
                 ]
                 original = user_prompts[0] if user_prompts else None
                 clarifications = user_prompts[1:]
-                # The developer's final report of the LAST completed
-                # development round ("what was done, what didn't work,
-                # which limitations were hit"): context for the verdict,
-                # never an acceptance criterion. Empty on an interrupted
-                # attempt (no closing answer) — the block is then simply
-                # absent.
-                dev_report = final_response_text(task.messages)
+                # The coder's dead-end report, when one was recorded: the
+                # ONLY coder report the tester sees. The developer's
+                # ordinary final response ("what was done, what didn't
+                # work") is no longer part of the tester's input at all —
+                # the verdict is decided against the original task and
+                # the bounded acceptance criterion.
+                dead_end_text = (
+                    task.dead_end_report.report
+                    if task.dead_end_report is not None
+                    else None
+                )
                 # Custom workflow: context returned by on_development_done
                 # (the opened PR, the pushed branch, CI links, …).
                 dev_note = self._dev_done_notes.pop(task_id, None)
@@ -540,10 +557,10 @@ class PipelineTesterLayer(CoreState):
                 def render_prompt(
                     original_text: str | None,
                     clar_texts: list[str],
-                    report: str | None = None,
+                    dead_end: str | None = None,
                 ) -> str:
                     return render_tester_start_prompt(
-                        task, original_text, clar_texts, report, dev_note
+                        task, original_text, clar_texts, dead_end, dev_note
                     )
 
                 # Pre-flight gate: the start prompt must fit the tester
@@ -552,11 +569,11 @@ class PipelineTesterLayer(CoreState):
                 # here, or the round is given up without a doomed request.
                 prompt = self._preflight_tester_prompt(
                     task,
-                    render_prompt(original, clarifications, dev_report),
+                    render_prompt(original, clarifications, dead_end_text),
                     render_prompt,
                     original,
                     clarifications,
-                    dev_report,
+                    dead_end_text,
                 )
                 if prompt is None:
                     self._tester_overflow_give_up(

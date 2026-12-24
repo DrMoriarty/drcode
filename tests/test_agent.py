@@ -1778,6 +1778,43 @@ async def test_set_verification_empty_report_retries_model(
     assert task.fix_rounds == 0
 
 
+async def test_set_verification_dead_end_refuses_retry(
+    tmp_path: Path, fake_config: Config
+) -> None:
+    """A task with a recorded dead-end report can never return to
+    development: the deterministic guard refuses retry_here=True with a
+    ModelRetry regardless of the report content, and the verdict is not
+    applied. success=True still goes the ordinary Completed way."""
+    deps = _testing_deps(tmp_path)
+    deps.manager.record_dead_end(deps.task_id, "The goal needs root SSH access.")
+    tester = agent_mod.build_tester_agent(fake_config, allow_push=False)
+    tool = next(
+        t
+        for t in tester._function_toolset.tools.values()
+        if t.name == "set_verification"
+    )
+    ctx = cast("Any", SimpleNamespace(deps=deps))
+
+    with pytest.raises(ModelRetry) as exc_info:
+        tool.function(ctx, success=False, retry_here=True, report="pytest fails")
+    assert "DEAD-END REPORT" in str(exc_info.value)
+    assert "CANNOT return to development" in str(exc_info.value)
+
+    # The refused verdict was NOT applied: no requeue, no label.
+    task = deps.manager.get(deps.task_id)
+    assert task.status is TaskStatus.TESTING
+    assert task.pending_input == []
+    assert task.fix_rounds == 0
+    assert task.verification is None
+
+    # success=True is untouched by the guard: the ordinary Completed path.
+    out = tool.function(ctx, success=True, retry_here=True)
+    assert "passed" in out
+    fresh = deps.manager.get(deps.task_id)
+    assert fresh.status is TaskStatus.COMPLETED
+    assert fresh.verification is VerificationStatus.PASSED
+
+
 # -- tester create_bug_report: the report waits for the verified task ----------------
 
 
@@ -2931,44 +2968,44 @@ def test_tester_prompt_teaches_retry_here() -> None:
         assert "must NOT be failed" in prompt
 
 
-def test_tester_prompt_developer_report_block(manager) -> None:
-    """The developer's final response rides the tester's start prompt as a
-    separate, explicitly labelled CONTEXT block — never as an acceptance
-    criterion — and is absent entirely when there is no final response
-    (interrupted attempt, empty closing answer)."""
+def test_tester_prompt_developer_report_removed(manager) -> None:
+    """The developer's ordinary final response is NEVER part of the
+    tester's start prompt: the verdict is decided against the original
+    task and the bounded acceptance criterion, never against the
+    developer's own closing summary."""
     from drcode.core.pipeline_tester import render_tester_start_prompt
 
-    report = (
-        "Implemented the parser. The 10s target is unreachable: "
-        "the protocol requires a 15s handshake."
-    )
-    with_report = render_tester_start_prompt(
-        manager.create("Parser", "speed up the parser"),
-        "speed up the parser to 10s",
-        [],
-        report=report,
-    )
-    assert "Developer's report" in with_report
-    # The explicit context-not-criterion marker.
-    assert "NOT an acceptance criterion" in with_report
-    assert report in with_report
-    # The report comes AFTER the assignment and never replaces it.
-    assert with_report.index("Original task:") < with_report.index("Developer's report")
+    task = manager.create("Parser", "speed up the parser")
+    prompt = render_tester_start_prompt(task, "speed up the parser to 10s", [], None)
+    assert "Developer's report" not in prompt
+    assert "NOT an acceptance criterion" not in prompt
+    # No dead-end report on the task — no dead-end block either.
+    assert "DEAD-END REPORT" not in prompt
+    # The assignment is still there.
+    assert "Original task:" in prompt
 
-    without_report = render_tester_start_prompt(
-        manager.create("Parser 2", "speed up the parser"),
-        "speed up the parser to 10s",
-        [],
-        report=None,
+
+def test_tester_prompt_dead_end_report_block(manager) -> None:
+    """A task with a recorded dead-end report renders the DEAD-END REPORT
+    block: the tester is told the developer claims part of the task is
+    unreachable, to verify what WAS achieved, and to list the checked
+    acceptance points separately from the dead-end-covered ones."""
+    from drcode.core.pipeline_tester import render_tester_start_prompt
+
+    task = manager.create("Parser", "speed up the parser")
+    manager.record_dead_end(
+        task.id,
+        "The goal needs root SSH access this sandbox does not have.",
     )
-    assert "Developer's report" not in without_report
-    empty_report = render_tester_start_prompt(
-        manager.create("Parser 3", "speed up the parser"),
-        "speed up the parser to 10s",
-        [],
-        report="",
+    prompt = render_tester_start_prompt(
+        manager.get(task.id), "speed up the parser to 10s", [], None
     )
-    assert "Developer's report" not in empty_report
+    assert "DEAD-END REPORT" in prompt
+    assert "root SSH access" in prompt
+    # The block instructs the checked-vs-covered split of the verdict.
+    assert "SEPARATELY" in prompt
+    # The report comes AFTER the assignment and never replaces it.
+    assert prompt.index("Original task:") < prompt.index("DEAD-END REPORT")
 
 
 def test_build_tester_agent_substitutes_project_path(

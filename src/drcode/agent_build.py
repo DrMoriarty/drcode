@@ -2285,10 +2285,37 @@ def build_tester_agent(
         verdict completes the task as failed too — the tool result tells you,
         and you must call create_bug_report then.
 
+        A task whose start prompt carried a DEAD-END REPORT can NEVER return
+        to development: the developer already declared part of the original
+        task unreachable as posed, so retry_here=True is refused by the tool
+        regardless of the failure. Verify what WAS achieved instead: pass the
+        task with set_verification(success=True) when the reachable acceptance
+        points hold (listing the checked points and the dead-end-covered ones
+        in your summary), or fail it with set_verification(success=False,
+        retry_here=False) when even the reachable part does not work.
+
         When the project uses an external review, a passed task stays in
         testing until the external review delivers its verdict."""
         deps = ctx.deps
+        # Dead-end determinism: a task the coder already declared
+        # unreachable as posed NEVER returns to development — a
+        # retry_here verdict would send the fix round into the same wall
+        # the coder just documented. The guard fires on the recorded
+        # report alone, regardless of what the round prompt says.
         if not success and retry_here:
+            if deps.manager.get(deps.task_id).dead_end_report is not None:
+                raise ModelRetry(
+                    "This task carries a DEAD-END REPORT: the development "
+                    "agent already declared part of the original task "
+                    "unreachable as posed, so the task CANNOT return to "
+                    "development — retry_here=True is refused. Re-issue "
+                    "your verdict without the retry: "
+                    "set_verification(success=True) when the achieved work "
+                    "passes the acceptance points it could reach (list "
+                    "the checked points and the dead-end-covered ones in "
+                    "your summary), or set_verification(success=False, "
+                    "retry_here=False) when even the reachable part fails."
+                )
             if not report.strip():
                 # An empty report would be queued as nothing: without this
                 # guard the task re-enters the queue with no pending input

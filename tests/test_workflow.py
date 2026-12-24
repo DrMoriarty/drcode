@@ -1396,17 +1396,15 @@ async def test_tester_prompt_without_verification_section_unchanged(
     assert not any("Verification criteria" in call for call in scripted.calls[1:])
 
 
-# -- the developer's report in the tester's start prompt -------------------------
+# -- the developer's report is out of the tester's input -------------------------
 
 
-async def test_tester_prompt_includes_developer_report(
+async def test_tester_prompt_excludes_developer_report(
     review_app: DrCodeApp, scripted: ScriptedState
 ) -> None:
-    """The development round's final response reaches the tester's start
-    prompt as an explicitly labelled CONTEXT block ("developer's report",
-    NOT an acceptance criterion): a developer honestly reporting an
-    unreachable target must not be re-failed for that target alone — the
-    tester still verifies against the original task and the criteria."""
+    """The development round's final response NEVER reaches the tester's
+    start prompt: the verdict is decided against the original task and the
+    criteria alone, not against the developer's own closing summary."""
     task = review_app.manager.create("Add caching", "add caching everywhere")
     scripted.steps = [
         text_response(
@@ -1414,7 +1412,7 @@ async def test_tester_prompt_includes_developer_report(
             "target is unreachable: the storage driver caps at 250ms."
         ),
         tool_response("set_verification", {"success": True}),
-        text_response("verified with the reported limitation in mind"),
+        text_response("all checks passed"),
     ]
     async with review_app.run_test() as pilot:
         await pilot.pause()
@@ -1429,9 +1427,8 @@ async def test_tester_prompt_includes_developer_report(
             what="task completed and pipeline settled",
         )
     tester_calls = scripted.calls[1:]
-    assert any("Developer's report" in call for call in tester_calls)
-    assert any("NOT an acceptance criterion" in call for call in tester_calls)
-    assert any("storage driver caps at 250ms" in call for call in tester_calls)
+    assert not any("Developer's report" in call for call in tester_calls)
+    assert not any("storage driver caps at 250ms" in call for call in tester_calls)
 
 
 # -- on_tester_passed: the unconditional post-verification hook -----------------------

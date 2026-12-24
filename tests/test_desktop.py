@@ -741,6 +741,35 @@ def test_dead_end_block_renders_header_and_body() -> None:
     assert "root SSH access" in content.plain
 
 
+def test_dead_end_block_body_does_not_inherit_header_style() -> None:
+    """The "dead end" header carries the "bold red" style; the report body
+    must NOT inherit it (a base style on the whole Text would paint the
+    whole multi-line report red). Checked on the RENDERED segments: the
+    base style lives on Text.style, invisible in Text.spans."""
+    from io import StringIO
+
+    from rich.console import Console
+    from rich.text import Text
+
+    from drcode.tui.blocks import DeadEndBlock
+
+    block = DeadEndBlock("The goal needs root SSH access.\nsecond body line")
+    content = block.render()
+    assert isinstance(content, Text)
+    console = Console(file=StringIO(), width=80, legacy_windows=False)
+    segments = list(console.render(content, console.options.update(width=80)))
+    body = [
+        (seg.text, str(seg.style))
+        for seg in segments
+        if "root SSH access" in seg.text or "second body line" in seg.text
+    ]
+    assert body, "body segments not found in the render"
+    for text, style in body:
+        assert "bold red" not in style, (
+            f"header style leaked into the body segment {text!r} style={style!r}"
+        )
+
+
 async def test_dead_end_block_red_left_bar() -> None:
     """The dead-end block carries `border-left: thick $error` — a RED bar,
     visibly different from the accent bar of the neighbouring user block."""
@@ -788,6 +817,38 @@ def test_input_delivered_block_renders_header_and_body() -> None:
     assert isinstance(content, Text)
     assert "task #abcd" in content.plain
     assert "the FULL delivered text" in content.plain
+
+
+def test_input_delivered_block_body_does_not_inherit_header_style() -> None:
+    """The header carries the "bold yellow" style; the delivered body must
+    NOT inherit it (a base style on the whole Text used to paint the whole
+    multi-line deliverable yellow). Checked on the RENDERED segments: the
+    base style lives on Text.style, invisible in Text.spans."""
+    from io import StringIO
+
+    from rich.console import Console
+    from rich.text import Text
+
+    from drcode.tui.blocks import InputDeliveredBlock
+
+    block = InputDeliveredBlock(
+        "Additional input delivered by the agent of task #abcd (send_task_input)",
+        "the FULL delivered text\nsecond body line",
+    )
+    content = block.render()
+    assert isinstance(content, Text)
+    console = Console(file=StringIO(), width=80, legacy_windows=False)
+    segments = list(console.render(content, console.options.update(width=80)))
+    body = [
+        (seg.text, str(seg.style))
+        for seg in segments
+        if "delivered text" in seg.text or "second body line" in seg.text
+    ]
+    assert body, "body segments not found in the render"
+    for text, style in body:
+        assert "bold yellow" not in style, (
+            f"header style leaked into the body segment {text!r} style={style!r}"
+        )
 
 
 async def test_input_delivered_block_accent_left_bar() -> None:

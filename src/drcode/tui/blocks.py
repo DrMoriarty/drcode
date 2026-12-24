@@ -176,7 +176,11 @@ class DeadEndBlock(Static):
         if self._text is None or self._width != width:
             body = _markdown_text(self._content, width)
             linkify(body)
-            out = Text("dead end", style="bold red")
+            # Style ONLY the header: a base style on the whole Text would
+            # leak into the appended markdown body wherever the body has no
+            # overriding style of its own.
+            out = Text()
+            out.append("dead end", style="bold red")
             out.append("\n")
             out.append_text(body)
             self._text = out
@@ -219,11 +223,18 @@ class InputDeliveredBlock(UserBlock):
         if self._text is None or self._width != width:
             body = _markdown_text(self._content, width)
             linkify(body)
-            header = Text(self._header, style="bold yellow")
-            linkify(header)
-            header.append("\n")
-            header.append_text(body)
-            self._text = header
+            # Style ONLY the header span: a base style on the whole Text
+            # would leak into the appended markdown body wherever the body
+            # carries no overriding style of its own.
+            # Style ONLY the header span: a base style on the whole Text
+            # would leak into the appended markdown body wherever the body
+            # carries no overriding style of its own.
+            out = Text()
+            out.append(self._header, style="bold yellow")
+            linkify(out)
+            out.append("\n")
+            out.append_text(body)
+            self._text = out
             self._width = width
         return self._text
 

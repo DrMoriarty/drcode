@@ -714,6 +714,60 @@ def test_cocoa_cmd_w_reaches_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
     assert super_events == [event]
 
 
+# ---------------------------------------------------------------------------
+# dead-end report block (drcode.tui.blocks) — headless render
+#
+# The desktop shell displays the same task chats as the TUI, so the
+# dead-end block the coder's report_dead_end tool produces must render
+# with its distinct RED left bar. Checked headless (textual run_test).
+# ---------------------------------------------------------------------------
+
+
+def test_dead_end_block_renders_header_and_body() -> None:
+    """Without an app (no layout yet) the render falls back to the 80-col
+    width and still carries the bold-red header plus the report body."""
+    from rich.text import Text
+
+    from drcode.tui.blocks import DeadEndBlock
+
+    block = DeadEndBlock("The goal needs root SSH access.")
+    content = block.render()
+    assert isinstance(content, Text)
+    assert "dead end" in content.plain
+    assert "root SSH access" in content.plain
+
+
+async def test_dead_end_block_red_left_bar() -> None:
+    """The dead-end block carries `border-left: thick $error` — a RED bar,
+    visibly different from the accent bar of the neighbouring user block."""
+    from textual.app import App, ComposeResult
+    from textual.color import Color
+
+    from drcode.tui.blocks import DeadEndBlock, UserBlock
+
+    class _Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield UserBlock("regular user message")
+            yield DeadEndBlock("blocked forever")
+
+    async with _Host().run_test() as pilot:
+        dead = pilot.app.query_one(DeadEndBlock)
+        user = pilot.app.query_one(UserBlock)
+        variables = pilot.app.get_css_variables()
+        error = Color.parse(variables["error"])
+        accent = Color.parse(variables["accent"])
+        assert dead.styles.border_left is not None
+        assert dead.styles.border_left[0] == "thick"
+        assert dead.styles.border_left[1] == error
+        # Distinctness is the point: red is NOT the accent bar the user
+        # messages wear, and the neighbour keeps its own accent bar.
+        assert error != accent
+        assert user.styles.border_left is not None
+        assert user.styles.border_left[1] == accent
+        rendered = dead.render()
+        assert "blocked forever" in rendered.plain
+
+
 def test_cocoa_cmd_q_stays_native(monkeypatch: pytest.MonkeyPatch) -> None:
     """Cmd-Q (and every other intercepted combo) is handed to the
     original keyDown_ untouched — app quit keeps its native behavior."""

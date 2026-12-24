@@ -35,6 +35,7 @@ from ..models import (
 from ..task_mentions import POI_HEADING, WORKFLOW_HEADING
 from .blocks import (
     AssistantBlock,
+    DeadEndBlock,
     ReasoningBlock,
     ToolCallBlock,
     UserBlock,
@@ -668,9 +669,14 @@ class ChatTimelineLayer(DrCodeState):
                     text = f"resolver: {text}"
                 _add(at, role, text)
         # Service events (failures, skips) — human-only, with timestamps;
-        # interleaved at the position they occurred at.
+        # interleaved at the position they occurred at. The dead-end report
+        # is an event too, but renders as its own red-barred block, not an
+        # "event ›" line.
         for event in task.events:
-            _add(event.at, "event", self._format_event(event))
+            if event.kind == "dead-end":
+                _add(event.at, "dead-end", event.text)
+            else:
+                _add(event.at, "event", self._format_event(event))
         # Queued user input — interleaved by the moment it was TYPED, not
         # pinned to the tail: comments sent while the task was queued or
         # running belong between the messages that were on screen then.
@@ -1142,6 +1148,11 @@ class ChatTimelineLayer(DrCodeState):
             )
         elif role == "event":
             self._write_chat(f"[bold red]event ›[/] {text}", note=note)
+        elif role == "dead-end":
+            # The coder's report_dead_end: mounted as its own block with a
+            # RED left bar (DeadEndBlock) — visually distinct from the
+            # accent-barred user blocks and the "event ›" lines around it.
+            block = DeadEndBlock(text)
         elif role == "system":
             note = None
             self._write_chat(

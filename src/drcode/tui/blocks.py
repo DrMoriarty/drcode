@@ -139,6 +139,51 @@ class UserBlock(Static):
         return self._text
 
 
+class DeadEndBlock(Static):
+    """The coder's dead-end report (the report_dead_end tool): a full-width
+    panel with a RED bar on the left.
+
+    The red bar is the whole point: the accent-barred UserBlock above is
+    routine dialogue, a red bar means the goal is stopped — the block must
+    be unmistakable among the other history blocks. Markdown-rendered with
+    the same width-cached `_markdown_text` pattern as UserBlock, under a
+    bold-red "dead end" header line; task-id mentions stay clickable.
+    """
+
+    DEFAULT_CSS = """
+    DeadEndBlock {
+        background: $panel;
+        border-left: thick $error;
+        padding: 1 2;
+    }
+    """
+
+    def __init__(self, text: str) -> None:
+        # Same lazy markdown render as UserBlock: content_size is 0 until
+        # layout, so render() builds the Text once the width is known.
+        super().__init__(Text(), expand=True)
+        self._content = text
+        self._text: Text | None = None
+        self._width = 0
+
+    def on_resize(self) -> None:
+        # Markdown hard-wraps at the render width: re-render on a change.
+        self._text = None
+        self.refresh()
+
+    def render(self) -> Text:
+        width = self.content_size.width or self.size.width or 80
+        if self._text is None or self._width != width:
+            body = _markdown_text(self._content, width)
+            linkify(body)
+            out = Text("dead end", style="bold red")
+            out.append("\n")
+            out.append_text(body)
+            self._text = out
+            self._width = width
+        return self._text
+
+
 def _header_line_width(widget: Static) -> int:
     """Usable width of a block's header line (0 before layout → fallback)."""
     return widget.content_size.width or widget.size.width or 80

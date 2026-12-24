@@ -2656,6 +2656,99 @@ def test_ask_clarifying_question_empty_questions_refused(
     assert deps.manager.get(deps.task_id).clarification is None
 
 
+def _dead_end_deps(project_root: Path, kind: TaskKind = TaskKind.FEATURE):
+    manager = TaskManager(project_root)
+    task = manager.create("impossible task", "do the impossible", kind=kind)
+    deps = agent_mod.AgentDeps(
+        root=project_root,
+        manager=manager,
+        task_id=task.id,
+        scratch=agent_mod.tools.scratch_dir(task.id),
+    )
+    return manager, task, deps
+
+
+def _dead_end_tool(fake_config: Config, deps: agent_mod.AgentDeps):
+    from drcode.agent import build_agent
+
+    ag = build_agent(fake_config, kind=TaskKind.FEATURE, root=deps.root)
+    return ag._function_toolset.tools["report_dead_end"].function
+
+
+def test_report_dead_end_records_report(
+    fake_config: Config, project_root: Path
+) -> None:
+    """The tool records the report on the task (field + persisted metadata)
+    and lands a human-readable dead-end event into the task's history."""
+    manager, task, deps = _dead_end_deps(project_root)
+    report_dead_end = _dead_end_tool(fake_config, deps)
+    out = report_dead_end(
+        cast("Any", SimpleNamespace(deps=deps)),
+        report="The goal needs root SSH access this sandbox does not have.",
+    )
+    assert "End your turn" in out
+    fresh = manager.get(task.id)
+    assert fresh.dead_end_report is not None
+    assert "root SSH access" in fresh.dead_end_report.report
+    assert fresh.dead_end_report.at is not None
+    # The human-readable copy rides the event history.
+    dead_end_events = [e for e in fresh.events if e.kind == "dead-end"]
+    assert len(dead_end_events) == 1
+    assert "root SSH access" in dead_end_events[0].text
+    # Persisted in the metadata file, not only in memory.
+    raw = json.loads(
+        (project_root / ".drcode" / "tasks" / f"{task.id}.json").read_text()
+    )
+    assert "root SSH access" in raw["dead_end_report"]["report"]
+    # No status logic: the task did NOT leave its status through the tool.
+    assert fresh.status is not TaskStatus.AWAITING_CLARIFICATION
+
+
+def test_report_dead_end_second_call_refused(
+    fake_config: Config, project_root: Path
+) -> None:
+    """A second call in one run is a ModelRetry; the first report survives
+    untouched and the refusal is visible in the service events."""
+    manager, task, deps = _dead_end_deps(project_root)
+    report_dead_end = _dead_end_tool(fake_config, deps)
+    ctx = cast("Any", SimpleNamespace(deps=deps))
+    report_dead_end(ctx, report="first report")
+    with pytest.raises(ModelRetry, match="already recorded"):
+        report_dead_end(ctx, report="second report")
+    fresh = manager.get(task.id)
+    assert fresh.dead_end_report is not None
+    assert "second report" not in fresh.dead_end_report.report
+    # Only ONE dead-end entry in the history (the refusal logged as a
+    # plain system event, not a second report).
+    assert len([e for e in fresh.events if e.kind == "dead-end"]) == 1
+    assert any("refused" in e.text for e in fresh.events)
+
+
+def test_report_dead_end_empty_report_refused(
+    fake_config: Config, project_root: Path
+) -> None:
+    """A whitespace-only report gets a retry prompt and records nothing."""
+    manager, task, deps = _dead_end_deps(project_root)
+    report_dead_end = _dead_end_tool(fake_config, deps)
+    with pytest.raises(ModelRetry, match="empty report"):
+        report_dead_end(cast("Any", SimpleNamespace(deps=deps)), report="   ")
+    assert manager.get(task.id).dead_end_report is None
+
+
+def test_report_dead_end_registered_for_coder_kinds_only(
+    fake_config: Config,
+) -> None:
+    """BUG and FEATURE coders get the tool; research/tester never do."""
+    from drcode.agent import build_agent, build_tester_agent
+
+    for kind in (TaskKind.BUG, TaskKind.FEATURE):
+        ag = build_agent(fake_config, kind=kind)
+        assert "report_dead_end" in _tool_names(ag)
+    ag = build_agent(fake_config, kind=TaskKind.RESEARCH)
+    assert "report_dead_end" not in _tool_names(ag)
+    assert "report_dead_end" not in _tool_names(build_tester_agent(fake_config))
+
+
 def test_build_agent_appends_agents_md(fake_config: Config, project_root: Path) -> None:
     from drcode.agent import build_agent
     from drcode.prompts import load_system_prompt

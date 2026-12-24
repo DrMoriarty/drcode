@@ -136,6 +136,21 @@ class TaskEvent(_NaiveDatetimeNormalization):
     text: str
 
 
+class DeadEndReport(_NaiveDatetimeNormalization):
+    """The coder's report_dead_end record: the goal is unreachable as posed.
+
+    One shot per run (the tool refuses a second call), kept on
+    `Task.dead_end_report` — the tester of the NEXT task in the chain reads
+    it to change its input; the human-readable copy rides the service-event
+    history (a `dead-end` TaskEvent) so the chat timeline renders it as its
+    own red-barred block without touching the transcripts the model
+    resumes from.
+    """
+
+    report: str
+    at: datetime = Field(default_factory=_now)
+
+
 class ClarificationItem(BaseModel):
     """One question inside a clarification package (see Clarification).
 
@@ -551,6 +566,14 @@ class Task(_NaiveDatetimeNormalization):
     isolation_pinned: bool | None = None
     # Set while the agent is waiting for the user to answer a question.
     clarification: Clarification | None = None
+    # Set when the coder called report_dead_end: the task's goal is
+    # unreachable as posed (contradictory requirements, missing access, a
+    # fundamental blocker). Persisted with the metadata so the tester of a
+    # follow-up task (and the archive) can read it; the run itself still
+    # ends and completes the ordinary way (mark_done → TESTING) — no
+    # special status. Exactly one report per run lifetime: a second call
+    # is refused by the tool.
+    dead_end_report: DeadEndReport | None = None
     # When the agent's last run STOPPED writing to this task's transcript
     # (stamped in the run worker's finally: normal end, abort, failure,
     # awaiting-clarification — any exit). The pre-run compaction gate

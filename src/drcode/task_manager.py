@@ -13,6 +13,7 @@ from typing import ClassVar
 from .description_linter import verification_section_of
 from .goals import GoalStore
 from .models import (
+    DeadEndReport,
     Goal,
     GoalStatus,
     GoalType,
@@ -1426,6 +1427,35 @@ class TaskManager:
         task.touch()
         self._save_changed(task, old, origin)
         return task
+
+    def record_dead_end(self, task_id: str, report: str) -> TaskEvent | None:
+        """Record the coder's report_dead_end: the task's goal is unreachable
+        as posed. Writes BOTH records in ONE atomic save:
+
+        - `task.dead_end_report` (DeadEndReport: text + timestamp) — the
+          metadata field the tester of a follow-up task reads;
+        - a human-readable `dead-end` TaskEvent — the task's history entry
+          the chat timeline renders as its own red-barred block (never fed
+          into the model context, like every TaskEvent).
+
+        No status logic here: the run ends the ordinary way and the task
+        goes to TESTING through mark_done as usual.
+
+        Returns the appended history event, or None when a report is
+        already recorded (one shot per task lifetime — the tool turns None
+        into a ModelRetry instead of overwriting the first report)."""
+        task = self.get(task_id)
+        if task.dead_end_report is not None:
+            return None
+        text = report.strip()
+        if not text:
+            raise ValueError("dead-end report must not be empty")
+        task.dead_end_report = DeadEndReport(report=text)
+        event = TaskEvent(kind="dead-end", text=text)
+        task.events.append(event)
+        task.touch()
+        self.storage.save(task)
+        return event
 
     def promote_next(
         self,

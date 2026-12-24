@@ -582,6 +582,75 @@ def test_mark_done_research_completes(manager: TaskManager) -> None:
     assert task.completed_at is not None
 
 
+# -- dead end report --------------------------------------------------------------
+
+
+def test_record_dead_end_persists_and_lands_in_history(
+    manager: TaskManager, project_root: Path
+) -> None:
+    """The report is written to BOTH records in one save — the
+    dead_end_report metadata field and a human-readable dead-end event —
+    and survives a full reload from <id>.json."""
+    task = manager.create("t", "x", kind=TaskKind.FEATURE)
+    event = manager.record_dead_end(task.id, "Goal unreachable: no DB access")
+    assert event is not None
+    assert event.kind == "dead-end"
+    fresh = manager.get(task.id)
+    assert fresh.dead_end_report is not None
+    assert fresh.dead_end_report.report == "Goal unreachable: no DB access"
+    assert [e for e in fresh.events if e.kind == "dead-end"]
+    # Reload from disk: both records persist with the metadata.
+    reloaded = TaskManager(project_root)
+    task2 = reloaded.get(task.id)
+    assert task2.dead_end_report is not None
+    assert "no DB access" in task2.dead_end_report.report
+    assert [e for e in task2.events if e.kind == "dead-end"]
+    # ...and the chat timeline renders it as its own dead-end entry (the
+    # red-barred block), not an "event ›" line.
+    from drcode.tui.chat_timeline import ChatTimelineLayer
+
+    class _Stub:
+        _consumed_prompts: ClassVar[dict[str, Any]] = {}
+        _format_event = staticmethod(ChatTimelineLayer._format_event)
+
+    timeline = ChatTimelineLayer._build_task_timeline(
+        cast(Any, _Stub()), task2, task2.id
+    )
+    assert ("dead-end", "Goal unreachable: no DB access") in [
+        (role, text) for _, _, role, text in timeline
+    ]
+
+
+def test_record_dead_end_one_shot(manager: TaskManager) -> None:
+    """A second record_dead_end call is refused without overwriting the
+    first report (the tool turns None into a ModelRetry)."""
+    task = manager.create("t", "x", kind=TaskKind.BUG)
+    manager.record_dead_end(task.id, "first")
+    assert manager.record_dead_end(task.id, "second") is None
+    fresh = manager.get(task.id)
+    assert fresh.dead_end_report is not None
+    assert "second" not in fresh.dead_end_report.report
+    assert len([e for e in fresh.events if e.kind == "dead-end"]) == 1
+
+
+def test_record_dead_end_empty_report_rejected(manager: TaskManager) -> None:
+    task = manager.create("t", "x")
+    with pytest.raises(ValueError, match="empty"):
+        manager.record_dead_end(task.id, "   ")
+    assert manager.get(task.id).dead_end_report is None
+
+
+def test_record_dead_end_then_mark_done_goes_to_testing(
+    manager: TaskManager,
+) -> None:
+    """The dead end adds NO status logic: the ordinary end-of-run path
+    (mark_done) still moves the task to TESTING."""
+    task = manager.create("t", "x", kind=TaskKind.FEATURE)
+    manager.record_dead_end(task.id, "blocked")
+    manager.mark_done(task.id)
+    assert manager.get(task.id).status is TaskStatus.TESTING
+
+
 # -- promote_next ----------------------------------------------------------------
 
 

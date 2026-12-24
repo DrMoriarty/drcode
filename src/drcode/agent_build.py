@@ -1107,6 +1107,61 @@ def build_agent(
             rest of the goal registry — only this one goal."""
             return await _run_tool(_read_linked_goal, ctx.deps, goal_id)
 
+        # Dead-end report (one shot per task): the coder's honest "the goal
+        # is unreachable as posed". The tool is deliberately THIN — it only
+        # records the report (metadata field + a human-readable history
+        # entry rendered as a red-barred block) and returns; the run then
+        # ends the ordinary way and the task goes to TESTING through
+        # mark_done. No special status, no tester changes here. The
+        # second-call guard mirrors ask_clarifying_question's: a repeated
+        # call must not overwrite the first report, so it is answered with
+        # a retry prompt instead.
+        @agent.tool
+        def report_dead_end(ctx: RunContext[AgentDeps], report: str) -> str:
+            """Report a DEAD END: the task's goal is unreachable as posed
+            and no further work can move it forward. Call this ONCE, only
+            after you have genuinely exhausted the approaches — examples:
+            the requirements contradict each other or the goal, a required
+            system/API/file access does not exist and cannot be created,
+            the change is blocked by something outside this task's reach.
+            `report` is the human-readable record: WHAT is unreachable, WHAT
+            you already tried (approaches + concrete failures), and WHAT is
+            missing for the goal to become reachable. Do NOT call it for
+            ordinary failures, missing knowledge you can research, or a
+            scope you could negotiate — those go to ask_clarifying_question
+            or a normal completion report.
+            After a successful call END YOUR TURN immediately: the run
+            finishes the ordinary way and the task goes to testing — do not
+            call any more tools."""
+            task = ctx.deps.manager.get(ctx.deps.task_id)
+            if task.dead_end_report is not None:
+                # One report per task lifetime: a repeated call is refused
+                # with a retry prompt, never an overwrite (the structural
+                # guard pattern of ask_clarifying_question above).
+                log_service_event(
+                    ctx.deps,
+                    "system",
+                    "report_dead_end refused: a dead-end report is already "
+                    "recorded (the tool was called twice in one run).",
+                )
+                raise ModelRetry(
+                    "A dead-end report is already recorded for this task. "
+                    "Do NOT call this tool again — end your turn; the run "
+                    "finishes and the task goes to testing as usual."
+                )
+            text = report.strip()
+            if not text:
+                raise ModelRetry(
+                    "report_dead_end received an empty report: describe what "
+                    "is unreachable, what you tried and what is missing."
+                )
+            ctx.deps.manager.record_dead_end(ctx.deps.task_id, text)
+            return (
+                "Dead end recorded. End your turn now and do not call any "
+                "more tools — the run finishes and the task goes to testing "
+                "as usual."
+            )
+
     # Architecture-principles digest (stage 2): the coding agent (bug/
     # feature) gets the full-text reader exactly when the pipeline
     # injected the digest — the digest block itself points at the tool.

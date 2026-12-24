@@ -246,17 +246,16 @@ def test_service_events_on_both_tasks(project_root: Path) -> None:
 def test_delivery_events_carry_full_text_and_dedicated_kind(
     project_root: Path,
 ) -> None:
-    """The audit records use the dedicated `input-delivered` kind (the
-    timeline renders them as user-style blocks, not `event ›` lines) and
-    keep the FULL delivered text — no 160-char preview, so a long addition
-    never loses its tail."""
+    """The receiver audit record uses the dedicated `input-delivered` kind
+    (the timeline renders it as a user-style block, not `event ›` lines)
+    and keeps the FULL delivered text — no 160-char preview, so a long
+    addition never loses its tail. The sender side keeps the plain
+    `system` record with the 160-char preview."""
     deps, created = _creator_with_report(project_root)
     long_text = "first line\n" + "x" * 300
     _send_task_input(deps, created.id, long_text, "research agent")
     receiver = [e for e in created.events if e.kind == "input-delivered"]
-    sender = [
-        e for e in deps.manager.get(deps.task_id).events if e.kind == "input-delivered"
-    ]
+    sender = [e for e in deps.manager.get(deps.task_id).events if e.kind == "system"]
     assert len(receiver) == 1
     assert len(sender) == 1
     # Receiver record: header names the sender run, body is the FULL text.
@@ -265,16 +264,18 @@ def test_delivery_events_carry_full_text_and_dedicated_kind(
         f"#{deps.task_id} (send_task_input)\n"
     )
     assert long_text in receiver[0].text
-    # Sender mirror: names the target task, carries the same full text.
-    assert sender[0].text.startswith(
+    # Sender mirror: names the target task, carries only a quoted preview —
+    # truncated at 160 chars, the long tail must NOT be there.
+    assert sender[0].text == (
         f"Input delivered into task #{created.id} "
-        f"'{created.title}' by the research agent (send_task_input)\n"
+        f"'{created.title}' by the research agent (send_task_input): "
+        f'"{long_text[:157]}..."'
     )
-    assert long_text in sender[0].text
-    # Both sides persisted with the new kind.
+    assert "first line" in sender[0].text
+    # Receiver side persisted with the dedicated kind, sender with `system`.
     reloaded = TaskManager(project_root)
     assert [e for e in reloaded.get(created.id).events if e.kind == "input-delivered"]
-    assert [e for e in reloaded.get(deps.task_id).events if e.kind == "input-delivered"]
+    assert [e for e in reloaded.get(deps.task_id).events if e.kind == "system"]
 
 
 # -- hint in the create_* results ----------------------------------------------

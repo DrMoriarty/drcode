@@ -581,12 +581,14 @@ def _send_task_input(
         delivered.touch()
         deps.manager.storage.save(delivered)
     # Audit trail on both sides (chat-visible service events, never model
-    # context): who appended what into which task. A dedicated
-    # `input-delivered` kind (not `system`): the timeline renders it as a
-    # user-style accent-barred block instead of an "event ›" line, and the
-    # text keeps the FULL delivered text (no preview truncation — the
-    # truncation is exactly what made the addition easy to lose) with the
-    # identifying header as its first line.
+    # context): who appended what into which task. The receiver side gets a
+    # dedicated `input-delivered` kind (not `system`): the timeline renders
+    # it as a user-style accent-barred block instead of an "event ›" line,
+    # and the text keeps the FULL delivered text (no preview truncation —
+    # the truncation is exactly what made the addition easy to lose) with
+    # the identifying header as its first line. The sender side keeps the
+    # plain `system` record with a 160-char preview — the full text already
+    # lives in the target task.
     delivered.events.append(
         TaskEvent(
             kind="input-delivered",
@@ -600,13 +602,14 @@ def _send_task_input(
     deps.manager.storage.save(delivered)
     sender = deps.manager.tasks.get(deps.task_id)
     if sender is not None:
+        preview = stripped if len(stripped) <= 160 else stripped[:157] + "..."
         sender.events.append(
             TaskEvent(
-                kind="input-delivered",
+                kind="system",
                 text=(
                     f"Input delivered into task #{delivered.id} "
                     f"'{delivered.title}' by the {sender_label} "
-                    f"(send_task_input)\n{stripped}"
+                    f'(send_task_input): "{preview}"'
                 ),
             )
         )
